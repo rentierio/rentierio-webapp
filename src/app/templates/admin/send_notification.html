@@ -1,0 +1,18 @@
+<!-- templates/admin/send_notification.html -->
+{% extends "base.html" %}
+
+{% block content %}
+<div class="container">
+    <h2>Odeslání vlastní zprávy</h2>
+    <form action="{{ url_for('notifications.admin_send_notification') }}" method="post">
+        {{ form.hidden_tag() }}
+        <div class="field">
+            {{ form.message.label(class="label") }}
+            {{ form.message(class="textarea", placeholder="Zadej zprávu, kterou pošleš všem.") }}
+        </div>
+        <div class="field">
+            {{ form.submit(class="button is-primary") }}
+        </div>
+    </form>
+</div>
+{% endblock %}

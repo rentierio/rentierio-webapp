@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+
+{% block title %}Profil uživatele: {{ current_user.username }} {% endblock %}
+
+{% block content %}
+<div class="container">
+    <div class="box">
+        <h2 class="title">Profil</h2>
+        <div class="content">
+            <h3 class="subtitle">Uživatelské informace</h3>
+            <p><strong>Uživatelské jméno:</strong> {{ current_user.username }}</p>
+            <p><strong>Role:</strong> {{ current_user.get_roles() | join(', ') }}</p>
+        </div>      
+        <a class="button is-primary" href="{{ url_for('auth.logout') }}">Odhlásit</a>
+        <a class="button is-primary" href="{{ url_for('auth.change_password') }}">Změna hesla</a>
+    </div>
+
+    <div class="box">
+        <h2 class="title">Moje byty</h2>
+        {% if apartments %}
+        <ul>
+            {% for apartment in apartments %}
+            <li><strong>{{ apartment.name }}</strong> - Nájem: {{ apartment.rent_amount }} Kč (Splatnost: {{ apartment.due_date }}.)</li>
+            {% endfor %}
+        </ul>
+        {% else %}
+        <p>Nemáš žádné přiřazené byty.</p>
+        {% endif %}
+    </div>
+
+    <div class="box">
+        <h2 class="title">Historie plateb</h2>
+        {% if payments %}
+        <table class="table is-fullwidth">
+            <thead>
+                <tr>
+                    <th>Byt</th>
+                    <th>Částka</th>
+                    <th>Datum</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for payment in payments %}
+                <tr>
+                    <td>{{ payment.apartment.name }}</td>
+                    <td>{{ payment.amount }} Kč</td>
+                    <td>{{ payment.date.strftime('%d.%m.%Y') }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        {% else %}
+        <p>Žádné záznamy o platbách.</p>
+        {% endif %}
+    </div>
+</div>
+{% endblock %}

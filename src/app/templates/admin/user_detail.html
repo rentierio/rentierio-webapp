@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+
+{% block title %}Detail uživatele{% endblock %}
+
+{% block content %}
+<div class="container">
+    <div class="box">
+        <h2 class="title">Detail uživatele</h2>
+        <div class="content">
+            <h3 class="subtitle">Uživatelské informace</h3>
+            <p><strong>Uživatelské jméno:</strong> {{ user.username }}</p>
+            <p><strong>Role:</strong> {{ user.get_roles() | join(', ') }}</p>
+        </div>
+
+        <div class="content">
+            <h3 class="subtitle">Přiřazené byty</h3>
+            {% if apartments %}
+            <table class="table is-fullwidth is-striped">
+                <thead>
+                    <tr>
+                        <th>ID</th>
+                        <th>Název</th>
+                        <th>Adresa</th>
+                        <th>Nájem</th>
+                        <th>Splatnost</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for apartment in apartments %}
+                    <tr>
+                        <td>{{ apartment.id }}</td>
+                        <td>{{ apartment.name }}</td>
+                        <td>{{ apartment.address }}</td>
+                        <td>{{ apartment.rent_amount }} Kč</td>
+                        <td>{{ apartment.due_date }}.</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+            {% else %}
+            <p>Tento uživatel nemá přiřazený žádný byt.</p>
+            {% endif %}
+        </div>
+
+        <a class="button is-primary" href="{{ url_for('admin.list_users') }}">🔙 Zpět</a>
+    </div>
+</div>
+{% endblock %}

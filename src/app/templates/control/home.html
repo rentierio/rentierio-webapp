@@ -1,0 +1,211 @@
+{% extends "base.html" %}
+
+{% block title %}Kontrola slev{% endblock %}
+
+{% block content %}
+<div class="container">
+    <div class="columns">
+        <div class="column is-one-quarter">
+            <div class="card has-background-primary has-text-white mb-3">
+                <div class="card-content has-text-centered">
+                    <h5 class="title is-5">ZTP</h5>
+                    <p class="subtitle is-3">{{ records | ztp_count }}</p>
+                </div>
+            </div>
+        </div>
+        <div class="column is-one-quarter">
+            <div class="card has-background-primary has-text-white mb-3">
+                <div class="card-content has-text-centered">
+                    <h5 class="title is-5">ZTP/P</h5>
+                    <p class="subtitle is-3">{{ records | ztpp_count }}</p>
+                </div>
+            </div>
+        </div>
+        <div class="column is-one-quarter">
+            <div class="card has-background-primary has-text-white mb-3">
+                <div class="card-content has-text-centered">
+                    <h5 class="title is-5">Dárci</h5>
+                    <p class="subtitle is-3">{{ records | darci_count }}</p>
+                </div>
+            </div>
+        </div>
+        <div class="column is-one-quarter">
+            <div class="card has-background-primary has-text-white mb-3">
+                <div class="card-content has-text-centered">
+                    <h5 class="title is-5">AČR</h5>
+                    <p class="subtitle is-3">{{ acr | acr_count }}</p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+
+    <h2 class="title">Přidat záznam</h2>
+    <form method="POST" action="{{ url_for('control.control_home') }}">
+        {{ form.hidden_tag() }}
+        <div class="field">
+            <label class="label">Jméno a přijímení:</label>
+            <div class="control">
+                {{ form.name(class="input") }}
+            </div>
+        </div>
+        <div class="field">
+            <label class="label">Č. průkazu:</label>
+            <div class="control">
+                {{ form.card_number(class="input") }}
+            </div>
+        </div>
+        <div class="field">
+            <label class="label">Typ:</label>
+            <div class="control">
+                <div class="field is-grouped is-grouped-multiline">
+                    {% for subfield in form.type %}
+                    <div class="control">
+                        <label class="radio">
+                            {{ subfield }} {{ subfield.label.text }}
+                        </label>
+                    </div>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+
+        
+        <div class="control">
+            {{ form.submit(class="button is-primary") }}
+        </div>
+    </form>
+    <hr>
+
+    <h2 class="title">Záznamy</h2>
+    <!-- Formulář pro výběr počtu záznamů a tlačítko pro export do CSV -->
+    <div class="field is-grouped is-grouped-right">
+        <div class="control">
+            <form id="type-filter-form" method="get" action="{{ url_for('control.control_home') }}" class="is-inline">
+                <div class="field has-addons">
+                    <input type="hidden" name="num_records" value="{{ num_records }}">
+                    <p class="control">
+                        <span class="select">
+                            <select name="type_filter" onchange="document.getElementById('type-filter-form').submit();">
+                                <option value="vse" {% if type_filter=='vse' %}selected{% endif %}>Vše</option>
+                                <option value="ztp" {% if type_filter=='ztp' %}selected{% endif %}>ZTP</option>
+                                <option value="ztpp" {% if type_filter=='ztpp' %}selected{% endif %}>ZTP/P</option>
+                                <option value="darci" {% if type_filter=='darci' %}selected{% endif %}>Dárci</option>
+                                <option value="acr" {% if type_filter=='acr' %}selected{% endif %}>AČR</option>
+                            </select>
+                        </span>
+                    </p>
+                </div>
+            </form>
+        </div>
+        
+        <div class="control">
+            <form id="num-records-form" method="get" action="{{ url_for('control.control_home') }}" class="is-inline">
+                <div class="field has-addons">
+                    <input type="hidden" name="type_filter" value="{{ type_filter }}">
+                    <p class="control">
+                        <span class="select">
+                            <select name="num_records" onchange="document.getElementById('num-records-form').submit();">
+                                <option value="20" {% if num_records==20 %}selected{% endif %}>20</option>
+                                <option value="40" {% if num_records==40 %}selected{% endif %}>40</option>
+                                <option value="80" {% if num_records==80 %}selected{% endif %}>80</option>
+                                <option value="160" {% if num_records==160 %}selected{% endif %}>160</option>
+                            </select>
+                        </span>
+                    </p>
+                </div>
+            </form>
+        </div>
+    
+        <div class="control">
+            <a class="button is-info" href="{{ url_for('control.export_csv') }}">Exportovat data do CSV</a>
+        </div>
+    </div>
+
+    <table class="table is-fullwidth is-striped">
+        <thead>
+            <tr>
+                <th>ID</th>
+                <th>Jméno</th>
+                <th>Č. průkazu</th>
+                <th>Typ</th>
+                <th>Čas</th>
+                <th>Uživatel</th>
+                <th>Akce</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for record in records %}
+            <tr>
+                <td>{{ record.id }}</td>
+                <td>{{ record.name }}</td>
+                <td>{{ record.card_number }}</td>
+                <td>{{ record.type }}</td>
+                <td>{{ record.timestamp.strftime('%d.%m.%Y %H:%M:%S') }}</td>
+                <td>{{ record.user.username }}</td>
+                <td>
+                    <form action="{{ url_for('control.delete_record', record_id=record.id) }}" method="post" style="display:inline;"
+                        onsubmit="return confirmDelete();">
+                        <button class="button is-small is-danger" type="submit">Delete</button>
+                    </form>
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+
+    <nav class="pagination is-centered" role="navigation" aria-label="pagination">
+        {% if records.has_prev %}
+        <a class="pagination-previous"
+            href="{{ url_for('control.control_home', page=records.prev_num, num_records=num_records, type_filter=type_filter) }}">Předchozí</a>
+        {% endif %}
+        {% if records.has_next %}
+        <a class="pagination-next"
+            href="{{ url_for('control.control_home', page=records.next_num, num_records=num_records, type_filter=type_filter) }}">Následující</a>
+        {% endif %}
+        <ul class="pagination-list">
+            <!-- Always show the first page -->
+            <li><a class="pagination-link {% if records.page == 1 %}is-current{% endif %}"
+                    href="{{ url_for('control.control_home', page=1, num_records=num_records, type_filter=type_filter) }}">1</a>
+            </li>
+            {% if records.page > 4 %}
+            <li><span class="pagination-ellipsis">&hellip;</span></li>
+            {% endif %}
+    
+            <!-- Dynamic range generation -->
+            {% set lower_bound = records.page - 2 %}
+            {% set upper_bound = records.page + 2 %}
+    
+            <!-- Lower bound should not be less than 2 -->
+            {% if lower_bound < 2 %} {% set lower_bound=2 %} {% endif %} <!-- Upper bound should not exceed the last but one
+                page -->
+                {% if upper_bound > records.pages - 1 %}
+                {% set upper_bound = records.pages - 1 %}
+                {% endif %}
+    
+                {% for num in range(lower_bound, upper_bound + 1) %}
+                <li><a class="pagination-link {% if num == records.page %}is-current{% endif %}"
+                        href="{{ url_for('control.control_home', page=num, num_records=num_records, type_filter=type_filter) }}">{{
+                        num }}</a></li>
+                {% endfor %}
+    
+                {% if records.pages > records.page + 3 %}
+                <li><span class="pagination-ellipsis">&hellip;</span></li>
+                {% endif %}
+    
+                <!-- Always show the last page if not already included -->
+                {% if records.pages > 1 %}
+                <li><a class="pagination-link {% if records.page == records.pages %}is-current{% endif %}"
+                        href="{{ url_for('control.control_home', page=records.pages, num_records=num_records, type_filter=type_filter) }}">{{
+                        records.pages }}</a></li>
+                {% endif %}
+        </ul>
+    </nav>
+</div>
+
+<script>
+    function confirmDelete() {
+        return confirm('Jste si jistý tím, že to chcete smazat?');
+    }
+</script>
+{% endblock %}

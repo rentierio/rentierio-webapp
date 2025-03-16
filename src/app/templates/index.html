@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+
+{% block title %}Domů{% endblock %}
+
+{% block content %}
+<div class="content">
+    {% if not current_user.is_authenticated %}
+    <section class="hero is-fullheight">
+        <div class="hero-body">
+            <div class="container has-text-centered">
+                <h1 class="title">Vítejte v systému správy nájmů!</h1>
+                <h2 class="subtitle">Přihlaste se pro přístup.</h2>
+                <div class="buttons is-centered">
+                    <a class="button is-large is-info" href="{{ url_for('auth.login') }}">
+                        <strong>Přihlásit se</strong>
+                    </a>
+                </div>
+            </div>
+        </div>
+    </section>
+    {% else %}
+    <div class="columns">
+        <div class="column is-half">
+            <div class="box">
+                <h3 class="title is-4">Vítej, {{ current_user.username }}!</h3>
+                <p>Role: {{ ', '.join(current_user.get_roles()) }}</p>
+                <p><a class="button is-primary" href="{{ url_for('auth.logout') }}">Odhlásit se</a></p>
+            </div>
+        </div>
+
+        <div class="column is-half">
+            <div class="box">
+                <h3 class="title is-4">Tvoje byty</h3>
+                {% if apartments %}
+                <ul>
+                    {% for apartment in apartments %}
+                    <li><strong>{{ apartment.name }}</strong> - Nájem: {{ apartment.rent_amount }} Kč (Splatnost: {{ apartment.due_date }}.)</li>
+                    {% endfor %}
+                </ul>
+                {% else %}
+                <p>Nemáš přiřazený žádný byt.</p>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+    {% endif %}
+</div>
+{% endblock %}

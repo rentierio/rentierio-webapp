@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+
+{% block title %}Správa bytů{% endblock %}
+
+{% block content %}
+<div class="container">
+    <h1 class="title">Správa bytů</h1>
+
+    <a href="{{ url_for('admin.add_apartment') }}" class="button is-primary">➕ Přidat nový byt</a>
+
+    <table class="table is-fullwidth is-striped">
+        <thead>
+            <tr>
+                <th>Název</th>
+                <th>Adresa</th>
+                <th>Nájem</th>
+                <th>Splatnost</th>
+                <th>Nájemník</th>
+                <th>Akce</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for apartment in apartments %}
+            <tr>
+                <td>{{ apartment.name }}</td>
+                <td>{{ apartment.address }}</td>
+                <td>{{ apartment.rent_amount }} Kč</td>
+                <td>{{ apartment.due_date }}.</td>
+                <td>{{ apartment.tenant.username if apartment.tenant else "Nepřiřazen" }}</td>
+                <td>
+                    <a href="{{ url_for('admin.edit_apartment', apartment_id=apartment.id) }}" class="button is-small is-warning">✏️ Upravit</a>
+                    <form action="{{ url_for('admin.delete_apartment', apartment_id=apartment.id) }}" method="POST" style="display:inline;">
+                        <button class="button is-small is-danger" onclick="return confirm('Opravdu chcete smazat tento byt?')">🗑️ Smazat</button>
+                    </form>
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% endblock %}

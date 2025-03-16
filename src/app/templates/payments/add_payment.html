@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+
+{% block title %}Přidat platbu{% endblock %}
+
+{% block content %}
+<div class="container">
+    <h2 class="title">Přidání nové platby</h2>
+
+    <form method="post">
+        {{ form.hidden_tag() }}
+
+        <div class="field">
+            <label class="label">{{ form.apartment_id.label }}</label>
+            <div class="control">
+                {{ form.apartment_id(class="input") }}
+            </div>
+        </div>
+
+        <div class="field">
+            <label class="label">{{ form.amount.label }}</label>
+            <div class="control">
+                {{ form.amount(class="input") }}
+            </div>
+        </div>
+
+        <div class="field">
+            <label class="label">{{ form.date_paid.label }}</label>
+            <div class="control">
+                {{ form.date_paid(class="input") }}
+            </div>
+        </div>
+
+        <div class="field">
+            <div class="control">
+                <button class="button is-primary" type="submit">{{ form.submit.label }}</button>
+            </div>
+        </div>
+    </form>
+
+    <a class="button is-light" href="{{ url_for('payments.list_payments') }}">Zpět na seznam plateb</a>
+</div>
+{% endblock %}
