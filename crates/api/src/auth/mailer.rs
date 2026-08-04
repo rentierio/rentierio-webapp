@@ -124,14 +124,33 @@ pub async fn send_magic_link_email(
     Ok(())
 }
 
-/// Renders a TTL as a short Czech duration description, in whichever unit
-/// keeps it non-zero — a sub-minute TTL (unusual, but not forbidden by
-/// configuration) must never read as "0 minut".
+/// Picks the correct Czech accusative form for a count of a feminine unit
+/// noun (e.g. "minuta"/"sekunda"), given its singular, few (2-4), and many
+/// (0, 5+, and the 11-14 teens exception) accusative forms.
+fn czech_unit_form(count: u64, singular: &str, few: &str, many: &str) -> String {
+    let last_two = count % 100;
+    let last_one = count % 10;
+    let form = if (11..=14).contains(&last_two) {
+        many
+    } else if last_one == 1 {
+        singular
+    } else if (2..=4).contains(&last_one) {
+        few
+    } else {
+        many
+    };
+    format!("{count} {form}")
+}
+
+/// Renders a TTL as a short, grammatically correct Czech duration
+/// description, in whichever unit keeps it non-zero — a sub-minute TTL
+/// (unusual, but not forbidden by configuration) must never read as "0
+/// minut".
 fn format_ttl(ttl_seconds: u64) -> String {
     if ttl_seconds < 60 {
-        format!("{ttl_seconds} sekund")
+        czech_unit_form(ttl_seconds, "sekundu", "sekundy", "sekund")
     } else {
-        format!("{} minut", ttl_seconds / 60)
+        czech_unit_form(ttl_seconds / 60, "minutu", "minuty", "minut")
     }
 }
 
@@ -199,9 +218,26 @@ mod tests {
     #[test]
     fn format_ttl_never_renders_as_zero_minutes() {
         assert_eq!(format_ttl(900), "15 minut");
-        assert_eq!(format_ttl(60), "1 minut");
         assert_eq!(format_ttl(30), "30 sekund");
-        assert_eq!(format_ttl(1), "1 sekund");
+    }
+
+    #[test]
+    fn format_ttl_uses_correct_czech_grammatical_number() {
+        // Singular (1 -> accusative "minutu"/"sekundu").
+        assert_eq!(format_ttl(60), "1 minutu");
+        assert_eq!(format_ttl(1), "1 sekundu");
+        // "Few" (2-4 -> accusative plural "minuty"/"sekundy").
+        assert_eq!(format_ttl(120), "2 minuty");
+        assert_eq!(format_ttl(240), "4 minuty");
+        assert_eq!(format_ttl(3), "3 sekundy");
+        // "Many" (0, 5+ -> genitive plural "minut"/"sekund").
+        assert_eq!(format_ttl(300), "5 minut");
+        assert_eq!(format_ttl(0), "0 sekund");
+        // The 11-14 teens exception applies regardless of the last digit.
+        assert_eq!(format_ttl(11 * 60), "11 minut");
+        assert_eq!(format_ttl(21 * 60), "21 minutu");
+        assert_eq!(format_ttl(22 * 60), "22 minuty");
+        assert_eq!(format_ttl(25 * 60), "25 minut");
     }
 
     fn mailpit_config() -> Config {

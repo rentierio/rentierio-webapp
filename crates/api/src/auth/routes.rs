@@ -8,19 +8,20 @@
 //! GET  /auth/me
 //! ```
 //!
-//! See CLAUDE.md for the full behavioral contract. The short version: the
-//! magic-link request endpoint always returns the same generic response
-//! regardless of whether the email is known, active, or in cooldown (no
-//! account enumeration); verification, refresh, and `/auth/me` each return
-//! one generic failure response covering every distinct internal reason
-//! (malformed/unknown/expired/used token, replay, missing membership,
-//! etc.) — the specific reason is only ever logged internally.
+//! See the root README's "Authentication" section for the full flow.
+//! The short version: the magic-link request endpoint always returns
+//! the same generic response regardless of whether the email is known,
+//! active, or in cooldown (no account enumeration); verification,
+//! refresh, and `/auth/me` each return one generic failure response
+//! covering every distinct internal reason (malformed/unknown/expired/
+//! used token, replay, missing membership, etc.) — the specific reason
+//! is only ever logged internally.
 
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use axum_extra::extract::cookie::CookieJar;
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use domain::email::normalize_email;
 use domain::user::UserStatus;
 use serde::{Deserialize, Serialize};
@@ -46,6 +47,16 @@ fn is_active(status: &str) -> bool {
         .parse::<UserStatus>()
         .map(UserStatus::is_active)
         .unwrap_or(false)
+}
+
+/// Revokes a session whose owning user/membership failed a freshness
+/// check during refresh. Best-effort: a failure here only means the
+/// session lingers until it naturally expires — it does not change the
+/// fact that this refresh attempt is already being rejected.
+async fn revoke_session_best_effort(pool: &db::PgPool, session_id: Uuid, now: DateTime<Utc>) {
+    if let Err(err) = db::sessions::revoke(pool, session_id, now).await {
+        tracing::error!(error = %err, session_id = %session_id, "failed to revoke session after a failed refresh freshness check");
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -163,7 +174,9 @@ async fn try_send_magic_link(
     );
 
     if let Err(err) = mailer::send_magic_link_email(&state.config, &user.email, &verify_url).await {
-        // CLAUDE.md: invalidate a generated token if sending its email fails.
+        // A token whose email never arrived must not remain redeemable —
+        // invalidate it so a later, successfully-delivered link is the
+        // only valid one for this request.
         if let Err(invalidate_err) =
             db::magic_links::invalidate(&state.db_pool, token_id, now).await
         {
@@ -230,8 +243,8 @@ pub async fn verify_magic_link(
     let membership = match <[_; 1]>::try_from(memberships) {
         Ok([membership]) => membership,
         Err(memberships) => {
-            // CLAUDE.md: zero or multiple memberships must fail safely and
-            // log a configuration-level problem — workspace switching is
+            // Zero or multiple memberships must fail safely and log a
+            // configuration-level problem — workspace switching is
             // deferred, so there is no safe way to pick one.
             tracing::error!(
                 user_id = %user.id,
@@ -317,10 +330,11 @@ pub struct RefreshResponse {
 /// embedded in the opaque refresh token — can never be enough to force
 /// someone else's session closed. This endpoint's replay handling below
 /// does not have that same protection: presenting a *wrong* secret for a
-/// real session id revokes it. That's deliberate per CLAUDE.md ("treat it
-/// as suspected replay and revoke that session"), and the accepted
-/// consequence is that anyone who merely learns a session id (e.g. from a
-/// referrer leak) can force that session to log out — a denial-of-service
+/// real session id revokes it. That's deliberate — a wrong secret is
+/// treated as suspected replay and the session is revoked — and the
+/// accepted consequence is that anyone who merely learns a session id
+/// (e.g. from a referrer leak) can force that session to log out — a
+/// denial-of-service
 /// on one session, not an account compromise, and a change to the same
 /// invariant `logout` protects would require redesigning what a replay
 /// response is supposed to mean.
@@ -375,6 +389,45 @@ pub async fn refresh(
             return (cleared_cookie(), Err(ApiError::SessionExpired));
         }
     };
+
+    // Re-verify freshness against the database, same as `/auth/me`: the
+    // session row alone doesn't reflect a user disabled (or a membership
+    // removed) after the session was issued — without this, a disabled
+    // user's already-issued refresh cookie could keep minting valid
+    // access tokens for the rest of its (long) lifetime.
+    let user = match db::users::find_by_id(&state.db_pool, session.user_id).await {
+        Ok(Some(user)) => user,
+        Ok(None) => {
+            return (cleared_cookie(), Err(ApiError::SessionExpired));
+        }
+        Err(err) => {
+            tracing::error!(error = %err, user_id = %session.user_id, "database error loading user during refresh");
+            return (cleared_cookie(), Err(ApiError::ServiceUnavailable));
+        }
+    };
+
+    if !is_active(&user.status) {
+        revoke_session_best_effort(&state.db_pool, session.id, now).await;
+        return (cleared_cookie(), Err(ApiError::SessionExpired));
+    }
+
+    match db::memberships::find_for_user_and_workspace(
+        &state.db_pool,
+        session.user_id,
+        session.workspace_id,
+    )
+    .await
+    {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            revoke_session_best_effort(&state.db_pool, session.id, now).await;
+            return (cleared_cookie(), Err(ApiError::SessionExpired));
+        }
+        Err(err) => {
+            tracing::error!(error = %err, user_id = %session.user_id, "database error loading membership during refresh");
+            return (cleared_cookie(), Err(ApiError::ServiceUnavailable));
+        }
+    }
 
     let access_token = match issue_access_token(AccessTokenRequest {
         signing_key: &state.config.auth_jwt_signing_key,

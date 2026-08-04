@@ -3,7 +3,7 @@
 //!
 //! These deliberately do not go through actual email delivery — that's
 //! the Playwright suite's job, using the real Mailpit HTTP API (see
-//! CLAUDE.md and `frontend/e2e/auth.spec.ts`). Instead, wherever a test
+//! `frontend/e2e/auth.spec.ts`). Instead, wherever a test
 //! needs a magic-link token to exist, it creates one directly via the
 //! `db` crate (the same functions the real endpoint uses internally) and
 //! then drives the actual HTTP handler with it — this still exercises the
@@ -249,10 +249,10 @@ async fn magic_link_request_enforces_the_cooldown_at_the_database_level() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::ACCEPTED);
 
-    // The handler spawns its work rather than awaiting it (see
-    // CLAUDE.md's timing-side-channel note in routes.rs); give the single
-    // spawned attempt time to run and observe the cooldown before checking
-    // that it did not create a second token.
+    // The handler spawns its work rather than awaiting it (so response
+    // timing can't reveal whether the email was known — see routes.rs);
+    // give the single spawned attempt time to run and observe the
+    // cooldown before checking that it did not create a second token.
     tokio::time::sleep(StdDuration::from_millis(300)).await;
     let (count,): (i64,) =
         sqlx::query_as("SELECT COUNT(*) FROM magic_link_tokens WHERE user_id = $1")
@@ -470,10 +470,9 @@ async fn me_rejects_a_request_with_no_token() {
 }
 
 /// A cryptographically valid access token whose `wid` claim names a
-/// workspace the user has no membership in — CLAUDE.md explicitly
-/// requires this "workspace mismatch" case to be rejected, since the JWT
-/// alone (checked by the stateless `AuthContext` extractor) can't catch
-/// it; only `/auth/me`'s own database check can.
+/// workspace the user has no membership in must still be rejected, since
+/// the JWT alone (checked by the stateless `AuthContext` extractor) can't
+/// catch it; only `/auth/me`'s own database check can.
 #[tokio::test]
 #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
 async fn me_rejects_a_token_whose_workspace_does_not_match_any_membership() {
@@ -584,6 +583,80 @@ async fn refresh_rotates_the_cookie_and_returns_a_new_access_token() {
     assert_eq!(response.status(), StatusCode::OK);
     let new_cookie = set_cookie_value(&response).expect("refresh must set a new cookie");
     assert_ne!(new_cookie, cookie, "the refresh token must be rotated");
+}
+
+/// A refresh cookie issued before the user was disabled must stop
+/// working immediately, not remain valid for the rest of its (long)
+/// lifetime — the session row alone doesn't reflect a user disabled
+/// after the session was created.
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn refresh_rejects_a_disabled_user_and_revokes_the_session() {
+    let (app, state) = test_app().await;
+    let (user, _workspace_id) = provision_active_user(&state, "refresh-disabled").await;
+    let cookie = verify_and_get_cookie(&app, &state, user.id).await;
+    disable_user(&state, user.id).await;
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/auth/refresh")
+                .header(header::COOKIE, format!("rentierio_refresh={cookie}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    // The session itself must actually be revoked, not merely rejected
+    // this once — a retry with the very same (unrotated) cookie must
+    // still fail even if the user were re-enabled in the meantime.
+    let (revoked,): (bool,) =
+        sqlx::query_as("SELECT revoked_at IS NOT NULL FROM sessions WHERE user_id = $1")
+            .bind(user.id)
+            .fetch_one(&state.db_pool)
+            .await
+            .unwrap();
+    assert!(
+        revoked,
+        "a disabled user's session must be revoked on refresh"
+    );
+}
+
+/// Mirrors the disabled-user case: a session surviving after its
+/// workspace membership was removed must not keep minting access tokens
+/// either.
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn refresh_rejects_a_session_whose_membership_was_removed() {
+    let (app, state) = test_app().await;
+    let (user, workspace_id) = provision_active_user(&state, "refresh-no-membership").await;
+    let cookie = verify_and_get_cookie(&app, &state, user.id).await;
+
+    sqlx::query("DELETE FROM workspace_memberships WHERE user_id = $1 AND workspace_id = $2")
+        .bind(user.id)
+        .bind(workspace_id)
+        .execute(&state.db_pool)
+        .await
+        .unwrap();
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/auth/refresh")
+                .header(header::COOKIE, format!("rentierio_refresh={cookie}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
