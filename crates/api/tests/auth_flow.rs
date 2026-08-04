@@ -233,62 +233,38 @@ async fn magic_link_request_enforces_the_cooldown_at_the_database_level() {
     let (app, state) = test_app().await;
     let (user, _workspace_id) = provision_active_user(&state, "cooldown").await;
 
-    for _ in 0..2 {
-        let response = app
-            .clone()
-            .oneshot(post_json(
-                "/auth/magic-link/request",
-                json!({"email": user.email}),
-            ))
+    // Seed the first token synchronously (bypassing the handler's spawn),
+    // so only a single spawned attempt (from the HTTP request below) is
+    // ever racing the cooldown check — polling for ">= 1 then assert == 1"
+    // would otherwise be unable to distinguish "the second insert hasn't
+    // landed yet" from "the second insert was correctly suppressed".
+    create_magic_link_token(&state, user.id, Duration::minutes(15)).await;
+
+    let response = app
+        .oneshot(post_json(
+            "/auth/magic-link/request",
+            json!({"email": user.email}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+
+    // The handler spawns its work rather than awaiting it (see
+    // CLAUDE.md's timing-side-channel note in routes.rs); give the single
+    // spawned attempt time to run and observe the cooldown before checking
+    // that it did not create a second token.
+    tokio::time::sleep(StdDuration::from_millis(300)).await;
+    let (count,): (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM magic_link_tokens WHERE user_id = $1")
+            .bind(user.id)
+            .fetch_one(&state.db_pool)
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::ACCEPTED);
-    }
-
-    // The handler spawns token creation rather than awaiting it (see
-    // CLAUDE.md's timing-side-channel note in routes.rs), so poll briefly
-    // for the first token to land, then confirm the cooldown suppressed
-    // the second request's token entirely.
-    let token_count = poll_until(StdDuration::from_secs(2), || {
-        let pool = state.db_pool.clone();
-        let user_id = user.id;
-        async move {
-            let (count,): (i64,) =
-                sqlx::query_as("SELECT COUNT(*) FROM magic_link_tokens WHERE user_id = $1")
-                    .bind(user_id)
-                    .fetch_one(&pool)
-                    .await
-                    .unwrap();
-            (count > 0).then_some(count)
-        }
-    })
-    .await
-    .expect("expected at least one magic-link token to be created");
 
     assert_eq!(
-        token_count, 1,
+        count, 1,
         "the cooldown must have suppressed the second request's token"
     );
-}
-
-/// Polls `f` until it returns `Some`, or the deadline elapses (returning
-/// `None`) — used instead of a fixed sleep so the test is both fast on the
-/// common path and not flaky under load.
-async fn poll_until<F, Fut, T>(timeout: StdDuration, mut f: F) -> Option<T>
-where
-    F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = Option<T>>,
-{
-    let deadline = tokio::time::Instant::now() + timeout;
-    loop {
-        if let Some(value) = f().await {
-            return Some(value);
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return None;
-        }
-        tokio::time::sleep(StdDuration::from_millis(50)).await;
-    }
 }
 
 // ---------------------------------------------------------------------
@@ -715,7 +691,6 @@ async fn logout_revokes_the_session_and_is_idempotent() {
         .await
         .unwrap();
     assert_eq!(first.status(), StatusCode::OK);
-    let cleared = set_cookie_value(&first).unwrap_or_default();
     assert!(first
         .headers()
         .get(header::SET_COOKIE)
@@ -723,7 +698,6 @@ async fn logout_revokes_the_session_and_is_idempotent() {
         .to_str()
         .unwrap()
         .contains("Max-Age=0"));
-    let _ = cleared;
 
     // Session is now revoked: refresh must fail.
     let refresh_after_logout = app
