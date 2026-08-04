@@ -125,19 +125,17 @@ pub async fn send_magic_link_email(
 }
 
 /// Picks the correct Czech accusative form for a count of a feminine unit
-/// noun (e.g. "minuta"/"sekunda"), given its singular, few (2-4), and many
-/// (0, 5+, and the 11-14 teens exception) accusative forms.
+/// noun (e.g. "minuta"/"sekunda"). Unlike Russian/Polish, standard Czech
+/// does not apply the singular/few forms to compound numbers by their
+/// last digit — only the literal counts 1 and 2-4 take them ("21 minut",
+/// not "21 minutu"; "22 minut", not "22 minuty"); every other count (0,
+/// 5+, 11-20, and all compounds) takes the many/genitive-plural form.
+/// This matches Unicode CLDR's plural rule for `cs`.
 fn czech_unit_form(count: u64, singular: &str, few: &str, many: &str) -> String {
-    let last_two = count % 100;
-    let last_one = count % 10;
-    let form = if (11..=14).contains(&last_two) {
-        many
-    } else if last_one == 1 {
-        singular
-    } else if (2..=4).contains(&last_one) {
-        few
-    } else {
-        many
+    let form = match count {
+        1 => singular,
+        2..=4 => few,
+        _ => many,
     };
     format!("{count} {form}")
 }
@@ -223,20 +221,21 @@ mod tests {
 
     #[test]
     fn format_ttl_uses_correct_czech_grammatical_number() {
-        // Singular (1 -> accusative "minutu"/"sekundu").
+        // Singular (literal 1 -> accusative "minutu"/"sekundu").
         assert_eq!(format_ttl(60), "1 minutu");
         assert_eq!(format_ttl(1), "1 sekundu");
-        // "Few" (2-4 -> accusative plural "minuty"/"sekundy").
+        // "Few" (literal 2-4 -> accusative plural "minuty"/"sekundy").
         assert_eq!(format_ttl(120), "2 minuty");
         assert_eq!(format_ttl(240), "4 minuty");
         assert_eq!(format_ttl(3), "3 sekundy");
-        // "Many" (0, 5+ -> genitive plural "minut"/"sekund").
+        // "Many" (0, 5+, and — unlike Russian/Polish — every compound
+        // number regardless of its last digit -> genitive plural
+        // "minut"/"sekund").
         assert_eq!(format_ttl(300), "5 minut");
         assert_eq!(format_ttl(0), "0 sekund");
-        // The 11-14 teens exception applies regardless of the last digit.
         assert_eq!(format_ttl(11 * 60), "11 minut");
-        assert_eq!(format_ttl(21 * 60), "21 minutu");
-        assert_eq!(format_ttl(22 * 60), "22 minuty");
+        assert_eq!(format_ttl(21 * 60), "21 minut");
+        assert_eq!(format_ttl(22 * 60), "22 minut");
         assert_eq!(format_ttl(25 * 60), "25 minut");
     }
 
