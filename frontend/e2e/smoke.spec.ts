@@ -107,6 +107,26 @@ test.describe("application shell", () => {
     await expect(page.getByText("API je dostupné")).toBeVisible({ timeout: 10_000 });
   });
 
+  test("the active sidebar nav item actually renders brand-colored text, not just its background", async ({
+    page,
+  }) => {
+    // Regression guard: only a real browser applies Tailwind's generated
+    // stylesheet, so this specific bug (the active state's text color
+    // losing the cascade to a same-specificity hover/base rule emitted
+    // later in the stylesheet) could not be caught by a jsdom unit test.
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/app");
+
+    const activeLink = page.getByRole("link", { name: "Přehled" });
+    await expect(activeLink).toHaveCSS("color", "rgb(30, 64, 175)");
+    await expect(activeLink).toHaveCSS("background-color", "rgb(239, 246, 255)");
+
+    // Hovering the already-active item must not flip its background back
+    // to the plain hover state.
+    await activeLink.hover();
+    await expect(activeLink).toHaveCSS("background-color", "rgb(239, 246, 255)");
+  });
+
   test("required pages produce no uncaught browser errors", async ({ page }) => {
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(String(error)));

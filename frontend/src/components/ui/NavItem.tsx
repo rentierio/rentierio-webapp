@@ -32,10 +32,16 @@ export function NavItem(props: ActiveNavItemProps | PlannedNavItemProps) {
   }
 
   return (
+    // Styled via the `data-status="active"` attribute Link already sets,
+    // not `activeProps.className` — TanStack Router concatenates that
+    // onto the base className, and Tailwind's generated stylesheet order
+    // (not usage order) then decides which same-specificity class wins.
+    // That left the active item's text color never actually applying.
+    // `!` (important) here makes the active styles win unconditionally,
+    // including over `hover:bg-slate-100`.
     <Link
       to={props.to}
-      className="flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100"
-      activeProps={{ className: "bg-brand-50 text-brand-700" }}
+      className="flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 data-[status=active]:!bg-brand-50 data-[status=active]:!text-brand-700"
     >
       {icon}
       <span>{label}</span>
