@@ -267,6 +267,46 @@ describe("AuthContext", () => {
     );
   });
 
+  it("keeps an established session alive when a refresh fails only transiently", async () => {
+    let refreshCallCount = 0;
+
+    fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === `${API_BASE_PATH}/auth/refresh`) {
+        refreshCallCount += 1;
+        // Call 1 is the mount-time refresh, establishing the session.
+        // Every call after that (the 401 retry below, plus its own
+        // internal transient retry) hits a transient 500 — never a 401.
+        return refreshCallCount === 1
+          ? jsonResponse({ accessToken: "tok-1" })
+          : jsonResponse({}, 500);
+      }
+      if (url === `${API_BASE_PATH}/auth/me`) {
+        return jsonResponse({ user: TEST_USER, workspace: TEST_WORKSPACE });
+      }
+      if (url === "/protected") {
+        return jsonResponse({}, 401);
+      }
+      throw new Error(`unexpected fetch to ${url}`);
+    });
+
+    const user = userEvent.setup();
+    renderAuthProbe();
+    await waitFor(() => expect(screen.getByTestId("status")).toHaveTextContent("authenticated"));
+
+    await user.click(screen.getByRole("button", { name: "fetch" }));
+
+    await waitFor(() => expect(screen.getByTestId("fetch-status")).toHaveTextContent("401"));
+    // Unlike the previous test's definitive 401-from-refresh, a merely
+    // transient refresh failure must never be treated as "the session is
+    // gone" — the caller sees this one request's 401, but the session
+    // itself survives to be retried once the backend recovers.
+    expect(screen.getByTestId("status")).toHaveTextContent("authenticated");
+    // The mount-time refresh, plus the 401-triggered refresh's own
+    // internal transient retry (2 calls) — no more than that.
+    expect(refreshCallCount).toBe(3);
+  });
+
   it("does not loop when even the refreshed token is rejected", async () => {
     let protectedCallCount = 0;
 

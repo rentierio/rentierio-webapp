@@ -26,6 +26,20 @@ export interface CurrentUserResult {
   workspace: CurrentWorkspace;
 }
 
+// "unauthenticated" is a definitive answer (the refresh token/access token
+// is genuinely invalid, expired, or revoked) — callers should treat the
+// session as gone. "transient" means the request itself failed (network
+// error, a 5xx, a timeout) without telling us anything about whether the
+// session is actually still valid, so callers must not treat it the same
+// as "unauthenticated".
+export type RefreshOutcome =
+  | { ok: true; accessToken: string }
+  | { ok: false; reason: "unauthenticated" | "transient" };
+
+export type CurrentUserOutcome =
+  | ({ ok: true } & CurrentUserResult)
+  | { ok: false; reason: "unauthenticated" | "transient" };
+
 // The backend always returns the same generic 202 response for this
 // request regardless of whether the email is known, active, or in
 // cooldown — this function deliberately never inspects or surfaces
@@ -62,29 +76,35 @@ export async function verifyMagicLinkToken(token: string): Promise<VerifyMagicLi
 // The refresh token itself is an HttpOnly cookie the browser attaches
 // automatically for this same-origin request — it is never readable from
 // JavaScript and never passed as a parameter here.
-export async function refreshSession(): Promise<RefreshResult | null> {
+export async function refreshSession(): Promise<RefreshOutcome> {
   try {
     const response = await fetch(`${API_BASE_PATH}/auth/refresh`, { method: "POST" });
-    if (!response.ok) {
-      return null;
+    if (response.status === 401) {
+      return { ok: false, reason: "unauthenticated" };
     }
-    return (await response.json()) as RefreshResult;
+    if (!response.ok) {
+      return { ok: false, reason: "transient" };
+    }
+    return { ok: true, ...((await response.json()) as RefreshResult) };
   } catch {
-    return null;
+    return { ok: false, reason: "transient" };
   }
 }
 
-export async function fetchCurrentUser(accessToken: string): Promise<CurrentUserResult | null> {
+export async function fetchCurrentUser(accessToken: string): Promise<CurrentUserOutcome> {
   try {
     const response = await fetch(`${API_BASE_PATH}/auth/me`, {
       headers: { Authorization: `Bearer ${accessToken}` },
     });
-    if (!response.ok) {
-      return null;
+    if (response.status === 401) {
+      return { ok: false, reason: "unauthenticated" };
     }
-    return (await response.json()) as CurrentUserResult;
+    if (!response.ok) {
+      return { ok: false, reason: "transient" };
+    }
+    return { ok: true, ...((await response.json()) as CurrentUserResult) };
   } catch {
-    return null;
+    return { ok: false, reason: "transient" };
   }
 }
 
