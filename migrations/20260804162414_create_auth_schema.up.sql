@@ -1,10 +1,11 @@
 -- Authentication and workspace-boundary schema: users, workspaces,
 -- workspace_memberships, magic_link_tokens, sessions.
 --
--- See CLAUDE.md's "Workspace boundary" section: every future business
--- table must carry a workspace_id and every query against it must
--- constrain the active workspace. This migration introduces that boundary
--- without any business (property/tenant/contract/...) tables.
+-- A workspace is one landlord's isolated application area. Every future
+-- business table must carry a workspace_id and every query against it must
+-- constrain the active workspace (see CLAUDE.md). This migration
+-- introduces that boundary without any business
+-- (property/tenant/contract/...) tables.
 
 -- gen_random_uuid() is built into PostgreSQL core since version 13 — no
 -- pgcrypto/uuid-ossp extension needed on the postgres:16-alpine image this
@@ -39,11 +40,11 @@ CREATE TABLE workspace_memberships (
 CREATE INDEX workspace_memberships_user_id_idx ON workspace_memberships (user_id);
 
 -- Magic-link tokens: short-lived, single-use, never stored in plaintext —
--- only their SHA-256 hash is persisted (see crates/api/src/auth/tokens.rs).
+-- only their SHA-256 hash (32 bytes) is persisted.
 CREATE TABLE magic_link_tokens (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-    token_hash BYTEA NOT NULL,
+    token_hash BYTEA NOT NULL CHECK (octet_length(token_hash) = 32),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     expires_at TIMESTAMPTZ NOT NULL,
     used_at TIMESTAMPTZ,
@@ -57,15 +58,16 @@ CREATE INDEX magic_link_tokens_user_id_created_at_idx
 CREATE INDEX magic_link_tokens_expires_at_idx ON magic_link_tokens (expires_at);
 
 -- Refresh sessions: long-lived, revocable, identified by an opaque
--- "<session id>.<random secret>" token. Only the secret's SHA-256 hash is
--- persisted; the session id itself is not secret (it only locates the row).
+-- "<session id>.<random secret>" token. Only the secret's SHA-256 hash
+-- (32 bytes) is persisted; the session id itself is not secret (it only
+-- locates the row).
 CREATE TABLE sessions (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID NOT NULL REFERENCES users (id) ON DELETE CASCADE,
     workspace_id UUID NOT NULL REFERENCES workspaces (id) ON DELETE CASCADE,
-    refresh_token_hash BYTEA NOT NULL,
-    -- Bounded, non-sensitive metadata only — no IP addresses (see
-    -- CLAUDE.md's "Sessions" requirements).
+    refresh_token_hash BYTEA NOT NULL CHECK (octet_length(refresh_token_hash) = 32),
+    -- Bounded, non-sensitive metadata only — no IP addresses, kept out
+    -- deliberately (see CLAUDE.md).
     user_agent VARCHAR(256),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     expires_at TIMESTAMPTZ NOT NULL,
@@ -75,4 +77,5 @@ CREATE TABLE sessions (
 );
 
 CREATE INDEX sessions_user_id_idx ON sessions (user_id);
+CREATE INDEX sessions_workspace_id_idx ON sessions (workspace_id);
 CREATE INDEX sessions_expires_at_idx ON sessions (expires_at);
