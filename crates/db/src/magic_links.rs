@@ -185,4 +185,43 @@ mod tests {
             .unwrap();
         assert_eq!(outcome, None);
     }
+
+    /// The single-statement `UPDATE ... RETURNING` in `mark_used_if_valid`
+    /// is what makes a token single-use even under concurrent redemption:
+    /// PostgreSQL's row lock serializes the two `UPDATE`s, and the loser's
+    /// `WHERE used_at IS NULL` no longer matches once it re-reads the row.
+    /// This proves that atomicity holds against two truly simultaneous
+    /// attempts, not just two sequential ones.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn concurrent_redemption_of_the_same_token_succeeds_at_most_once() {
+        let pool = test_pool().await;
+        let user_id = new_user(&pool, "concurrent-single-use").await;
+        let now = Utc::now();
+        let hash = unique_hash();
+
+        create_if_not_in_cooldown(&pool, user_id, &hash, now + Duration::minutes(15), now)
+            .await
+            .unwrap()
+            .expect("cooldown should not block the first request in a fresh test");
+
+        let pool_a = pool.clone();
+        let pool_b = pool.clone();
+        let hash_a = hash.clone();
+        let hash_b = hash.clone();
+
+        let task_a =
+            tokio::spawn(async move { mark_used_if_valid(&pool_a, &hash_a, now).await.unwrap() });
+        let task_b =
+            tokio::spawn(async move { mark_used_if_valid(&pool_b, &hash_b, now).await.unwrap() });
+
+        let (result_a, result_b) = tokio::join!(task_a, task_b);
+        let outcomes = [result_a.unwrap(), result_b.unwrap()];
+
+        let success_count = outcomes.iter().filter(|o| o.is_some()).count();
+        assert_eq!(
+            success_count, 1,
+            "exactly one concurrent redemption must succeed"
+        );
+    }
 }
