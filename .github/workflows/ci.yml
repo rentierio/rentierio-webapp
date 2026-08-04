@@ -14,6 +14,10 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Pinned (matching the workspace's sqlx = "0.7") rather than "latest", so
+  # the cache key below stays stable and a new sqlx-cli release can't
+  # silently change CLI behavior out from under CI.
+  SQLX_CLI_VERSION: "0.7.4"
 
 jobs:
   ci:
@@ -119,10 +123,11 @@ jobs:
 
   integration:
     runs-on: ubuntu-latest
-    # More generous than the other jobs: `cargo install sqlx-cli` is a
-    # full compile with no cache (Swatinem/rust-cache doesn't cover the
-    # global cargo-install bin cache on every run), which alone can take
-    # several minutes on a cold cache.
+    # More generous than the other jobs: on a cold sqlx-cli cache (see the
+    # "Cache sqlx-cli binary" step below), `cargo install` is a full
+    # compile with no cache from Swatinem/rust-cache (which doesn't cover
+    # the global cargo-install bin cache), which alone can take several
+    # minutes.
     timeout-minutes: 25
 
     env:
@@ -163,8 +168,24 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # Not covered by Swatinem/rust-cache (that only caches the build
+      # graph, not the global `cargo install` bin directory) — without
+      # this, both jobs that need sqlx-cli compile it from scratch on every
+      # run. Keyed on the pinned version above, not the commit/lockfile, so
+      # it stays a hit across runs until that version changes.
+      - name: Cache sqlx-cli binary
+        id: cache-sqlx-cli
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/sqlx
+            ~/.cargo/.crates.toml
+            ~/.cargo/.crates2.json
+          key: sqlx-cli-${{ runner.os }}-${{ env.SQLX_CLI_VERSION }}
+
       - name: Install sqlx-cli
-        run: cargo install sqlx-cli --no-default-features --features postgres --locked
+        if: steps.cache-sqlx-cli.outputs.cache-hit != 'true'
+        run: cargo install sqlx-cli@=${{ env.SQLX_CLI_VERSION }} --no-default-features --features postgres --locked
 
       - name: Apply migrations
         run: sqlx migrate run --source migrations
@@ -236,8 +257,24 @@ jobs:
           version: "3.x"
           repo-token: ${{ secrets.GITHUB_TOKEN }}
 
+      # Not covered by Swatinem/rust-cache (that only caches the build
+      # graph, not the global `cargo install` bin directory) — without
+      # this, both jobs that need sqlx-cli compile it from scratch on every
+      # run. Keyed on the pinned version above, not the commit/lockfile, so
+      # it stays a hit across runs until that version changes.
+      - name: Cache sqlx-cli binary
+        id: cache-sqlx-cli
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/sqlx
+            ~/.cargo/.crates.toml
+            ~/.cargo/.crates2.json
+          key: sqlx-cli-${{ runner.os }}-${{ env.SQLX_CLI_VERSION }}
+
       - name: Install sqlx-cli
-        run: cargo install sqlx-cli --no-default-features --features postgres --locked
+        if: steps.cache-sqlx-cli.outputs.cache-hit != 'true'
+        run: cargo install sqlx-cli@=${{ env.SQLX_CLI_VERSION }} --no-default-features --features postgres --locked
 
       - name: Apply migrations
         run: sqlx migrate run --source migrations
