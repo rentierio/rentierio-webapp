@@ -329,15 +329,16 @@ pub struct RefreshResponse {
 /// session, specifically so a bare session id — not itself secret, only
 /// embedded in the opaque refresh token — can never be enough to force
 /// someone else's session closed. This endpoint's replay handling below
-/// does not have that same protection: presenting a *wrong* secret for a
-/// real session id revokes it. That's deliberate — a wrong secret is
-/// treated as suspected replay and the session is revoked — and the
+/// does not have that same protection: presenting a secret that isn't
+/// the current one (or, within a short grace period, the one it just
+/// superseded — see `db::sessions::rotate_or_detect_replay`'s doc
+/// comment for why that grace period exists) for a real session id
+/// revokes it. That's deliberate — treated as suspected replay — and the
 /// accepted consequence is that anyone who merely learns a session id
 /// (e.g. from a referrer leak) can force that session to log out — a
-/// denial-of-service
-/// on one session, not an account compromise, and a change to the same
-/// invariant `logout` protects would require redesigning what a replay
-/// response is supposed to mean.
+/// denial-of-service on one session, not an account compromise, and a
+/// change to the same invariant `logout` protects would require
+/// redesigning what a replay response is supposed to mean.
 pub async fn refresh(
     State(state): State<AppState>,
     jar: CookieJar,

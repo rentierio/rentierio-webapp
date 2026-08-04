@@ -706,62 +706,81 @@ async fn refresh_rejects_a_missing_cookie_and_clears_it() {
     assert!(set_cookie.contains("Max-Age=0"));
 }
 
+async fn post_refresh(app: &axum::Router, cookie: &str) -> axum::response::Response {
+    app.clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/auth/refresh")
+                .header(header::COOKIE, format!("rentierio_refresh={cookie}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
+/// The immediately-previous cookie is deliberately still accepted for a
+/// short grace period (see `crates/db/src/sessions.rs`'s
+/// `rotate_or_detect_replay` doc comment) — a browser's refresh cookie is
+/// shared across tabs, so this is what makes two tabs racing a refresh at
+/// nearly the same time both work instead of logging the user out. A
+/// secret from two rotations back is unambiguous replay regardless of
+/// timing, which is what this test actually exercises.
 #[tokio::test]
 #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
 async fn refresh_replay_with_a_stale_cookie_is_rejected_and_revokes_the_session() {
     let (app, state) = test_app().await;
     let (user, _workspace_id) = provision_active_user(&state, "refresh-replay").await;
-    let old_cookie = verify_and_get_cookie(&app, &state, user.id).await;
+    let original_cookie = verify_and_get_cookie(&app, &state, user.id).await;
 
-    // First refresh: succeeds and rotates.
-    let first = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/auth/refresh")
-                .header(header::COOKIE, format!("rentierio_refresh={old_cookie}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
+    let first = post_refresh(&app, &original_cookie).await;
     assert_eq!(first.status(), StatusCode::OK);
-    let rotated_cookie = set_cookie_value(&first).unwrap();
+    let second_cookie = set_cookie_value(&first).unwrap();
 
-    // Replay with the stale (pre-rotation) cookie: rejected, and the
-    // session is revoked as suspected replay.
-    let replay = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/auth/refresh")
-                .header(header::COOKIE, format!("rentierio_refresh={old_cookie}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
+    // Rotating a second time pushes the original cookie two generations
+    // back — now unambiguous replay, not a benign racing-tab scenario.
+    let second = post_refresh(&app, &second_cookie).await;
+    assert_eq!(second.status(), StatusCode::OK);
+    let third_cookie = set_cookie_value(&second).unwrap();
+
+    let replay = post_refresh(&app, &original_cookie).await;
     assert_eq!(replay.status(), StatusCode::UNAUTHORIZED);
 
-    // Proof of revocation: even the legitimately-rotated cookie from the
-    // first refresh no longer works.
-    let after_replay = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/auth/refresh")
-                .header(
-                    header::COOKIE,
-                    format!("rentierio_refresh={rotated_cookie}"),
-                )
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
+    // Proof of revocation: even the most recently, legitimately-rotated
+    // cookie no longer works.
+    let after_replay = post_refresh(&app, &third_cookie).await;
     assert_eq!(after_replay.status(), StatusCode::UNAUTHORIZED);
+}
+
+/// Two tabs sharing one browser session can both present the same
+/// refresh cookie (e.g. both restoring on page load) — both requests
+/// must succeed, and the session must survive, rather than one of them
+/// being treated as suspected replay.
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn refresh_lets_two_racing_requests_with_the_same_cookie_both_succeed() {
+    let (app, state) = test_app().await;
+    let (user, _workspace_id) = provision_active_user(&state, "refresh-race").await;
+    let cookie = verify_and_get_cookie(&app, &state, user.id).await;
+
+    let first = post_refresh(&app, &cookie).await;
+    let second = post_refresh(&app, &cookie).await;
+
+    assert_eq!(first.status(), StatusCode::OK);
+    assert_eq!(second.status(), StatusCode::OK);
+
+    let first_cookie = set_cookie_value(&first).unwrap();
+    let second_cookie = set_cookie_value(&second).unwrap();
+    assert_ne!(
+        first_cookie, second_cookie,
+        "each racing request must still get its own distinct rotated cookie"
+    );
+
+    // Whichever cookie rotated in last must still work; the session must
+    // not have been revoked by the race.
+    let follow_up = post_refresh(&app, &second_cookie).await;
+    assert_eq!(follow_up.status(), StatusCode::OK);
 }
 
 #[tokio::test]

@@ -7,15 +7,20 @@
 //! bypass this codebase's constant-time comparison discipline for secret
 //! values.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use domain::crypto::constant_time_eq;
 use sqlx::FromRow;
 use uuid::Uuid;
 
 use crate::PgPool;
 
-const SELECT_COLUMNS: &str = "id, user_id, workspace_id, refresh_token_hash, user_agent, \
-     created_at, expires_at, last_used_at, revoked_at";
+const SELECT_COLUMNS: &str = "id, user_id, workspace_id, refresh_token_hash, \
+     previous_refresh_token_hash, user_agent, created_at, expires_at, last_used_at, revoked_at";
+
+/// How long a just-superseded refresh secret is still tolerated as a
+/// benign multi-tab race rather than suspected replay — see
+/// [`rotate_or_detect_replay`].
+const REFRESH_REUSE_GRACE_PERIOD: Duration = Duration::seconds(10);
 
 #[derive(Debug, Clone, PartialEq, Eq, FromRow)]
 pub struct Session {
@@ -23,6 +28,7 @@ pub struct Session {
     pub user_id: Uuid,
     pub workspace_id: Uuid,
     pub refresh_token_hash: Vec<u8>,
+    pub previous_refresh_token_hash: Option<Vec<u8>>,
     pub user_agent: Option<String>,
     pub created_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
@@ -134,7 +140,8 @@ pub async fn revoke_if_secret_matches(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RefreshOutcome {
     Rotated(Session),
-    /// The presented secret didn't match the session's current hash. The
+    /// The presented secret didn't match the session's current hash, nor
+    /// (within the grace period) its immediately-superseded one. The
     /// session has already been revoked as a precaution by the time this
     /// variant is returned (see the function doc comment).
     ReplayDetected,
@@ -150,15 +157,27 @@ pub enum RefreshOutcome {
 /// `SELECT ... FOR UPDATE` row lock, which is what makes "concurrent use of
 /// the same refresh token allows at most one success" true: a second
 /// concurrent call for the same session blocks on the lock until the first
-/// commits, then re-reads the row with the now-rotated hash — so its
-/// comparison against the caller's (stale) secret fails, and it is treated
-/// as a replay rather than racing the first call to also succeed.
+/// commits, then re-reads the row with the now-rotated hash.
 ///
-/// If the provided secret's hash doesn't match the stored one, the session
-/// is revoked before returning `ReplayDetected` — a hash mismatch against
-/// an otherwise-valid session id is treated as suspected replay (see
+/// That second call's secret is now stale, but it isn't necessarily an
+/// attacker: a browser's refresh cookie is shared across every tab on the
+/// same origin, so two tabs restoring at once (or a page reload racing an
+/// in-flight refresh from another tab) legitimately present the exact same
+/// secret at nearly the same time. To tell that apart from a real replay
+/// (an attacker presenting a token that was rotated away from a while
+/// ago), a hash mismatch is only forgiven — rotated forward again rather
+/// than treated as replay — when it matches the hash that was *just*
+/// superseded (`previous_refresh_token_hash`) and that rotation happened
+/// within [`REFRESH_REUSE_GRACE_PERIOD`]. `previous_refresh_token_hash`
+/// is deliberately left untouched on a grace-period rotation (only ever
+/// advanced on a primary-secret match), so the window's start stays
+/// pinned to the original rotation regardless of how many racing tabs
+/// pass through it, rather than sliding forward with each one. Any other
+/// mismatch — including the correct secret from two or more rotations
+/// ago, or a once-valid secret presented after the grace period lapses —
+/// revokes the session before returning `ReplayDetected` (see
 /// `crates/api/src/auth/routes.rs`'s `refresh` handler for the accepted
-/// tradeoff this implies).
+/// tradeoff this implies for a *genuine* stolen-token replay).
 pub async fn rotate_or_detect_replay(
     pool: &PgPool,
     session_id: Uuid,
@@ -189,28 +208,61 @@ pub async fn rotate_or_detect_replay(
         return Ok(RefreshOutcome::Expired);
     }
 
-    if !constant_time_eq(&session.refresh_token_hash, provided_secret_hash) {
-        sqlx::query("UPDATE sessions SET revoked_at = $2 WHERE id = $1")
-            .bind(session_id)
-            .bind(now)
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await?;
-        return Ok(RefreshOutcome::ReplayDetected);
-    }
-
-    sqlx::query("UPDATE sessions SET refresh_token_hash = $2, last_used_at = $3 WHERE id = $1")
+    if constant_time_eq(&session.refresh_token_hash, provided_secret_hash) {
+        sqlx::query(
+            "UPDATE sessions
+             SET previous_refresh_token_hash = refresh_token_hash,
+                 refresh_token_hash = $2,
+                 last_used_at = $3
+             WHERE id = $1",
+        )
         .bind(session_id)
         .bind(new_secret_hash)
         .bind(now)
         .execute(&mut *tx)
         .await?;
-    tx.commit().await?;
+        tx.commit().await?;
 
-    let mut rotated = session;
-    rotated.refresh_token_hash = new_secret_hash.to_vec();
-    rotated.last_used_at = now;
-    Ok(RefreshOutcome::Rotated(rotated))
+        let mut rotated = session;
+        rotated.previous_refresh_token_hash = Some(rotated.refresh_token_hash.clone());
+        rotated.refresh_token_hash = new_secret_hash.to_vec();
+        rotated.last_used_at = now;
+        return Ok(RefreshOutcome::Rotated(rotated));
+    }
+
+    let within_grace_period =
+        session
+            .previous_refresh_token_hash
+            .as_ref()
+            .is_some_and(|previous| {
+                constant_time_eq(previous, provided_secret_hash)
+                    && now - session.last_used_at <= REFRESH_REUSE_GRACE_PERIOD
+            });
+
+    if within_grace_period {
+        // A benign racing tab, not suspected replay — see the function
+        // doc comment. Deliberately does not touch
+        // previous_refresh_token_hash, so the grace window's start stays
+        // pinned to the original rotation for any further stragglers.
+        sqlx::query("UPDATE sessions SET refresh_token_hash = $2 WHERE id = $1")
+            .bind(session_id)
+            .bind(new_secret_hash)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+
+        let mut rotated = session;
+        rotated.refresh_token_hash = new_secret_hash.to_vec();
+        return Ok(RefreshOutcome::Rotated(rotated));
+    }
+
+    sqlx::query("UPDATE sessions SET revoked_at = $2 WHERE id = $1")
+        .bind(session_id)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(RefreshOutcome::ReplayDetected)
 }
 
 #[cfg(test)]
@@ -421,15 +473,14 @@ mod tests {
         assert_eq!(outcome, RefreshOutcome::NotFound);
     }
 
-    /// Proves at most one of two simultaneous refresh attempts against the
-    /// same session can succeed. The `SELECT ... FOR UPDATE` transaction
-    /// in `rotate_or_detect_replay`
-    /// is what makes this true: the loser blocks until the winner commits,
-    /// then re-reads the already-rotated hash and correctly fails its own
-    /// comparison instead of racing to also succeed.
+    /// Two tabs sharing one browser session can legitimately present the
+    /// same refresh secret at nearly the same time (e.g. both restoring
+    /// on page load). Both must succeed with distinct new secrets, and
+    /// the session must survive — this is exactly the grace-period path
+    /// in `rotate_or_detect_replay`, not suspected replay.
     #[tokio::test]
     #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
-    async fn concurrent_refresh_with_the_same_secret_allows_only_one_success() {
+    async fn concurrent_refresh_with_the_same_secret_lets_both_racing_tabs_succeed() {
         let pool = test_pool().await;
         let (session_id, old_hash) = new_session_fixture(&pool, "concurrent").await;
 
@@ -459,18 +510,83 @@ mod tests {
             .iter()
             .filter(|o| matches!(o, RefreshOutcome::Rotated(_)))
             .count();
-        let replay_count = outcomes
-            .iter()
-            .filter(|o| matches!(o, RefreshOutcome::ReplayDetected))
-            .count();
+        assert_eq!(
+            rotated_count, 2,
+            "both racing tabs holding the same pre-race secret must succeed"
+        );
 
-        assert_eq!(
-            rotated_count, 1,
-            "exactly one concurrent refresh must succeed"
+        let persisted = find_by_id(&pool, session_id).await.unwrap().unwrap();
+        assert!(
+            persisted.revoked_at.is_none(),
+            "a benign multi-tab race must never revoke the session"
         );
-        assert_eq!(
-            replay_count, 1,
-            "the loser must observe a replay (stale secret against the rotated hash)"
+
+        let issued_hashes: Vec<&[u8]> = outcomes
+            .iter()
+            .map(|outcome| match outcome {
+                RefreshOutcome::Rotated(session) => session.refresh_token_hash.as_slice(),
+                other => panic!("expected Rotated, got {other:?}"),
+            })
+            .collect();
+        assert!(
+            issued_hashes.contains(&persisted.refresh_token_hash.as_slice()),
+            "the persisted hash must be whichever of the two new secrets rotated in last"
         );
+    }
+
+    /// The immediately-superseded secret is only forgiven within the
+    /// grace period — once it lapses, presenting it is genuine suspected
+    /// replay, same as any other stale secret.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn rotate_rejects_the_previous_secret_once_the_grace_period_has_elapsed() {
+        let pool = test_pool().await;
+        let (session_id, first_hash) = new_session_fixture(&pool, "grace-elapsed").await;
+        let now = Utc::now();
+
+        rotate_or_detect_replay(&pool, session_id, &first_hash, &unique_hash(), now)
+            .await
+            .unwrap();
+
+        let outcome = rotate_or_detect_replay(
+            &pool,
+            session_id,
+            &first_hash,
+            &unique_hash(),
+            now + Duration::seconds(11),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, RefreshOutcome::ReplayDetected);
+
+        let persisted = find_by_id(&pool, session_id).await.unwrap().unwrap();
+        assert!(
+            persisted.revoked_at.is_some(),
+            "a stale secret presented after the grace period must revoke the session"
+        );
+    }
+
+    /// A secret from two rotations ago is neither the current nor the
+    /// previous hash, regardless of timing — it must always be treated
+    /// as replay, grace period or not.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn rotate_rejects_a_secret_from_two_rotations_ago() {
+        let pool = test_pool().await;
+        let (session_id, first_hash) = new_session_fixture(&pool, "grandparent-secret").await;
+        let now = Utc::now();
+        let second_hash = unique_hash();
+
+        rotate_or_detect_replay(&pool, session_id, &first_hash, &second_hash, now)
+            .await
+            .unwrap();
+        rotate_or_detect_replay(&pool, session_id, &second_hash, &unique_hash(), now)
+            .await
+            .unwrap();
+
+        let outcome = rotate_or_detect_replay(&pool, session_id, &first_hash, &unique_hash(), now)
+            .await
+            .unwrap();
+        assert_eq!(outcome, RefreshOutcome::ReplayDetected);
     }
 }
