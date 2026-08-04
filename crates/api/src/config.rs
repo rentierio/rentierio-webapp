@@ -298,15 +298,18 @@ impl Config {
         // either credential is supplied, both must be.
         let smtp_username = optional_string("SMTP_USERNAME");
         let smtp_password = optional_string("SMTP_PASSWORD").map(SecretString::new);
-        if smtp_username.is_some() != smtp_password.is_some() {
-            return Err(ConfigError::InvalidValue {
-                variable: "SMTP_USERNAME",
-                reason: "SMTP_USERNAME and SMTP_PASSWORD must be supplied together".to_string(),
-            });
-        }
+        validate_smtp_credentials_paired(smtp_username.is_some(), smtp_password.is_some())?;
 
         let smtp_tls_mode = required_or_dev_default("SMTP_TLS_MODE", app_env, Some("none"))?
             .parse::<SmtpTlsMode>()?;
+        // "none" only ever makes sense against a local, unauthenticated
+        // relay like Mailpit — never against real traffic.
+        if !app_env.is_development() && smtp_tls_mode == SmtpTlsMode::None {
+            return Err(ConfigError::InvalidValue {
+                variable: "SMTP_TLS_MODE",
+                reason: "must be \"starttls\" or \"tls\" outside development".to_string(),
+            });
+        }
 
         // Never defaulted outside development: an HMAC signing key baked
         // into source would let anyone who reads this repository forge
@@ -323,21 +326,29 @@ impl Config {
         let auth_jwt_audience =
             required_or_dev_default("AUTH_JWT_AUDIENCE", app_env, Some("rentierio-app"))?;
 
-        let auth_access_token_ttl_seconds = parse_positive_u64(
+        // Upper bounds are generous but finite, so a fat-fingered value
+        // (or a stray extra digit) fails startup instead of quietly
+        // producing a token/session lifetime measured in centuries — and
+        // so days-to-seconds conversion later can never overflow u64.
+        let auth_access_token_ttl_seconds = parse_u64_in_range(
             "AUTH_ACCESS_TOKEN_TTL_SECONDS",
             &required_or_dev_default("AUTH_ACCESS_TOKEN_TTL_SECONDS", app_env, Some("900"))?,
+            1..=86_400,
         )?;
-        let auth_magic_link_ttl_seconds = parse_positive_u64(
+        let auth_magic_link_ttl_seconds = parse_u64_in_range(
             "AUTH_MAGIC_LINK_TTL_SECONDS",
             &required_or_dev_default("AUTH_MAGIC_LINK_TTL_SECONDS", app_env, Some("900"))?,
+            1..=86_400,
         )?;
-        let auth_magic_link_cooldown_seconds = parse_positive_u64(
+        let auth_magic_link_cooldown_seconds = parse_u64_in_range(
             "AUTH_MAGIC_LINK_COOLDOWN_SECONDS",
             &required_or_dev_default("AUTH_MAGIC_LINK_COOLDOWN_SECONDS", app_env, Some("60"))?,
+            1..=3_600,
         )?;
-        let auth_refresh_session_ttl_days = parse_positive_u64(
+        let auth_refresh_session_ttl_days = parse_u64_in_range(
             "AUTH_REFRESH_SESSION_TTL_DAYS",
             &required_or_dev_default("AUTH_REFRESH_SESSION_TTL_DAYS", app_env, Some("60"))?,
+            1..=365,
         )?;
         let auth_refresh_cookie_name = required_or_dev_default(
             "AUTH_REFRESH_COOKIE_NAME",
@@ -443,6 +454,27 @@ fn validate_jwt_signing_key_strength(key: &SecretString) -> Result<(), ConfigErr
     Ok(())
 }
 
+/// SMTP credentials are optional, but only as a pair: a relay that requires
+/// authentication needs both, and supplying only one is always a mistake
+/// worth failing startup over rather than silently attempting an
+/// unauthenticated connection.
+fn validate_smtp_credentials_paired(
+    has_username: bool,
+    has_password: bool,
+) -> Result<(), ConfigError> {
+    match (has_username, has_password) {
+        (true, false) => Err(ConfigError::InvalidValue {
+            variable: "SMTP_PASSWORD",
+            reason: "must be set because SMTP_USERNAME is set; supply both or neither".to_string(),
+        }),
+        (false, true) => Err(ConfigError::InvalidValue {
+            variable: "SMTP_USERNAME",
+            reason: "must be set because SMTP_PASSWORD is set; supply both or neither".to_string(),
+        }),
+        (false, false) | (true, true) => Ok(()),
+    }
+}
+
 fn parse_bool(variable: &'static str, raw: &str) -> Result<bool, ConfigError> {
     match raw {
         "true" => Ok(true),
@@ -454,13 +486,25 @@ fn parse_bool(variable: &'static str, raw: &str) -> Result<bool, ConfigError> {
     }
 }
 
-fn parse_positive_u64(variable: &'static str, raw: &str) -> Result<u64, ConfigError> {
+/// Parses a positive integer and checks it falls within `range` (inclusive
+/// on both ends), so an implausible value — zero, or a fat-fingered extra
+/// digit — fails startup with a clear message instead of producing a
+/// technically-valid but nonsensical token/session lifetime.
+fn parse_u64_in_range(
+    variable: &'static str,
+    raw: &str,
+    range: std::ops::RangeInclusive<u64>,
+) -> Result<u64, ConfigError> {
     match raw.parse::<u64>() {
-        Ok(0) | Err(_) => Err(ConfigError::InvalidValue {
+        Ok(value) if range.contains(&value) => Ok(value),
+        _ => Err(ConfigError::InvalidValue {
             variable,
-            reason: "must be a positive integer".to_string(),
+            reason: format!(
+                "must be an integer between {} and {}",
+                range.start(),
+                range.end()
+            ),
         }),
-        Ok(value) => Ok(value),
     }
 }
 
@@ -718,11 +762,20 @@ mod tests {
     }
 
     #[test]
-    fn parse_positive_u64_rejects_zero_and_non_numeric() {
-        assert!(parse_positive_u64("X", "0").is_err());
-        assert!(parse_positive_u64("X", "-1").is_err());
-        assert!(parse_positive_u64("X", "not-a-number").is_err());
-        assert!(parse_positive_u64("X", "900").is_ok());
+    fn parse_u64_in_range_rejects_zero_non_numeric_and_out_of_range_values() {
+        assert!(parse_u64_in_range("X", "0", 1..=100).is_err());
+        assert!(parse_u64_in_range("X", "-1", 1..=100).is_err());
+        assert!(parse_u64_in_range("X", "not-a-number", 1..=100).is_err());
+        assert!(parse_u64_in_range("X", "101", 1..=100).is_err());
+        assert!(parse_u64_in_range("X", "50", 1..=100).is_ok());
+    }
+
+    #[test]
+    fn smtp_username_and_password_must_be_supplied_together() {
+        assert!(validate_smtp_credentials_paired(false, false).is_ok());
+        assert!(validate_smtp_credentials_paired(true, true).is_ok());
+        assert!(validate_smtp_credentials_paired(true, false).is_err());
+        assert!(validate_smtp_credentials_paired(false, true).is_err());
     }
 
     /// Regression guard: `Config`'s hand-written `Debug` must never leak a
