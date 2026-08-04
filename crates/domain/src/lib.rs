@@ -2,8 +2,15 @@
 //!
 //! This crate will hold framework-free domain types and business rules for
 //! properties, apartments, tenants, rental contracts, payments, utility
-//! meter readings, annual settlements, and documents.
+//! meter readings, annual settlements, and documents. See
+//! `.agents/domain-overview.md` for the planned shape of that part of the
+//! crate — none of it exists yet.
 //!
-//! Intentionally empty for now: this is a foundation commit, and domain
-//! modeling has not started yet. See `.agents/domain-overview.md` for the
-//! planned shape of this crate.
+//! The modules below are the first real content: the authentication and
+//! workspace-boundary vocabulary shared between `db` and `api` (email
+//! normalization, workspace roles, user status). No I/O, no `sqlx`, no
+//! `axum` — that's what keeps this crate framework-free.
+
+pub mod email;
+pub mod user;
+pub mod workspace;
