@@ -11,8 +11,12 @@
 //! lowercase the entire address. Full case-sensitivity rules for the local
 //! part are technically part of the SMTP spec, but in practice every
 //! mainstream mail provider treats addresses case-insensitively, and a
-//! practical lowercase normalization is documented (see CLAUDE.md) as
-//! acceptable for this application.
+//! practical lowercase normalization is documented in CLAUDE.md as
+//! acceptable for this application. This does not perform Unicode NFC
+//! normalization, so two addresses that are visually identical but encoded
+//! with different Unicode forms are not guaranteed to normalize to the same
+//! string — not a concern for the ASCII addresses this application expects
+//! in practice.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum EmailError {
@@ -30,10 +34,18 @@ pub enum EmailError {
 /// domain part, leading/trailing dots on the domain) while staying
 /// permissive about domains like `localhost` that development tooling
 /// relies on.
+/// Practical upper bound on total address length (RFC 5321's own limit),
+/// applied so an unbounded input never flows unchanged into a database
+/// column or a log line.
+const MAX_EMAIL_LEN: usize = 254;
+
 pub fn normalize_email(raw: &str) -> Result<String, EmailError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(EmailError::Empty);
+    }
+    if trimmed.len() > MAX_EMAIL_LEN {
+        return Err(EmailError::Malformed);
     }
 
     let normalized = trimmed.to_lowercase();
@@ -53,7 +65,7 @@ pub fn normalize_email(raw: &str) -> Result<String, EmailError> {
     if domain.starts_with('.') || domain.ends_with('.') || domain.contains("..") {
         return Err(EmailError::Malformed);
     }
-    if local.starts_with('.') || local.ends_with('.') {
+    if local.starts_with('.') || local.ends_with('.') || local.contains("..") {
         return Err(EmailError::Malformed);
     }
 
@@ -99,6 +111,7 @@ mod tests {
             ".user@example.com",
             "user.@example.com",
             "user@exa..mple.com",
+            "us..er@example.com",
         ] {
             assert!(
                 normalize_email(bad).is_err(),
@@ -127,5 +140,12 @@ mod tests {
         let once = normalize_email(" Owner@Example.com ").unwrap();
         let twice = normalize_email(&once).unwrap();
         assert_eq!(once, twice);
+    }
+
+    #[test]
+    fn rejects_addresses_longer_than_the_practical_limit() {
+        let long_local = "a".repeat(MAX_EMAIL_LEN);
+        let too_long = format!("{long_local}@example.com");
+        assert!(normalize_email(&too_long).is_err());
     }
 }

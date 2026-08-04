@@ -8,8 +8,8 @@ use std::str::FromStr;
 pub struct UserStatusParseError;
 
 /// A disabled user must never receive a working login link or be able to
-/// complete a magic-link verification — see CLAUDE.md's authentication
-/// requirements.
+/// complete a magic-link verification — enforced by the magic-link request
+/// and verification handlers, not by this type itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UserStatus {
@@ -63,5 +63,21 @@ mod tests {
     fn only_active_is_active() {
         assert!(UserStatus::Active.is_active());
         assert!(!UserStatus::Disabled.is_active());
+    }
+
+    #[test]
+    fn rejects_unknown_statuses() {
+        assert!("pending".parse::<UserStatus>().is_err());
+        assert!("".parse::<UserStatus>().is_err());
+    }
+
+    /// Regression guard: `as_str()` (used for the database column) and the
+    /// serde representation (used for the JSON API) must never drift apart.
+    #[test]
+    fn serde_representation_matches_as_str() {
+        for status in [UserStatus::Active, UserStatus::Disabled] {
+            let json = serde_json::to_string(&status).unwrap();
+            assert_eq!(json, format!("\"{}\"", status.as_str()));
+        }
     }
 }

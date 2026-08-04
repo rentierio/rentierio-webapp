@@ -1,9 +1,10 @@
 //! Workspace membership roles.
 //!
-//! A workspace is one landlord's isolated application area (see
-//! `.agents/domain-overview.md` and CLAUDE.md's workspace-boundary rule).
-//! This PR only introduces the boundary itself — no permission system
-//! beyond the two roles below.
+//! A workspace is one landlord's isolated application area — see
+//! CLAUDE.md's workspace-boundary rule: every future business table must
+//! carry a `workspace_id` and every query against it must constrain the
+//! active workspace. This module only introduces the membership role
+//! vocabulary — no permission system beyond the two roles below.
 
 use std::fmt;
 use std::str::FromStr;
@@ -61,5 +62,15 @@ mod tests {
     fn rejects_unknown_roles() {
         assert!("admin".parse::<WorkspaceRole>().is_err());
         assert!("".parse::<WorkspaceRole>().is_err());
+    }
+
+    /// Regression guard: `as_str()` (used for the database column) and the
+    /// serde representation (used for the JSON API) must never drift apart.
+    #[test]
+    fn serde_representation_matches_as_str() {
+        for role in [WorkspaceRole::Owner, WorkspaceRole::Member] {
+            let json = serde_json::to_string(&role).unwrap();
+            assert_eq!(json, format!("\"{}\"", role.as_str()));
+        }
     }
 }
