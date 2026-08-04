@@ -23,7 +23,16 @@ const HEALTH_CHECK_TIMEOUT_MS = 5000;
 export async function fetchHealth(signal?: AbortSignal): Promise<HealthResponse> {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), HEALTH_CHECK_TIMEOUT_MS);
-  signal?.addEventListener("abort", () => controller.abort());
+
+  // An AbortSignal that is already aborted never fires a future "abort"
+  // event, so it must be checked synchronously rather than only listened
+  // for — otherwise a query cancelled before this function even runs would
+  // never propagate the cancellation to our own controller.
+  if (signal?.aborted) {
+    controller.abort();
+  } else {
+    signal?.addEventListener("abort", () => controller.abort());
+  }
 
   try {
     const response = await fetch(`${API_BASE_PATH}/health`, {
@@ -34,8 +43,8 @@ export async function fetchHealth(signal?: AbortSignal): Promise<HealthResponse>
     }
 
     const body: unknown = await response.json();
-    if (!isHealthResponse(body)) {
-      throw new Error("unexpected health response shape");
+    if (!isHealthResponse(body) || body.status !== "ok") {
+      throw new Error("unexpected health response body");
     }
 
     return body;

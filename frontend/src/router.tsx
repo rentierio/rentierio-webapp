@@ -1,4 +1,5 @@
 import { createRootRoute, createRoute, createRouter } from "@tanstack/react-router";
+import type { RouterHistory } from "@tanstack/react-router";
 
 import { AppLayout } from "@/layouts/AppLayout";
 import { PublicLayout } from "@/layouts/PublicLayout";
@@ -57,10 +58,23 @@ const routeTree = rootRoute.addChildren([
   appRoute.addChildren([appIndexRoute]),
 ]);
 
-export const router = createRouter({
-  routeTree,
-  defaultNotFoundComponent: RootNotFound,
-});
+// A factory, not just a singleton: tests build their own router instance
+// with an isolated memory history (a real browser-history singleton would
+// leak navigation state between test cases).
+export function createAppRouter(history?: RouterHistory) {
+  return createRouter({
+    routeTree,
+    defaultNotFoundComponent: RootNotFound,
+    // Without this, an unmatched path under /app/* (e.g. /app/typo) would
+    // fuzzy-match appRoute and render RootNotFound's own header/footer
+    // nested inside AppLayout's sidebar — "root" always renders the
+    // not-found page as the router's top-level output instead.
+    notFoundMode: "root",
+    ...(history ? { history } : {}),
+  });
+}
+
+export const router = createAppRouter();
 
 declare module "@tanstack/react-router" {
   interface Register {
