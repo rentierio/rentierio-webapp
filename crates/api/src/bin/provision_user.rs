@@ -2,7 +2,7 @@
 //! workspace, and an owner membership.
 //!
 //! This is the *only* way a user account is ever created — there is no
-//! public registration endpoint (see CLAUDE.md). Never exposed over HTTP.
+//! public registration endpoint. Never exposed over HTTP.
 //!
 //! Usage (via Taskfile, which also applies the staging/production
 //! confirmation guard used by `db:migrate`/`db:revert`):

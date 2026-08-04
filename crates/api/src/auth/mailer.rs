@@ -274,9 +274,9 @@ mod tests {
     /// Sends a real email through the local Mailpit instance started by
     /// `task dev:up` — proves the SMTP transport actually connects and
     /// delivers, not just that the message builds. Does not verify
-    /// delivery through Mailpit's HTTP API (that's the Playwright e2e
-    /// suite's job, per CLAUDE.md) — only that `send_magic_link_email`
-    /// completes without error against a real unauthenticated relay.
+    /// delivery through Mailpit's HTTP API (that's `frontend/e2e/auth.spec.ts`'s
+    /// job) — only that `send_magic_link_email` completes without error
+    /// against a real unauthenticated relay.
     #[tokio::test]
     #[ignore = "requires Mailpit (task dev:up); run via task test:integration"]
     async fn sends_a_real_email_through_mailpit() {

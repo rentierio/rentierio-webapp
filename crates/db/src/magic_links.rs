@@ -12,8 +12,8 @@ use crate::PgPool;
 /// Creates a magic-link token unless the user requested one too recently.
 ///
 /// Both checks — "not in cooldown" and "insert" — happen in one statement
-/// so the cooldown is enforced by PostgreSQL itself (per CLAUDE.md) rather
-/// than by a separate read-then-write race in application code. Returns
+/// so the cooldown is enforced by PostgreSQL itself rather than by a
+/// separate read-then-write race in application code. Returns
 /// the new token's id, or `None` if the cooldown is still active (in which
 /// case the caller must not send an email).
 pub async fn create_if_not_in_cooldown(
@@ -71,8 +71,7 @@ pub async fn mark_used_if_valid(
 
 /// Marks a token used without ever handing out its owner — used when
 /// email delivery fails after the token was already created, so the
-/// now-undeliverable token can never be redeemed (CLAUDE.md: "invalidate
-/// or remove a generated token if sending the email fails"). Reuses the
+/// now-undeliverable token can never be redeemed. Reuses the
 /// `used_at` column rather than adding a separate one: an invalidated
 /// token and a used one are indistinguishable to anyone who might present
 /// it later, which is exactly the desired outcome.

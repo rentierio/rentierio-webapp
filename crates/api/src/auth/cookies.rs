@@ -10,13 +10,14 @@ use axum_extra::extract::cookie::{Cookie, SameSite};
 use crate::config::Config;
 
 /// Browser-visible path for the refresh cookie: the frontend only ever
-/// calls same-origin `/api/auth/*` routes (see CLAUDE.md and
-/// `.agents/architecture.md`), even though this Rust API itself mounts
-/// the same routes at `/auth/*` — the `/api` prefix is stripped by the
-/// Vite dev-server proxy in development and is expected to be stripped by
-/// a reverse proxy in staging/production. The cookie's `Path` attribute is
-/// matched against the browser's request URL, not this server's own
-/// routing, so it must reflect the browser-visible path.
+/// calls same-origin `/api/auth/*` routes (see the root README's "API
+/// access and the `/api` proxy" section), even though this Rust API
+/// itself mounts the same routes at `/auth/*` — the `/api` prefix is
+/// stripped by the Vite dev-server proxy in development and is expected
+/// to be stripped by a reverse proxy in staging/production. The cookie's
+/// `Path` attribute is matched against the browser's request URL, not
+/// this server's own routing, so it must reflect the browser-visible
+/// path.
 const COOKIE_PATH: &str = "/api/auth";
 
 fn apply_shared_attributes(config: &Config, mut cookie: Cookie<'static>) -> Cookie<'static> {

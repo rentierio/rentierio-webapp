@@ -28,7 +28,8 @@ const SECRET_BYTES: usize = 32;
 
 /// SHA-256 is appropriate here specifically because the input is already a
 /// high-entropy random secret, not a low-entropy value like a password —
-/// see CLAUDE.md's rationale for not using a password-hashing algorithm.
+/// a slow password-hashing algorithm (bcrypt/argon2) would add no real
+/// resistance to brute-forcing a 256-bit random value, only latency.
 pub fn hash_token(value: &str) -> Vec<u8> {
     Sha256::digest(value.as_bytes()).to_vec()
 }

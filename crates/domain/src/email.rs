@@ -10,9 +10,9 @@
 //! Normalization is deliberately simple: trim surrounding whitespace, then
 //! lowercase the entire address. Full case-sensitivity rules for the local
 //! part are technically part of the SMTP spec, but in practice every
-//! mainstream mail provider treats addresses case-insensitively, and a
-//! practical lowercase normalization is documented in CLAUDE.md as
-//! acceptable for this application. This does not perform Unicode NFC
+//! mainstream mail provider treats addresses case-insensitively, so a
+//! practical lowercase normalization is an accepted simplification for
+//! this application. This does not perform Unicode NFC
 //! normalization, so two addresses that are visually identical but encoded
 //! with different Unicode forms are not guaranteed to normalize to the same
 //! string — not a concern for the ASCII addresses this application expects
@@ -26,14 +26,6 @@ pub enum EmailError {
     Malformed,
 }
 
-/// Trim, lowercase, and validate an email address, returning its canonical
-/// normalized form.
-///
-/// This is intentionally not full RFC 5322 validation — just enough to
-/// reject obviously malformed input (missing/multiple `@`, empty local or
-/// domain part, leading/trailing dots on the domain) while staying
-/// permissive about domains like `localhost` that development tooling
-/// relies on.
 /// Practical upper bound on total address length (RFC 5321's own limit),
 /// applied so an unbounded input never flows unchanged into a database
 /// column or a log line.
@@ -42,6 +34,14 @@ const MAX_EMAIL_LEN: usize = 254;
 /// octets.
 const MAX_LOCAL_PART_LEN: usize = 64;
 
+/// Trim, lowercase, and validate an email address, returning its canonical
+/// normalized form.
+///
+/// This is intentionally not full RFC 5322 validation — just enough to
+/// reject obviously malformed input (missing/multiple `@`, empty local or
+/// domain part, leading/trailing dots on the domain) while staying
+/// permissive about domains like `localhost` that development tooling
+/// relies on.
 pub fn normalize_email(raw: &str) -> Result<String, EmailError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {

@@ -1,10 +1,11 @@
 //! Workspace membership roles.
 //!
 //! A workspace is one landlord's isolated application area — see
-//! CLAUDE.md's workspace-boundary rule: every future business table must
-//! carry a `workspace_id` and every query against it must constrain the
-//! active workspace. This module only introduces the membership role
-//! vocabulary — no permission system beyond the two roles below.
+//! `.agents/architecture.md`'s "Authentication" section: every future
+//! business table must carry a `workspace_id` and every query against it
+//! must constrain the active workspace. This module only introduces the
+//! membership role vocabulary — no permission system beyond the two
+//! roles below.
 
 use std::fmt;
 use std::str::FromStr;

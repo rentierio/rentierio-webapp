@@ -18,9 +18,9 @@ use crate::secret::SecretString;
 const ALGORITHM: Algorithm = Algorithm::HS256;
 
 /// The full set of claims encoded in an access JWT. All fields are
-/// required — a token missing any of them fails to deserialize, which is
-/// exactly the "reject malformed or incomplete claims" behavior CLAUDE.md
-/// asks for.
+/// required — a token missing any of them fails to deserialize, so a
+/// malformed or incomplete token is rejected rather than partially
+/// trusted.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Claims {
     sub: Uuid,
@@ -98,9 +98,9 @@ pub fn issue_access_token(request: AccessTokenRequest<'_>) -> Result<String, Jwt
 ///
 /// A single [`JwtError`] covers every failure mode (malformed, expired,
 /// wrong signature, wrong issuer/audience, wrong algorithm) — callers must
-/// not be able to distinguish these from the error alone, consistent with
-/// CLAUDE.md's "public failure responses must not distinguish" rule
-/// applied to authentication in general.
+/// not be able to distinguish these from the error alone, the same
+/// no-account-enumeration principle applied to token validation (see the
+/// root README's "Authentication" section).
 pub fn validate_access_token(
     token: &str,
     signing_key: &SecretString,

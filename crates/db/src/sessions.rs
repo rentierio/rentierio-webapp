@@ -4,8 +4,8 @@
 //! (see [`rotate_or_detect_replay`]) and only ever compared in application
 //! code with [`domain::crypto::constant_time_eq`] — never via a SQL `WHERE
 //! refresh_token_hash = $1`, which would leak nothing itself but would
-//! bypass the explicit constant-time comparison CLAUDE.md requires for
-//! application-code token comparisons.
+//! bypass this codebase's constant-time comparison discipline for secret
+//! values.
 
 use chrono::{DateTime, Utc};
 use domain::crypto::constant_time_eq;
@@ -155,9 +155,10 @@ pub enum RefreshOutcome {
 /// as a replay rather than racing the first call to also succeed.
 ///
 /// If the provided secret's hash doesn't match the stored one, the session
-/// is revoked before returning `ReplayDetected` — CLAUDE.md requires
-/// treating a hash mismatch against an otherwise-valid session id as
-/// suspected replay.
+/// is revoked before returning `ReplayDetected` — a hash mismatch against
+/// an otherwise-valid session id is treated as suspected replay (see
+/// `crates/api/src/auth/routes.rs`'s `refresh` handler for the accepted
+/// tradeoff this implies).
 pub async fn rotate_or_detect_replay(
     pool: &PgPool,
     session_id: Uuid,
@@ -420,9 +421,9 @@ mod tests {
         assert_eq!(outcome, RefreshOutcome::NotFound);
     }
 
-    /// CLAUDE.md requires a concurrency test proving at most one of two
-    /// simultaneous refresh attempts against the same session can succeed.
-    /// The `SELECT ... FOR UPDATE` transaction in `rotate_or_detect_replay`
+    /// Proves at most one of two simultaneous refresh attempts against the
+    /// same session can succeed. The `SELECT ... FOR UPDATE` transaction
+    /// in `rotate_or_detect_replay`
     /// is what makes this true: the loser blocks until the winner commits,
     /// then re-reads the already-rotated hash and correctly fails its own
     /// comparison instead of racing to also succeed.

@@ -1,7 +1,7 @@
 //! Passwordless magic-link authentication.
 //!
-//! See CLAUDE.md for the full security model. Submodules are added
-//! incrementally as the vertical slice is built out.
+//! See the root README's "Authentication" section and
+//! `.agents/architecture.md` for the full security model.
 
 pub mod context;
 pub mod cookies;

@@ -8,9 +8,13 @@
   before there is a real reason for them.
 - **Domain logic stays free of framework code.** Business rules should be
   testable without an HTTP server or a database connection.
-- **Compile-time checks over runtime surprises.** Prefer Rust's type
-  system and `sqlx`'s compile-time-checked queries over stringly-typed or
-  reflection-heavy patterns.
+- **Compile-time checks over runtime surprises, where the cost is worth
+  it.** Prefer Rust's type system over stringly-typed or reflection-heavy
+  patterns. `sqlx` queries are the one deliberate exception: they're
+  runtime-checked (`sqlx::query`/`query_as`), not the compile-time
+  `query!`/`query_as!` macros, specifically so `cargo build` never needs
+  a live, migrated database — see the "Planned technology stack" and
+  `coding-guidelines.md` for why.
 
 ## Workspace layout
 
@@ -166,7 +170,7 @@ implementation. Points worth knowing when touching this code:
   supported product flow.
 - **Tokens are never stored in plaintext.** Magic-link and refresh tokens
   are generated with `OsRng`, and only their SHA-256 hash is persisted
-  (`magic_link_tokens.token_hash`, `sessions.secret_hash`); comparisons
+  (`magic_link_tokens.token_hash`, `sessions.refresh_token_hash`); comparisons
   use a hand-rolled constant-time equality check, not `==`.
 - **No account enumeration**: the magic-link request endpoint always
   returns the same generic response and takes a similar amount of time

@@ -1,10 +1,10 @@
 //! Workspace membership persistence.
 //!
 //! No permission system beyond the `owner`/`member` role lives here — see
-//! `domain::workspace::WorkspaceRole` and CLAUDE.md's workspace-boundary
-//! rule. This PR requires exactly one active membership per user (see
-//! `list_with_workspace_for_user`'s doc comment); workspace switching is
-//! deferred.
+//! `domain::workspace::WorkspaceRole` and `.agents/architecture.md`'s
+//! workspace-isolation section. This stage of the app requires exactly
+//! one active membership per user (see `list_with_workspace_for_user`'s
+//! doc comment); workspace switching is deferred.
 
 use chrono::{DateTime, Utc};
 use domain::workspace::WorkspaceRole;
@@ -88,10 +88,10 @@ pub async fn create_workspace_with_owner(
 }
 
 /// All memberships for a user. Provisioning and login both need to know
-/// how many a user has — a fresh user has zero, and this MVP requires
-/// exactly one active membership per user to log in (see CLAUDE.md's
-/// workspace-boundary section: workspace switching is deferred, so more
-/// than one membership has no way to be selected between yet).
+/// how many a user has — a fresh user has zero, and this stage of the
+/// app requires exactly one active membership per user to log in
+/// (workspace switching is deferred, so more than one membership has no
+/// way to be selected between yet).
 pub async fn list_with_workspace_for_user(
     pool: &PgPool,
     user_id: Uuid,
@@ -108,9 +108,11 @@ pub async fn list_with_workspace_for_user(
 }
 
 /// The single membership backing an already-established session's
-/// `(user_id, workspace_id)` pair — used by `/auth/me` and the auth
-/// extractor to confirm the membership backing a session is still valid
-/// (e.g. hasn't been removed) and to read the current role.
+/// `(user_id, workspace_id)` pair — used by `/auth/me` and `/auth/refresh`
+/// to confirm the membership backing a session is still valid (e.g.
+/// hasn't been removed) and to read the current role. The stateless
+/// `AuthContext` extractor never touches the database, so it cannot make
+/// this check itself — these two handlers are what actually re-verify it.
 pub async fn find_for_user_and_workspace(
     pool: &PgPool,
     user_id: Uuid,

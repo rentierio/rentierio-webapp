@@ -19,8 +19,8 @@ use crate::error::ApiError;
 use crate::state::AppState;
 
 /// The authenticated identity backing the current request: user, session,
-/// and workspace — exactly the three ids CLAUDE.md requires the
-/// authenticated context to carry.
+/// and workspace — the three ids every access token carries (see the
+/// root README's "Authentication" section).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AuthContext {
     pub user_id: Uuid,
@@ -33,8 +33,7 @@ impl FromRequestParts<AppState> for AuthContext {
     // A single stable failure response (`ApiError::AuthenticationRequired`,
     // HTTP 401) for every way authentication can fail — missing header,
     // malformed header, invalid/expired/wrong-issuer/wrong-audience token —
-    // consistent with CLAUDE.md's rule that public failure responses must
-    // not let a caller distinguish between reasons.
+    // so a caller can never distinguish between reasons.
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
