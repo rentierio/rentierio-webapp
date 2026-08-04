@@ -62,14 +62,24 @@ pub struct AccessTokenRequest<'a> {
     pub now: DateTime<Utc>,
 }
 
+/// Comfortably bounds any real TTL (Config itself caps
+/// `AUTH_ACCESS_TOKEN_TTL_SECONDS` at one day) while keeping the
+/// `Duration`/`DateTime` arithmetic below in this function panic-free
+/// regardless of what a caller outside that config path passes in.
+const MAX_TTL_SECONDS: u64 = 10 * 365 * 24 * 60 * 60;
+
 pub fn issue_access_token(request: AccessTokenRequest<'_>) -> Result<String, JwtError> {
-    let ttl = Duration::seconds(request.ttl_seconds.min(i64::MAX as u64) as i64);
+    let ttl_seconds = request.ttl_seconds.min(MAX_TTL_SECONDS) as i64;
+    let expires_at = request
+        .now
+        .checked_add_signed(Duration::seconds(ttl_seconds))
+        .ok_or(JwtError)?;
     let claims = Claims {
         sub: request.claims.user_id,
         sid: request.claims.session_id,
         wid: request.claims.workspace_id,
         iat: request.now.timestamp(),
-        exp: (request.now + ttl).timestamp(),
+        exp: expires_at.timestamp(),
         iss: request.issuer.to_string(),
         aud: request.audience.to_string(),
         jti: Uuid::new_v4(),
@@ -285,6 +295,63 @@ mod tests {
             "exp": (Utc::now() + Duration::minutes(15)).timestamp(),
             "iss": ISSUER,
             // "aud" deliberately omitted
+            "jti": Uuid::new_v4(),
+        });
+        let token = encode(
+            &Header::new(ALGORITHM),
+            &incomplete,
+            &EncodingKey::from_secret(key.expose_secret().as_bytes()),
+        )
+        .unwrap();
+
+        assert!(validate_access_token(&token, &key, ISSUER, AUDIENCE).is_err());
+    }
+
+    /// Distinct from the forged `"alg":"none"` test: this token is
+    /// genuinely signed (with the correct key) but under HS384, proving
+    /// `Validation::new(HS256)`'s algorithm allowlist itself rejects a
+    /// mismatched-but-valid signature, not just an absent one.
+    #[test]
+    fn rejects_a_token_signed_with_a_different_algorithm() {
+        let key = signing_key("test-signing-key-at-least-32-bytes-long");
+        let claims = Claims {
+            sub: Uuid::new_v4(),
+            sid: Uuid::new_v4(),
+            wid: Uuid::new_v4(),
+            iat: Utc::now().timestamp(),
+            exp: (Utc::now() + Duration::minutes(15)).timestamp(),
+            iss: ISSUER.to_string(),
+            aud: AUDIENCE.to_string(),
+            jti: Uuid::new_v4(),
+        };
+        let token = encode(
+            &Header::new(Algorithm::HS384),
+            &claims,
+            &EncodingKey::from_secret(key.expose_secret().as_bytes()),
+        )
+        .unwrap();
+
+        assert!(validate_access_token(&token, &key, ISSUER, AUDIENCE).is_err());
+    }
+
+    /// Distinct from the missing-`aud`-claim test: `sid` is a custom claim
+    /// jsonwebtoken's spec-claims validator doesn't know about, so its
+    /// enforcement relies entirely on `Claims` struct deserialization
+    /// failing on the missing field.
+    #[test]
+    fn rejects_a_token_missing_a_custom_claim() {
+        use jsonwebtoken::{encode, EncodingKey, Header};
+        use serde_json::json;
+
+        let key = signing_key("test-signing-key-at-least-32-bytes-long");
+        let incomplete = json!({
+            "sub": Uuid::new_v4(),
+            // "sid" deliberately omitted
+            "wid": Uuid::new_v4(),
+            "iat": Utc::now().timestamp(),
+            "exp": (Utc::now() + Duration::minutes(15)).timestamp(),
+            "iss": ISSUER,
+            "aud": AUDIENCE,
             "jti": Uuid::new_v4(),
         });
         let token = encode(
