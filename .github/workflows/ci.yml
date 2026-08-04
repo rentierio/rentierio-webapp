@@ -5,23 +5,62 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  check:
+  ci:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    env:
+      # Test-only configuration; never staging/production credentials.
+      DATABASE_URL: postgres://tenant_dev:tenant_dev_password@localhost:5432/tenant_dev
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: tenant_dev
+          POSTGRES_PASSWORD: tenant_dev_password
+          POSTGRES_DB: tenant_dev
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U tenant_dev -d tenant_dev"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
     steps:
       - uses: actions/checkout@v4
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+
       - uses: Swatinem/rust-cache@v2
-      - name: Format check
-        run: cargo fmt --all -- --check
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Build
-        run: cargo build --workspace --all-targets
-      - name: Test
-        run: cargo test --workspace
+
+      - name: Install Task
+        uses: arduino/setup-task@v2
+        with:
+          version: "3.x"
+
+      - name: Run Taskfile checks (fmt, lint, test, build)
+        run: task ci
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Docker image (build only, no push)
+        run: docker build .
