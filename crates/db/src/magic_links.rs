@@ -11,11 +11,17 @@ use crate::PgPool;
 
 /// Creates a magic-link token unless the user requested one too recently.
 ///
-/// Both checks — "not in cooldown" and "insert" — happen in one statement
-/// so the cooldown is enforced by PostgreSQL itself rather than by a
-/// separate read-then-write race in application code. Returns
-/// the new token's id, or `None` if the cooldown is still active (in which
-/// case the caller must not send an email).
+/// The "not in cooldown" check and the insert happen in the same
+/// transaction, serialized per user by a transaction-scoped advisory
+/// lock: without it, two truly simultaneous requests for the same user
+/// each evaluate `WHERE NOT EXISTS` against a snapshot that doesn't yet
+/// see the other's uncommitted insert, so both could succeed and bypass
+/// the cooldown entirely (e.g. email-bombing a known user). The lock
+/// forces the second request to wait for the first to commit (or roll
+/// back) before it re-evaluates the check, so it correctly then sees the
+/// first request's committed row. Releases automatically at the end of
+/// the transaction. Returns the new token's id, or `None` if the cooldown
+/// is still active (in which case the caller must not send an email).
 pub async fn create_if_not_in_cooldown(
     pool: &PgPool,
     user_id: Uuid,
@@ -23,6 +29,13 @@ pub async fn create_if_not_in_cooldown(
     expires_at: DateTime<Utc>,
     cooldown_cutoff: DateTime<Utc>,
 ) -> Result<Option<Uuid>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1::text)::bigint)")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+
     let row: Option<(Uuid,)> = sqlx::query_as(
         "INSERT INTO magic_link_tokens (user_id, token_hash, expires_at)
          SELECT $1, $2, $3
@@ -36,9 +49,10 @@ pub async fn create_if_not_in_cooldown(
     .bind(token_hash)
     .bind(expires_at)
     .bind(cooldown_cutoff)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await?;
 
+    tx.commit().await?;
     Ok(row.map(|(id,)| id))
 }
 
@@ -257,6 +271,53 @@ mod tests {
         assert_eq!(
             success_count, 1,
             "exactly one concurrent redemption must succeed"
+        );
+    }
+
+    /// Proves the cooldown holds against two truly simultaneous requests
+    /// for the same user, not just two sequential ones — without the
+    /// advisory lock in `create_if_not_in_cooldown`, both could observe
+    /// "not in cooldown" before either commits and both would succeed.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn concurrent_requests_for_the_same_user_create_at_most_one_token() {
+        let pool = test_pool().await;
+        let user_id = new_user(&pool, "concurrent-cooldown").await;
+        let now = Utc::now();
+
+        let pool_a = pool.clone();
+        let pool_b = pool.clone();
+
+        let task_a = tokio::spawn(async move {
+            create_if_not_in_cooldown(
+                &pool_a,
+                user_id,
+                &unique_hash(),
+                now + Duration::minutes(15),
+                now - Duration::seconds(60),
+            )
+            .await
+            .unwrap()
+        });
+        let task_b = tokio::spawn(async move {
+            create_if_not_in_cooldown(
+                &pool_b,
+                user_id,
+                &unique_hash(),
+                now + Duration::minutes(15),
+                now - Duration::seconds(60),
+            )
+            .await
+            .unwrap()
+        });
+
+        let (result_a, result_b) = tokio::join!(task_a, task_b);
+        let outcomes = [result_a.unwrap(), result_b.unwrap()];
+
+        let success_count = outcomes.iter().filter(|o| o.is_some()).count();
+        assert_eq!(
+            success_count, 1,
+            "exactly one of two concurrent requests for the same user must create a token"
         );
     }
 }
