@@ -1,5 +1,3 @@
-import { randomUUID } from "node:crypto";
-
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 
@@ -9,10 +7,7 @@ import {
   waitForMagicLinkUrl,
 } from "./helpers/mailpit";
 import { provisionUser } from "./helpers/provisionUser";
-
-function uniqueEmail(prefix: string): string {
-  return `${prefix}-${randomUUID()}@example.test`;
-}
+import { uniqueTestEmail } from "./helpers/testEmail";
 
 async function requestMagicLinkViaUi(page: Page, email: string) {
   await page.goto("/login");
@@ -25,7 +20,7 @@ async function requestMagicLinkViaUi(page: Page, email: string) {
 
 test.describe("magic-link authentication", () => {
   test("logs in via a real emailed link, survives a reload, then logs out", async ({ page }) => {
-    const email = uniqueEmail("auth-flow");
+    const email = uniqueTestEmail("auth-flow");
     await provisionUser(email, "E2E Flow Workspace");
 
     await requestMagicLinkViaUi(page, email);
@@ -58,7 +53,7 @@ test.describe("magic-link authentication", () => {
   });
 
   test("a magic link can only be used once", async ({ page }) => {
-    const email = uniqueEmail("auth-reuse");
+    const email = uniqueTestEmail("auth-reuse");
     await provisionUser(email, "E2E Reuse Workspace");
 
     await requestMagicLinkViaUi(page, email);
@@ -86,8 +81,8 @@ test.describe("magic-link authentication", () => {
   test("requesting a link for an unapproved email gives the same response but sends nothing", async ({
     page,
   }) => {
-    const unknownEmail = uniqueEmail("auth-unknown");
-    const controlEmail = uniqueEmail("auth-unknown-control");
+    const unknownEmail = uniqueTestEmail("auth-unknown");
+    const controlEmail = uniqueTestEmail("auth-unknown-control");
     await provisionUser(controlEmail, "E2E Unknown-Email Control Workspace");
 
     await requestMagicLinkViaUi(page, unknownEmail);
@@ -115,7 +110,7 @@ test.describe("authenticated application shell", () => {
   test("renders a layout structurally separate from the public site, with no console errors", async ({
     page,
   }) => {
-    const email = uniqueEmail("auth-shell");
+    const email = uniqueTestEmail("auth-shell");
     await provisionUser(email, "E2E Shell Workspace");
 
     const errors: string[] = [];
@@ -144,7 +139,7 @@ test.describe("authenticated application shell", () => {
     // stylesheet, so this specific bug (the active state's text color
     // losing the cascade to a same-specificity hover/base rule emitted
     // later in the stylesheet) could not be caught by a jsdom unit test.
-    const email = uniqueEmail("auth-shell-css");
+    const email = uniqueTestEmail("auth-shell-css");
     await provisionUser(email, "E2E Shell CSS Workspace");
 
     await requestMagicLinkViaUi(page, email);

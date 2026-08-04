@@ -357,9 +357,12 @@ tasks:
 
   frontend:screenshots:
     desc: >
-      Generate the PR screenshots under docs/screenshots/pr-3/ with
+      Generate the PR screenshots under docs/screenshots/pr-4/ with
       Playwright, against the real Rust API and frontend (same webServer
-      setup as frontend:e2e).
+      setup as frontend:e2e). The authenticated-dashboard screenshots
+      provision a real user and log in via Mailpit, so this additionally
+      requires PostgreSQL and Mailpit running (task dev:up) with
+      migrations applied (task db:migrate).
     dir: frontend
     cmds:
       - pnpm run screenshots
