@@ -3,6 +3,7 @@ import { useState } from "react";
 import { Link, useRouterState } from "@tanstack/react-router";
 
 import { buttonClasses } from "@/components/ui/buttonVariants";
+import { CloseIcon, MenuIcon } from "@/components/ui/icons";
 import { cn } from "@/lib/cn";
 
 const IN_PAGE_LINKS = [
@@ -66,74 +67,42 @@ export function PublicHeader() {
         </button>
       </div>
 
-      {isMenuOpen ? (
-        <nav
-          id="mobile-navigation"
-          aria-label="Mobilní navigace"
-          className="border-t border-slate-200 px-4 pb-4 md:hidden"
-        >
-          <div className="flex flex-col gap-3 pt-3">
-            {IN_PAGE_LINKS.map((link) => (
-              <a
-                key={link.href}
-                href={link.href}
-                className="text-sm font-medium text-slate-700"
-                onClick={closeMenu}
-              >
-                {link.label}
-              </a>
-            ))}
-            <Link
-              to="/login"
-              className={cn(buttonClasses("secondary"), "w-full")}
+      {/* Always rendered (visibility toggled via the `hidden` attribute)
+          rather than conditionally mounted, so `aria-controls` above always
+          points at a real element instead of dangling while closed. */}
+      <nav
+        id="mobile-navigation"
+        aria-label="Mobilní navigace"
+        hidden={!isMenuOpen}
+        className="border-t border-slate-200 px-4 pb-4 md:hidden"
+      >
+        <div className="flex flex-col gap-3 pt-3">
+          {IN_PAGE_LINKS.map((link) => (
+            <a
+              key={link.href}
+              href={link.href}
+              className="text-sm font-medium text-slate-700"
               onClick={closeMenu}
             >
-              Přihlásit se
-            </Link>
-            <Link
-              to="/register"
-              className={cn(buttonClasses("primary"), "w-full")}
-              onClick={closeMenu}
-            >
-              Požádat o testovací přístup
-            </Link>
-          </div>
-        </nav>
-      ) : null}
+              {link.label}
+            </a>
+          ))}
+          <Link
+            to="/login"
+            className={cn(buttonClasses("secondary"), "w-full")}
+            onClick={closeMenu}
+          >
+            Přihlásit se
+          </Link>
+          <Link
+            to="/register"
+            className={cn(buttonClasses("primary"), "w-full")}
+            onClick={closeMenu}
+          >
+            Požádat o testovací přístup
+          </Link>
+        </div>
+      </nav>
     </header>
-  );
-}
-
-function MenuIcon() {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={2}
-      className="h-6 w-6"
-      aria-hidden="true"
-    >
-      <path
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        d="M3.75 6.75h16.5M3.75 12h16.5M3.75 17.25h16.5"
-      />
-    </svg>
-  );
-}
-
-function CloseIcon() {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={2}
-      className="h-6 w-6"
-      aria-hidden="true"
-    >
-      <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-    </svg>
   );
 }

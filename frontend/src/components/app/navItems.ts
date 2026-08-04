@@ -1,0 +1,19 @@
+import type { ComponentProps } from "react";
+
+import { NavItem } from "@/components/ui/NavItem";
+
+type NavItemData = ComponentProps<typeof NavItem>;
+
+// Only "Přehled" (/app) is a real route in this PR. The rest are named here
+// so future phases can wire them up one at a time without redesigning the
+// navigation — see CLAUDE.md/roadmap.md for the planned build-out order.
+export const APP_NAV_ITEMS: NavItemData[] = [
+  { label: "Přehled", to: "/app" },
+  { label: "Nemovitosti", planned: true },
+  { label: "Nájemníci", planned: true },
+  { label: "Smlouvy", planned: true },
+  { label: "Platby", planned: true },
+  { label: "Odečty měřidel", planned: true },
+  { label: "Vyúčtování", planned: true },
+  { label: "Dokumenty", planned: true },
+];

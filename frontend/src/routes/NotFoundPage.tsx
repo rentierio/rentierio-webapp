@@ -1,6 +1,8 @@
 import { Link } from "@tanstack/react-router";
 
 import { buttonClasses } from "@/components/ui/buttonVariants";
+import { PublicFooter } from "@/components/public/PublicFooter";
+import { PublicHeader } from "@/components/public/PublicHeader";
 
 export function NotFoundPage() {
   return (
@@ -15,6 +17,23 @@ export function NotFoundPage() {
       <Link to="/" className={buttonClasses("primary", "mt-6")}>
         Zpět na úvodní stránku
       </Link>
+    </div>
+  );
+}
+
+// The router's `defaultNotFoundComponent`: an entirely unmatched URL never
+// matches any layout route in the flat route tree in router.tsx, so it
+// falls straight through to this default rather than PublicLayout or
+// AppLayout. Rendering the public header/footer directly here keeps a
+// consistent, navigable page instead of a bare one.
+export function RootNotFound() {
+  return (
+    <div className="flex min-h-screen flex-col">
+      <PublicHeader />
+      <main className="flex-1">
+        <NotFoundPage />
+      </main>
+      <PublicFooter />
     </div>
   );
 }
