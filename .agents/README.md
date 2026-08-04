@@ -13,11 +13,16 @@ this repository. Read these files before making non-trivial changes.
 
 ## Current state
 
-As of this commit, the repository is a **clean foundation only**: a Rust
-Cargo workspace that builds, lints, and runs a placeholder HTTP server with
-a `/health` endpoint. No domain model, no database schema, and no business
-logic exist yet. Do not assume any of that has been started — check the
-crates directly rather than inferring from this document set.
+As of this commit, the repository has an **application runtime and local
+development foundation**: a Rust Cargo workspace that builds, lints, and
+runs a real HTTP server with `/health` and `/ready`, structured logging,
+typed configuration for three environments, and a PostgreSQL connection
+pool. See the root [`README.md`](../README.md) for the environment model
+and local development workflow, and [`CLAUDE.md`](../CLAUDE.md) for
+repository-wide rules — this document set doesn't repeat either. No domain
+model, no database schema, no authentication, and no UI exist yet. Do not
+assume any of that has been started — check the crates directly rather
+than inferring from this document set.
 
 ## How to use these docs
 

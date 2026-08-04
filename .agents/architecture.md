@@ -19,9 +19,10 @@ A Cargo workspace with one crate per layer:
 ```
 crates/
   domain/   framework-free business types and rules (no I/O)
-  db/       PostgreSQL access: connection pool, migrations, repositories
-  api/      HTTP layer: routing, request/response types, wiring
-migrations/ SQL migration files (managed via sqlx-cli)
+  db/       PostgreSQL access: connection pool, readiness check, repositories
+  api/      HTTP layer: config, routing, request/response types, wiring
+migrations/ SQL migration files (applied via sqlx-cli/Taskfile, never
+            automatically by the application)
 ```
 
 This is intentionally similar to a classic "ports and adapters" /
@@ -36,8 +37,11 @@ concerns:
   general-purpose crates (`serde`, `chrono`, `uuid`, `thiserror`) — no
   `axum`, no `sqlx`.
 - **`db`** implements persistence for `domain` types: the connection
-  pool, migrations, and repository traits/implementations. It depends on
-  `domain` and `sqlx`, and is the only crate that knows SQL exists.
+  pool, a readiness check, and repository implementations as they're
+  added. Schema changes are SQL migration files applied via `sqlx-cli`
+  (see `task db:migrate`/`db:revert`/`db:new`), not code in this crate.
+  It depends on `domain` and `sqlx`, and is the only crate that knows SQL
+  exists.
 - **`api`** is the executable: HTTP routing (`axum`), request
   extraction/validation, response serialization, and wiring `db`
   repositories into handlers. It depends on `domain` and `db`.
@@ -76,11 +80,15 @@ Whichever is chosen, keep it out of `domain` and `db`.
 
 ## Configuration and deployment
 
-- Configuration via environment variables (see `.env.example`), loaded
-  with `dotenvy` in development.
-- Single deployable binary (`api`) plus a PostgreSQL instance. Container
-  image / deployment target to be decided when there's something to
-  deploy.
+- Configuration is environment variables only, read and validated in one
+  place: `crates/api/src/config.rs`. See the root `README.md` for the
+  `ENV`/`APP_ENV` model and the `.env.*.example` files for the full
+  variable contract. Environment-specific decisions stay centralized in
+  that module — no `if production` checks elsewhere in the codebase.
+- Single deployable binary (`api`) plus a PostgreSQL instance, built via
+  the root `Dockerfile`. Staging/production Compose and reverse-proxy
+  (Caddy) configuration live in a separate infrastructure repository, not
+  here — this repository only builds the image.
 
 ## What not to build yet
 

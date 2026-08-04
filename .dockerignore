@@ -1,0 +1,10 @@
+target
+.git
+.github
+.agents
+*.md
+.env
+.env.*
+!.env.*.example
+compose.dev.yml
+migrations

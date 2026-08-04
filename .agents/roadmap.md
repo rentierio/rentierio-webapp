@@ -4,11 +4,24 @@ Rough phases, in intended order. Each phase should land as its own set of
 focused PRs, not one giant change. Update this file as phases complete or
 priorities shift — a stale roadmap misleads more than no roadmap.
 
-## Phase 0 — Foundation (this commit)
+## Phase 0 — Foundation (done)
 
 - Clean repository structure: Cargo workspace (`domain`, `db`, `api`),
   CI, `.agents/` docs, `.gitignore`, README.
 - No business logic, no schema, no UI.
+
+## Phase 0.5 — Application runtime and local development foundation (done)
+
+- Three-environment configuration model (`ENV` in the Taskfile,
+  canonical `APP_ENV` in the application), typed and validated in
+  `crates/api/src/config.rs`.
+- `Taskfile.yml` as the standard workflow entry point; `compose.dev.yml`
+  for local PostgreSQL and Mailpit; a multi-stage `Dockerfile`.
+- `/health` (liveness) and `/ready` (readiness against PostgreSQL),
+  structured logging with request IDs, graceful shutdown.
+- Staging and production prepared only as a configuration contract
+  (`.env.staging.example`, `.env.production.example`) and safety rules —
+  not deployed. No authentication, no frontend, no business schema.
 
 ## Phase 1 — Core domain model
 
