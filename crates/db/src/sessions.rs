@@ -614,7 +614,7 @@ mod tests {
 
         // A racing tab lands well within the grace period (8s in) and is
         // forgiven, rotating the hash again.
-        rotate_or_detect_replay(
+        let grace_outcome = rotate_or_detect_replay(
             &pool,
             session_id,
             &first_hash,
@@ -623,6 +623,10 @@ mod tests {
         )
         .await
         .unwrap();
+        assert!(
+            matches!(grace_outcome, RefreshOutcome::Rotated(_)),
+            "expected the grace-period rotation itself to succeed, got {grace_outcome:?}"
+        );
 
         let after_grace_rotation = find_by_id(&pool, session_id).await.unwrap().unwrap();
         assert_eq!(
