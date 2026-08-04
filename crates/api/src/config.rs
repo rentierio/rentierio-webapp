@@ -24,6 +24,8 @@ use std::str::FromStr;
 
 use url::Url;
 
+use crate::secret::SecretString;
+
 /// The canonical application runtime environment.
 ///
 /// This is deliberately distinct from the Taskfile's short `ENV` values
@@ -89,6 +91,53 @@ impl FromStr for AppEnv {
     }
 }
 
+/// How the SMTP client secures its connection to the mail relay.
+///
+/// Typed rather than a free-form string so a typo (`"strattls"`) fails
+/// startup clearly instead of silently falling back to no encryption.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SmtpTlsMode {
+    /// No TLS at all. Only appropriate for a local, unauthenticated relay
+    /// like Mailpit in development.
+    None,
+    /// Plain connection upgraded to TLS via the SMTP `STARTTLS` command.
+    StartTls,
+    /// TLS from the first byte (implicit TLS, typically port 465).
+    Tls,
+}
+
+impl SmtpTlsMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            SmtpTlsMode::None => "none",
+            SmtpTlsMode::StartTls => "starttls",
+            SmtpTlsMode::Tls => "tls",
+        }
+    }
+}
+
+impl fmt::Display for SmtpTlsMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for SmtpTlsMode {
+    type Err = ConfigError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "none" => Ok(SmtpTlsMode::None),
+            "starttls" => Ok(SmtpTlsMode::StartTls),
+            "tls" => Ok(SmtpTlsMode::Tls),
+            _ => Err(ConfigError::InvalidValue {
+                variable: "SMTP_TLS_MODE",
+                reason: "unsupported value; supported values are none, starttls, tls".to_string(),
+            }),
+        }
+    }
+}
+
 /// A configuration error identifies the offending variable by name only —
 /// never its value, since that value may be `DATABASE_URL` or another
 /// variable carrying sensitive data.
@@ -118,6 +167,20 @@ pub struct Config {
     pub smtp_host: String,
     pub smtp_port: u16,
     pub smtp_from: String,
+    pub smtp_username: Option<String>,
+    pub smtp_password: Option<SecretString>,
+    pub smtp_tls_mode: SmtpTlsMode,
+
+    pub auth_jwt_signing_key: SecretString,
+    pub auth_jwt_issuer: String,
+    pub auth_jwt_audience: String,
+    pub auth_access_token_ttl_seconds: u64,
+    pub auth_magic_link_ttl_seconds: u64,
+    pub auth_magic_link_cooldown_seconds: u64,
+    pub auth_refresh_session_ttl_days: u64,
+    pub auth_refresh_cookie_name: String,
+    pub auth_cookie_secure: bool,
+    pub auth_cookie_domain: Option<String>,
 }
 
 impl fmt::Debug for Config {
@@ -132,6 +195,31 @@ impl fmt::Debug for Config {
             .field("smtp_host", &self.smtp_host)
             .field("smtp_port", &self.smtp_port)
             .field("smtp_from", &self.smtp_from)
+            .field("smtp_username", &self.smtp_username)
+            .field("smtp_password", &self.smtp_password)
+            .field("smtp_tls_mode", &self.smtp_tls_mode)
+            .field("auth_jwt_signing_key", &self.auth_jwt_signing_key)
+            .field("auth_jwt_issuer", &self.auth_jwt_issuer)
+            .field("auth_jwt_audience", &self.auth_jwt_audience)
+            .field(
+                "auth_access_token_ttl_seconds",
+                &self.auth_access_token_ttl_seconds,
+            )
+            .field(
+                "auth_magic_link_ttl_seconds",
+                &self.auth_magic_link_ttl_seconds,
+            )
+            .field(
+                "auth_magic_link_cooldown_seconds",
+                &self.auth_magic_link_cooldown_seconds,
+            )
+            .field(
+                "auth_refresh_session_ttl_days",
+                &self.auth_refresh_session_ttl_days,
+            )
+            .field("auth_refresh_cookie_name", &self.auth_refresh_cookie_name)
+            .field("auth_cookie_secure", &self.auth_cookie_secure)
+            .field("auth_cookie_domain", &self.auth_cookie_domain)
             .finish()
     }
 }
@@ -204,6 +292,78 @@ impl Config {
             &required_or_dev_default("SMTP_FROM", app_env, Some("tenant-app@localhost"))?,
         )?;
 
+        // Development's Mailpit relay needs no authentication; staging and
+        // production are expected to authenticate against a real relay, but
+        // neither is a hard requirement of this type — only that, if
+        // either credential is supplied, both must be.
+        let smtp_username = optional_string("SMTP_USERNAME");
+        let smtp_password = optional_string("SMTP_PASSWORD").map(SecretString::new);
+        if smtp_username.is_some() != smtp_password.is_some() {
+            return Err(ConfigError::InvalidValue {
+                variable: "SMTP_USERNAME",
+                reason: "SMTP_USERNAME and SMTP_PASSWORD must be supplied together".to_string(),
+            });
+        }
+
+        let smtp_tls_mode = required_or_dev_default("SMTP_TLS_MODE", app_env, Some("none"))?
+            .parse::<SmtpTlsMode>()?;
+
+        // Never defaulted outside development: an HMAC signing key baked
+        // into source would let anyone who reads this repository forge
+        // access tokens for staging/production.
+        let auth_jwt_signing_key = SecretString::new(required_or_dev_default(
+            "AUTH_JWT_SIGNING_KEY",
+            app_env,
+            Some(DEV_JWT_SIGNING_KEY),
+        )?);
+        validate_jwt_signing_key_strength(&auth_jwt_signing_key)?;
+
+        let auth_jwt_issuer =
+            required_or_dev_default("AUTH_JWT_ISSUER", app_env, Some("rentierio-dev"))?;
+        let auth_jwt_audience =
+            required_or_dev_default("AUTH_JWT_AUDIENCE", app_env, Some("rentierio-app"))?;
+
+        let auth_access_token_ttl_seconds = parse_positive_u64(
+            "AUTH_ACCESS_TOKEN_TTL_SECONDS",
+            &required_or_dev_default("AUTH_ACCESS_TOKEN_TTL_SECONDS", app_env, Some("900"))?,
+        )?;
+        let auth_magic_link_ttl_seconds = parse_positive_u64(
+            "AUTH_MAGIC_LINK_TTL_SECONDS",
+            &required_or_dev_default("AUTH_MAGIC_LINK_TTL_SECONDS", app_env, Some("900"))?,
+        )?;
+        let auth_magic_link_cooldown_seconds = parse_positive_u64(
+            "AUTH_MAGIC_LINK_COOLDOWN_SECONDS",
+            &required_or_dev_default("AUTH_MAGIC_LINK_COOLDOWN_SECONDS", app_env, Some("60"))?,
+        )?;
+        let auth_refresh_session_ttl_days = parse_positive_u64(
+            "AUTH_REFRESH_SESSION_TTL_DAYS",
+            &required_or_dev_default("AUTH_REFRESH_SESSION_TTL_DAYS", app_env, Some("60"))?,
+        )?;
+        let auth_refresh_cookie_name = required_or_dev_default(
+            "AUTH_REFRESH_COOKIE_NAME",
+            app_env,
+            Some("rentierio_refresh"),
+        )?;
+
+        let auth_cookie_secure = parse_bool(
+            "AUTH_COOKIE_SECURE",
+            &required_or_dev_default("AUTH_COOKIE_SECURE", app_env, Some("false"))?,
+        )?;
+        // A non-Secure cookie carrying a long-lived refresh token would be
+        // sent over plain HTTP anywhere outside a developer's own machine —
+        // never allowed once real traffic is involved.
+        if !app_env.is_development() && !auth_cookie_secure {
+            return Err(ConfigError::InvalidValue {
+                variable: "AUTH_COOKIE_SECURE",
+                reason: "must be true outside development".to_string(),
+            });
+        }
+
+        // No default in any environment, but also never required: omitting
+        // it produces a host-only cookie, which is a safe and often
+        // preferable choice, not a misconfiguration.
+        let auth_cookie_domain = optional_string("AUTH_COOKIE_DOMAIN");
+
         Ok(Config {
             app_env,
             public_app_url,
@@ -214,6 +374,19 @@ impl Config {
             smtp_host,
             smtp_port,
             smtp_from,
+            smtp_username,
+            smtp_password,
+            smtp_tls_mode,
+            auth_jwt_signing_key,
+            auth_jwt_issuer,
+            auth_jwt_audience,
+            auth_access_token_ttl_seconds,
+            auth_magic_link_ttl_seconds,
+            auth_magic_link_cooldown_seconds,
+            auth_refresh_session_ttl_days,
+            auth_refresh_cookie_name,
+            auth_cookie_secure,
+            auth_cookie_domain,
         })
     }
 
@@ -243,6 +416,62 @@ fn required_or_dev_default(
             Some(value) if app_env.is_development() => Ok(value.to_string()),
             _ => Err(ConfigError::Missing { variable }),
         },
+    }
+}
+
+/// A signing key this obviously fake is safe to commit: it only ever
+/// applies in `development` (see `required_or_dev_default`), and anyone
+/// running this application against real data must supply their own
+/// `AUTH_JWT_SIGNING_KEY`.
+const DEV_JWT_SIGNING_KEY: &str =
+    "development-only-insecure-signing-key-do-not-use-in-staging-or-prod";
+
+/// Minimum signing-key length, in bytes, treated as a (necessary, not
+/// sufficient) proxy for HMAC key strength: 32 bytes gives at least 256
+/// bits of key material if the key is itself high-entropy random data. This
+/// does not verify the key's actual entropy — an operator could still pick
+/// a low-entropy 32-byte string — only that it isn't trivially short.
+const MIN_JWT_SIGNING_KEY_LEN: usize = 32;
+
+fn validate_jwt_signing_key_strength(key: &SecretString) -> Result<(), ConfigError> {
+    if key.expose_secret().len() < MIN_JWT_SIGNING_KEY_LEN {
+        return Err(ConfigError::InvalidValue {
+            variable: "AUTH_JWT_SIGNING_KEY",
+            reason: format!("must be at least {MIN_JWT_SIGNING_KEY_LEN} bytes long (256 bits)"),
+        });
+    }
+    Ok(())
+}
+
+fn parse_bool(variable: &'static str, raw: &str) -> Result<bool, ConfigError> {
+    match raw {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(ConfigError::InvalidValue {
+            variable,
+            reason: "must be exactly \"true\" or \"false\"".to_string(),
+        }),
+    }
+}
+
+fn parse_positive_u64(variable: &'static str, raw: &str) -> Result<u64, ConfigError> {
+    match raw.parse::<u64>() {
+        Ok(0) | Err(_) => Err(ConfigError::InvalidValue {
+            variable,
+            reason: "must be a positive integer".to_string(),
+        }),
+        Ok(value) => Ok(value),
+    }
+}
+
+/// Reads a variable that is legitimately optional in every environment —
+/// not defaulted, but also never required. Distinct from
+/// `required_or_dev_default`, which always resolves to either a value or an
+/// error.
+fn optional_string(variable: &'static str) -> Option<String> {
+    match env::var(variable) {
+        Ok(value) if !value.is_empty() => Some(value),
+        _ => None,
     }
 }
 
@@ -445,5 +674,96 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn smtp_tls_mode_parses_supported_values_and_rejects_others() {
+        assert_eq!("none".parse::<SmtpTlsMode>().unwrap(), SmtpTlsMode::None);
+        assert_eq!(
+            "starttls".parse::<SmtpTlsMode>().unwrap(),
+            SmtpTlsMode::StartTls
+        );
+        assert_eq!("tls".parse::<SmtpTlsMode>().unwrap(), SmtpTlsMode::Tls);
+        assert!("STARTTLS".parse::<SmtpTlsMode>().is_err());
+        assert!("ssl".parse::<SmtpTlsMode>().is_err());
+        assert!("".parse::<SmtpTlsMode>().is_err());
+    }
+
+    #[test]
+    fn validate_jwt_signing_key_strength_rejects_short_keys() {
+        let short = SecretString::new("too-short".to_string());
+        assert!(validate_jwt_signing_key_strength(&short).is_err());
+
+        let long_enough = SecretString::new("a".repeat(MIN_JWT_SIGNING_KEY_LEN));
+        assert!(validate_jwt_signing_key_strength(&long_enough).is_ok());
+    }
+
+    /// Regression guard: the development-only default key must itself pass
+    /// the same strength check `Config::load` applies to every environment
+    /// — otherwise a real deployment's minimum could silently be weaker
+    /// than what development gets for free.
+    #[test]
+    fn dev_signing_key_default_satisfies_the_strength_check() {
+        let key = SecretString::new(DEV_JWT_SIGNING_KEY.to_string());
+        assert!(validate_jwt_signing_key_strength(&key).is_ok());
+    }
+
+    #[test]
+    fn parse_bool_accepts_only_exact_true_or_false() {
+        assert!(parse_bool("X", "true").unwrap());
+        assert!(!parse_bool("X", "false").unwrap());
+        assert!(parse_bool("X", "True").is_err());
+        assert!(parse_bool("X", "1").is_err());
+        assert!(parse_bool("X", "").is_err());
+    }
+
+    #[test]
+    fn parse_positive_u64_rejects_zero_and_non_numeric() {
+        assert!(parse_positive_u64("X", "0").is_err());
+        assert!(parse_positive_u64("X", "-1").is_err());
+        assert!(parse_positive_u64("X", "not-a-number").is_err());
+        assert!(parse_positive_u64("X", "900").is_ok());
+    }
+
+    /// Regression guard: `Config`'s hand-written `Debug` must never leak a
+    /// secret through the fields introduced for authentication/SMTP, same
+    /// as it already protects `database_url`.
+    #[test]
+    fn config_debug_never_exposes_secrets() {
+        let mut config = test_config_for_debug();
+        config.auth_jwt_signing_key =
+            SecretString::new("super-secret-jwt-signing-key-value".into());
+        config.smtp_password = Some(SecretString::new("super-secret-smtp-password".into()));
+
+        let rendered = format!("{config:?}");
+        assert!(!rendered.contains("super-secret-jwt-signing-key-value"));
+        assert!(!rendered.contains("super-secret-smtp-password"));
+    }
+
+    fn test_config_for_debug() -> Config {
+        Config {
+            app_env: AppEnv::Development,
+            public_app_url: Url::parse("http://localhost:3000").unwrap(),
+            http_host: "127.0.0.1".parse().unwrap(),
+            http_port: 8080,
+            database_url: "postgres://user:pass@127.0.0.1/db".to_string(),
+            rust_log: "info".to_string(),
+            smtp_host: "127.0.0.1".to_string(),
+            smtp_port: 1025,
+            smtp_from: "tenant-app@localhost".to_string(),
+            smtp_username: None,
+            smtp_password: None,
+            smtp_tls_mode: SmtpTlsMode::None,
+            auth_jwt_signing_key: SecretString::new("a".repeat(MIN_JWT_SIGNING_KEY_LEN)),
+            auth_jwt_issuer: "rentierio-dev".to_string(),
+            auth_jwt_audience: "rentierio-app".to_string(),
+            auth_access_token_ttl_seconds: 900,
+            auth_magic_link_ttl_seconds: 900,
+            auth_magic_link_cooldown_seconds: 60,
+            auth_refresh_session_ttl_days: 60,
+            auth_refresh_cookie_name: "rentierio_refresh".to_string(),
+            auth_cookie_secure: false,
+            auth_cookie_domain: None,
+        }
     }
 }

@@ -7,6 +7,7 @@
 pub mod config;
 pub mod error;
 pub mod routes;
+pub mod secret;
 pub mod state;
 pub mod telemetry;
 
