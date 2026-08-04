@@ -15,10 +15,12 @@ type AuthStatus = "loading" | "authenticated" | "unauthenticated";
 // of two distinct reasons callers must not conflate: "unauthenticated" is
 // a definitive answer (clear the session), "transient" is not (a
 // network/server hiccup that says nothing about whether the session is
-// actually still valid).
+// actually still valid). `ok` is a real discriminant (unlike the shape of
+// `accessToken` alone, which isn't a literal type) so TypeScript can
+// actually narrow on it.
 type SessionRefreshResult =
-  | { accessToken: string }
-  | { accessToken: null; reason: "unauthenticated" | "transient" };
+  | { ok: true; accessToken: string }
+  | { ok: false; reason: "unauthenticated" | "transient" };
 
 interface AuthState {
   status: AuthStatus;
@@ -87,7 +89,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         refreshOutcome = await refreshSession();
       }
       if (!refreshOutcome.ok) {
-        return { accessToken: null, reason: refreshOutcome.reason };
+        return { ok: false, reason: refreshOutcome.reason };
       }
 
       let userOutcome = await fetchCurrentUser(refreshOutcome.accessToken);
@@ -95,11 +97,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         userOutcome = await fetchCurrentUser(refreshOutcome.accessToken);
       }
       if (!userOutcome.ok) {
-        return { accessToken: null, reason: userOutcome.reason };
+        return { ok: false, reason: userOutcome.reason };
       }
 
       applySession(refreshOutcome.accessToken, userOutcome.user, userOutcome.workspace);
-      return { accessToken: refreshOutcome.accessToken };
+      return { ok: true, accessToken: refreshOutcome.accessToken };
     })().finally(() => {
       refreshPromiseRef.current = null;
     });
@@ -122,7 +124,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // already established a session (e.g. the verify POST resolved
       // before this refresh's 401 did) — never clear a session that was
       // established after this refresh started.
-      if (!cancelled && !result.accessToken && !accessTokenRef.current) {
+      if (!cancelled && !result.ok && !accessTokenRef.current) {
         clearSession();
       }
     });
@@ -169,7 +171,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
 
       const refreshed = await performRefresh();
-      if (!refreshed.accessToken) {
+      if (!refreshed.ok) {
         // Only a definitive "unauthenticated" answer means the session is
         // actually gone. A merely transient refresh failure (network
         // blip, a momentary backend error) must not log out an otherwise
