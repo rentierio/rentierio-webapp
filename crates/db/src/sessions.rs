@@ -154,10 +154,14 @@ pub enum RefreshOutcome {
 /// session's refresh-token hash.
 ///
 /// The whole check-then-act sequence runs inside one transaction holding a
-/// `SELECT ... FOR UPDATE` row lock, which is what makes "concurrent use of
-/// the same refresh token allows at most one success" true: a second
-/// concurrent call for the same session blocks on the lock until the first
-/// commits, then re-reads the row with the now-rotated hash.
+/// `SELECT ... FOR UPDATE` row lock: a second concurrent call for the same
+/// session blocks on the lock until the first commits, then re-reads the
+/// row with the now-rotated hash. That serialization is what makes the
+/// grace-period check below reliable — without it, two concurrent calls
+/// could both read the pre-rotation row and race each other's writes —
+/// but, as the next paragraph explains, it no longer means only one
+/// concurrent call can succeed; both can, if the second one lands within
+/// the grace period.
 ///
 /// That second call's secret is now stale, but it isn't necessarily an
 /// attacker: a browser's refresh cookie is shared across every tab on the
@@ -588,5 +592,64 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(outcome, RefreshOutcome::ReplayDetected);
+    }
+
+    /// A grace-period (secondary) rotation must leave
+    /// `previous_refresh_token_hash`/`last_used_at` untouched, so the
+    /// window's start stays pinned to the *original* rotation rather than
+    /// sliding forward with each racing tab that lands within it — a
+    /// sliding window would let a chain of racing requests keep the
+    /// original secret perpetually valid.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn grace_period_rotation_does_not_slide_the_window_forward() {
+        let pool = test_pool().await;
+        let (session_id, first_hash) = new_session_fixture(&pool, "grace-pinned").await;
+        let now = Utc::now();
+
+        rotate_or_detect_replay(&pool, session_id, &first_hash, &unique_hash(), now)
+            .await
+            .unwrap();
+        let before_grace_rotation = find_by_id(&pool, session_id).await.unwrap().unwrap();
+
+        // A racing tab lands well within the grace period (8s in) and is
+        // forgiven, rotating the hash again.
+        rotate_or_detect_replay(
+            &pool,
+            session_id,
+            &first_hash,
+            &unique_hash(),
+            now + Duration::seconds(8),
+        )
+        .await
+        .unwrap();
+
+        let after_grace_rotation = find_by_id(&pool, session_id).await.unwrap().unwrap();
+        assert_eq!(
+            after_grace_rotation.previous_refresh_token_hash,
+            before_grace_rotation.previous_refresh_token_hash,
+            "a grace-period rotation must not advance previous_refresh_token_hash"
+        );
+        assert_eq!(
+            after_grace_rotation.last_used_at, before_grace_rotation.last_used_at,
+            "a grace-period rotation must not advance last_used_at, or the window would slide forward"
+        );
+
+        // 12s after the original rotation, but only 4s after the grace
+        // rotation above — a sliding window would still forgive this.
+        let outcome = rotate_or_detect_replay(
+            &pool,
+            session_id,
+            &first_hash,
+            &unique_hash(),
+            now + Duration::seconds(12),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            outcome,
+            RefreshOutcome::ReplayDetected,
+            "the grace window must stay pinned to the original rotation, not the grace rotation"
+        );
     }
 }
