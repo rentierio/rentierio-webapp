@@ -1,8 +1,9 @@
 //! Workspace membership persistence.
 //!
 //! No permission system beyond the `owner`/`member` role lives here — see
-//! `domain::workspace::WorkspaceRole` and `.agents/architecture.md`'s
-//! workspace-isolation section. This stage of the app requires exactly
+//! `domain::workspace::WorkspaceRole` and the "Workspace isolation from
+//! day one" bullet in `.agents/architecture.md`'s "Authentication"
+//! section. This stage of the app requires exactly
 //! one active membership per user (see `list_with_workspace_for_user`'s
 //! doc comment); workspace switching is deferred.
 

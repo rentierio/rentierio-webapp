@@ -611,6 +611,16 @@ async fn refresh_rejects_a_disabled_user_and_revokes_the_session() {
         .unwrap();
 
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let set_cookie = response
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(
+        set_cookie.contains("Max-Age=0"),
+        "the client must never receive a working rotated cookie for a rejected refresh"
+    );
 
     // The session itself must actually be revoked, not merely rejected
     // this once — a retry with the very same (unrotated) cookie must
@@ -657,6 +667,17 @@ async fn refresh_rejects_a_session_whose_membership_was_removed() {
         .unwrap();
 
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    let (revoked,): (bool,) =
+        sqlx::query_as("SELECT revoked_at IS NOT NULL FROM sessions WHERE user_id = $1")
+            .bind(user.id)
+            .fetch_one(&state.db_pool)
+            .await
+            .unwrap();
+    assert!(
+        revoked,
+        "a session whose membership was removed must be revoked on refresh"
+    );
 }
 
 #[tokio::test]
