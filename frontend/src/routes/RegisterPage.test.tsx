@@ -1,14 +1,17 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { mockFetchRoutes, unauthenticatedRefreshHandlers } from "@/test/authMocks";
 import { renderApp } from "@/test/renderApp";
 
 describe("RegisterPage", () => {
-  let fetchSpy: ReturnType<typeof vi.spyOn>;
+  let fetchSpy: ReturnType<typeof mockFetchRoutes>;
 
   beforeEach(() => {
-    fetchSpy = vi.spyOn(globalThis, "fetch");
+    // AuthProvider always attempts a session refresh on mount, independent
+    // of this page's own behavior — only that call is expected here.
+    fetchSpy = mockFetchRoutes(unauthenticatedRefreshHandlers());
   });
 
   afterEach(() => {
@@ -27,6 +30,9 @@ describe("RegisterPage", () => {
     renderApp("/register");
 
     await screen.findByRole("heading", { level: 1, name: "Testovací přístup" });
+    // AuthProvider's mount-time refresh attempt is the only call so far —
+    // the assertion below covers only calls the submit itself triggers.
+    const callsBeforeSubmit = fetchSpy.mock.calls.length;
 
     await user.type(screen.getByLabelText("E-mail"), "tenant@example.com");
     await user.type(
@@ -40,7 +46,7 @@ describe("RegisterPage", () => {
         "Registrace a žádosti o testovací přístup budou zpřístupněny v další fázi vývoje. Nic nebylo odesláno ani uloženo.",
       ),
     ).toBeInTheDocument();
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(fetchSpy.mock.calls.length).toBe(callsBeforeSubmit);
   });
 
   it("links to both the landing page and the login placeholder", async () => {

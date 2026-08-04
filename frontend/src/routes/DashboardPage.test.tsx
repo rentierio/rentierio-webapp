@@ -1,15 +1,18 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { screen } from "@testing-library/react";
 
+import { API_BASE_PATH } from "@/api/config";
+import { authenticatedSessionHandlers, jsonResponse, mockFetchRoutes } from "@/test/authMocks";
 import { renderApp } from "@/test/renderApp";
 
 describe("DashboardPage", () => {
-  let fetchSpy: ReturnType<typeof vi.spyOn>;
+  let fetchSpy: ReturnType<typeof mockFetchRoutes>;
 
   beforeEach(() => {
-    fetchSpy = vi
-      .spyOn(globalThis, "fetch")
-      .mockResolvedValue(new Response(JSON.stringify({ status: "ok" }), { status: 200 }));
+    fetchSpy = mockFetchRoutes({
+      ...authenticatedSessionHandlers(),
+      [`${API_BASE_PATH}/health`]: () => jsonResponse({ status: "ok" }),
+    });
   });
 
   afterEach(() => {

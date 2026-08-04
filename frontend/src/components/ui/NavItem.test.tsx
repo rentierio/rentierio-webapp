@@ -1,9 +1,20 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { screen } from "@testing-library/react";
 
+import { authenticatedSessionHandlers, mockFetchRoutes } from "@/test/authMocks";
 import { renderApp } from "@/test/renderApp";
 
 describe("NavItem", () => {
+  let fetchSpy: ReturnType<typeof mockFetchRoutes>;
+
+  beforeEach(() => {
+    fetchSpy = mockFetchRoutes(authenticatedSessionHandlers());
+  });
+
+  afterEach(() => {
+    fetchSpy.mockRestore();
+  });
+
   it("marks the active route via data-status, not just a CSS class", async () => {
     renderApp("/app");
 

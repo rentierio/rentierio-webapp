@@ -1,11 +1,22 @@
 import { useState } from "react";
 
-import { Link, useRouterState } from "@tanstack/react-router";
+import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 
 import { APP_NAV_ITEMS } from "@/components/app/navItems";
+import { Button } from "@/components/ui/Button";
 import { CloseIcon, MenuIcon } from "@/components/ui/icons";
 import { LogoMark } from "@/components/ui/LogoMark";
 import { NavItem } from "@/components/ui/NavItem";
+import { useAuth } from "@/auth/AuthContext";
+
+const ROLE_LABELS: Record<string, string> = {
+  owner: "Vlastník",
+  member: "Člen",
+};
+
+function roleLabel(role: string): string {
+  return ROLE_LABELS[role] ?? role;
+}
 
 // Doubles as the "mobile application navigation" surface: below the `md`
 // breakpoint the desktop sidebar is hidden, and this header's disclosure
@@ -13,11 +24,18 @@ import { NavItem } from "@/components/ui/NavItem";
 export function AppHeader() {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const pathname = useRouterState({ select: (state) => state.location.pathname });
+  const { user, workspace, logout } = useAuth();
+  const navigate = useNavigate();
 
   const [lastPathname, setLastPathname] = useState(pathname);
   if (pathname !== lastPathname) {
     setLastPathname(pathname);
     setIsMenuOpen(false);
+  }
+
+  async function handleLogout() {
+    await logout();
+    void navigate({ to: "/login" });
   }
 
   return (
@@ -39,8 +57,34 @@ export function AppHeader() {
         </button>
       </div>
 
-      <div className="hidden items-center px-6 py-3 md:flex">
+      <div className="hidden items-center justify-between gap-4 px-6 py-3 md:flex">
         <p className="text-sm font-medium text-slate-500">Vývojová verze</p>
+
+        {user && workspace ? (
+          <div className="flex items-center gap-3">
+            <div
+              aria-hidden="true"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-brand-100 text-sm font-semibold text-brand-700"
+            >
+              {user.email.charAt(0).toUpperCase()}
+            </div>
+            <div className="text-sm leading-tight">
+              <p className="font-medium text-slate-900">{user.email}</p>
+              <p className="text-slate-500">
+                {workspace.name} · {roleLabel(workspace.role)}
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => {
+                void handleLogout();
+              }}
+            >
+              Odhlásit se
+            </Button>
+          </div>
+        ) : null}
       </div>
 
       <nav
@@ -52,6 +96,24 @@ export function AppHeader() {
         {APP_NAV_ITEMS.map((item) => (
           <NavItem key={item.label} {...item} />
         ))}
+        {user && workspace ? (
+          <div className="mt-2 border-t border-slate-200 pt-3">
+            <p className="px-2 text-sm font-medium text-slate-900">{user.email}</p>
+            <p className="px-2 text-xs text-slate-500">
+              {workspace.name} · {roleLabel(workspace.role)}
+            </p>
+            <Button
+              type="button"
+              variant="secondary"
+              className="mt-2 w-full"
+              onClick={() => {
+                void handleLogout();
+              }}
+            >
+              Odhlásit se
+            </Button>
+          </div>
+        ) : null}
       </nav>
     </header>
   );
