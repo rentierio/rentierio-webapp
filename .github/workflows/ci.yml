@@ -48,6 +48,16 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "10.33.0"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
       - name: Install Task
         uses: arduino/setup-task@v2
         with:
@@ -57,8 +67,48 @@ jobs:
           # unauthenticated to resolve "3.x", which can hit rate limits.
           repo-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Run Taskfile checks (fmt, lint, test, build)
+      - name: Run Taskfile checks (Rust fmt/lint/test/build, frontend typecheck/lint/test/build)
         run: task ci
+
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "10.33.0"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install Task
+        uses: arduino/setup-task@v2
+        with:
+          version: "3.x"
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install frontend dependencies
+        run: task frontend:install
+
+      - name: Install Playwright Chromium
+        working-directory: frontend
+        run: pnpm exec playwright install --with-deps chromium
+
+      # No staging/production secrets, no PostgreSQL service: Playwright
+      # starts the real Rust API and Vite dev server itself (see
+      # frontend/playwright.config.ts), and these smoke tests depend only
+      # on /health, never /ready.
+      - name: Run Playwright smoke tests
+        run: task frontend:e2e
 
   docker:
     runs-on: ubuntu-latest

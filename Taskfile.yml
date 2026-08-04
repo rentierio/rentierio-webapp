@@ -104,12 +104,22 @@ tasks:
         fi
 
   ci:
-    desc: "Run the same checks CI runs: formatting, linting, tests, and build. Requires no staging/production credentials."
+    desc: >
+      Run the same checks CI's "ci" job runs: Rust formatting, linting,
+      tests, and build, plus frontend type-checking, linting, tests, and
+      build. Requires no staging/production credentials. Playwright e2e
+      tests run as a separate CI job (task frontend:e2e) since they need a
+      browser and two running servers — not part of this task.
     cmds:
       - task: fmt-check
       - task: lint
       - task: test
       - task: build
+      - task: frontend:install
+      - task: frontend:typecheck
+      - task: frontend:lint
+      - task: frontend:test
+      - task: frontend:build
 
   run:
     desc: >
@@ -224,3 +234,61 @@ tasks:
     desc: 'Create a new SQLx migration file. Environment-independent. Usage: task db:new -- <name>'
     cmds:
       - sqlx migrate add {{.CLI_ARGS}} --source migrations
+
+  frontend:install:
+    desc: >
+      Install frontend dependencies with pnpm, using the committed lockfile
+      (frontend/pnpm-lock.yaml) and failing rather than updating it if it is
+      out of date.
+    dir: frontend
+    cmds:
+      - pnpm install --frozen-lockfile
+
+  frontend:dev:
+    desc: "Run the Vite development server for the frontend at http://127.0.0.1:3000."
+    dir: frontend
+    cmds:
+      - pnpm run dev
+
+  frontend:typecheck:
+    desc: Type-check the frontend with TypeScript, without emitting build output.
+    dir: frontend
+    cmds:
+      - pnpm run typecheck
+
+  frontend:lint:
+    desc: Run ESLint across the frontend.
+    dir: frontend
+    cmds:
+      - pnpm run lint
+
+  frontend:test:
+    desc: Run frontend unit and component tests (Vitest) once, not in watch mode.
+    dir: frontend
+    cmds:
+      - pnpm run test
+
+  frontend:build:
+    desc: Create the production frontend build (frontend/dist/).
+    dir: frontend
+    cmds:
+      - pnpm run build
+
+  frontend:e2e:
+    desc: >
+      Run Playwright smoke tests (Chromium only) against the real Rust API
+      and the real Vite dev server. Playwright starts both automatically
+      (see frontend/playwright.config.ts) and does not require PostgreSQL,
+      since these tests depend only on /health, never /ready.
+    dir: frontend
+    cmds:
+      - pnpm run e2e
+
+  frontend:screenshots:
+    desc: >
+      Generate the PR screenshots under docs/screenshots/pr-3/ with
+      Playwright, against the real Rust API and frontend (same webServer
+      setup as frontend:e2e).
+    dir: frontend
+    cmds:
+      - pnpm run screenshots

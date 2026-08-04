@@ -49,7 +49,9 @@ export default defineConfig({
       url: `${API_URL}/health`,
       env: API_ENV,
       reuseExistingServer: !process.env.CI,
-      timeout: 120_000,
+      // Generous: a cold `cargo run` (no warm target/ cache) on a CI runner
+      // is slower than a warm local build.
+      timeout: 180_000,
     },
     {
       command: "pnpm run dev",
