@@ -1,6 +1,7 @@
-import { createRootRoute, createRoute, createRouter } from "@tanstack/react-router";
+import { createRootRouteWithContext, createRoute, createRouter, redirect } from "@tanstack/react-router";
 import type { RouterHistory } from "@tanstack/react-router";
 
+import type { AuthContextValue } from "@/auth/AuthContext";
 import { AppLayout } from "@/layouts/AppLayout";
 import { PublicLayout } from "@/layouts/PublicLayout";
 import { CheckEmailPage } from "@/routes/CheckEmailPage";
@@ -11,7 +12,17 @@ import { RegisterPage } from "@/routes/RegisterPage";
 import { RootNotFound } from "@/routes/NotFoundPage";
 import { VerifyPage } from "@/routes/VerifyPage";
 
-const rootRoute = createRootRoute();
+// Makes the live `AuthContextValue` available to every route's
+// `beforeLoad`/`loader` as `context.auth`, not just to components via the
+// `useAuth()` hook — `RouterProvider`'s `context` prop (see main.tsx and
+// test/renderApp.tsx) supplies the real value; this placeholder is only
+// ever seen if a route tried to read it before that prop is set, which
+// never happens in practice.
+export interface RouterContext {
+  auth: AuthContextValue;
+}
+
+const rootRoute = createRootRouteWithContext<RouterContext>()();
 
 // A pathless layout route: it contributes no path segment of its own, only
 // the shared public header/footer chrome for every public page beneath it.
@@ -58,6 +69,24 @@ const verifyRoute = createRoute({
 const appRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/app",
+  // A first, router-level line of defense: if we already conclusively
+  // know the visitor is unauthenticated (e.g. an in-app `Link` click to
+  // `/app` after logging out, or after another tab's session was
+  // cleared), never even start resolving this route or any future
+  // loader added under it. This can only be a synchronous check, not the
+  // full answer: on a fresh page load `auth.status` starts as "loading"
+  // (the one-shot mount-time session restore is still in flight) and
+  // this can't block on that without duplicating a "Načítání…" pending
+  // state at the router level — so AppLayout's own effect + conditional
+  // render below remains the authority for the "loading" case, and for
+  // catching a session that goes stale *after* this route has already
+  // loaded. The two layers cover different moments; neither alone is
+  // the complete guard.
+  beforeLoad: ({ context }) => {
+    if (context.auth.status === "unauthenticated") {
+      throw redirect({ to: "/login" });
+    }
+  },
   component: AppLayout,
 });
 
@@ -84,6 +113,12 @@ const routeTree = rootRoute.addChildren([
 export function createAppRouter(history?: RouterHistory) {
   return createRouter({
     routeTree,
+    // Overridden immediately by `RouterProvider`'s own `context` prop
+    // (see main.tsx and test/renderApp.tsx), which is always mounted
+    // inside `AuthProvider` and therefore always has a real value before
+    // any route's `beforeLoad` runs. This placeholder only exists to
+    // satisfy `createRouter`'s required `context` option.
+    context: { auth: undefined as unknown as AuthContextValue },
     defaultNotFoundComponent: RootNotFound,
     // Without this, an unmatched path under /app/* (e.g. /app/typo) would
     // fuzzy-match appRoute and render RootNotFound's own header/footer

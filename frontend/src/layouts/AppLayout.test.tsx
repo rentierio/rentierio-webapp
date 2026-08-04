@@ -57,4 +57,23 @@ describe("AppLayout", () => {
       await screen.findByRole("heading", { level: 1, name: "Přehled" }),
     ).toBeInTheDocument();
   });
+
+  it("blocks a client-side navigation to /app at the router level once already known to be unauthenticated", async () => {
+    fetchSpy = mockFetchRoutes(unauthenticatedRefreshHandlers());
+    const { router } = renderApp("/app");
+
+    // The mount-time flow already settles auth.status to "unauthenticated"
+    // and lands on /login (see the first test above).
+    await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+
+    // Navigating back to /app now — e.g. a stale in-app Link, or a user
+    // clicking back — must be rejected by the route's own `beforeLoad`
+    // before `AppLayout`'s component (and its "Načítání…" loading
+    // placeholder) ever gets a chance to mount. A purely component-level
+    // guard could only redirect *after* first rendering that placeholder.
+    await router.navigate({ to: "/app" });
+
+    expect(router.state.location.pathname).toBe("/login");
+    expect(screen.queryByText("Načítání…")).not.toBeInTheDocument();
+  });
 });

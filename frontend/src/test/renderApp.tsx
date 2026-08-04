@@ -1,9 +1,10 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
+import { createMemoryHistory } from "@tanstack/react-router";
 import { render } from "@testing-library/react";
 
 import { AuthProvider } from "@/auth/AuthContext";
 import { createAppRouter } from "@/router";
+import { RoutedApp } from "@/RoutedApp";
 
 /**
  * Renders the real application (router + pages) at a given path, using an
@@ -28,7 +29,7 @@ export function renderApp(initialPath: string) {
   const utils = render(
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
-        <RouterProvider router={router} />
+        <RoutedApp router={router} />
       </AuthProvider>
     </QueryClientProvider>,
   );
