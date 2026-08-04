@@ -6,10 +6,16 @@
 //! model is built out.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use api::config::Config;
 use api::state::AppState;
 use api::{build_router, telemetry};
+
+/// Upper bound on how long graceful shutdown waits for in-flight requests
+/// to finish after a shutdown signal, before forcing the process to exit
+/// anyway. Without this, one wedged request would hang shutdown forever.
+const SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_secs(30);
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -28,9 +34,13 @@ async fn main() -> anyhow::Result<()> {
     telemetry::init(&config.rust_log);
     tracing::info!(app_env = %config.app_env, "starting up");
 
-    let db_pool = db::connect_lazy(&config.database_url).inspect_err(|err| {
-        tracing::error!(error = %err, "invalid database configuration");
-    })?;
+    let db_pool = match db::connect_lazy(&config.database_url) {
+        Ok(pool) => pool,
+        Err(err) => {
+            tracing::error!(error = %err, "invalid database configuration");
+            std::process::exit(1);
+        }
+    };
 
     let bind_addr = config.bind_addr();
     let state = AppState {
@@ -40,14 +50,34 @@ async fn main() -> anyhow::Result<()> {
 
     let app = build_router(state.clone());
 
-    let listener = tokio::net::TcpListener::bind(&bind_addr).await?;
+    let listener = tokio::net::TcpListener::bind(bind_addr).await?;
     tracing::info!(address = %bind_addr, "listening");
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                let _ = shutdown_rx.await;
+            })
+            .await
+    });
 
-    tracing::info!("shutdown signal received, closing database pool");
+    shutdown_signal().await;
+    tracing::info!("shutdown signal received, draining in-flight requests");
+    let _ = shutdown_tx.send(());
+
+    match tokio::time::timeout(SHUTDOWN_GRACE_PERIOD, server).await {
+        Ok(join_result) => join_result??,
+        Err(_) => {
+            tracing::warn!(
+                grace_period_secs = SHUTDOWN_GRACE_PERIOD.as_secs(),
+                "graceful shutdown deadline exceeded, forcing exit"
+            );
+            std::process::exit(1);
+        }
+    }
+
+    tracing::info!("server drained, closing database pool");
     state.db_pool.close().await;
     tracing::info!("shutdown complete");
 

@@ -58,7 +58,7 @@ mod tests {
         Config {
             app_env: AppEnv::Development,
             public_app_url: Url::parse("http://localhost:3000").unwrap(),
-            http_host: "127.0.0.1".to_string(),
+            http_host: "127.0.0.1".parse().unwrap(),
             http_port: 8080,
             database_url: test_database_url(),
             rust_log: "info".to_string(),

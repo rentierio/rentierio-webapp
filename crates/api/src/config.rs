@@ -19,6 +19,7 @@
 
 use std::env;
 use std::fmt;
+use std::net::IpAddr;
 use std::str::FromStr;
 
 use url::Url;
@@ -74,11 +75,15 @@ impl FromStr for AppEnv {
             "development" => Ok(AppEnv::Development),
             "staging" => Ok(AppEnv::Staging),
             "production" => Ok(AppEnv::Production),
-            other => Err(ConfigError::InvalidValue {
+            // Deliberately not interpolated: a misconfigured deployment
+            // manifest can swap variables, so APP_ENV could end up holding
+            // something like a connection string. Never echo a variable's
+            // value back in an error, even a variable that is not itself
+            // supposed to be sensitive.
+            _ => Err(ConfigError::InvalidValue {
                 variable: "APP_ENV",
-                reason: format!(
-                    "unsupported value \"{other}\"; supported values are development, staging, production"
-                ),
+                reason: "unsupported value; supported values are development, staging, production"
+                    .to_string(),
             }),
         }
     }
@@ -106,7 +111,7 @@ pub enum ConfigError {
 pub struct Config {
     pub app_env: AppEnv,
     pub public_app_url: Url,
-    pub http_host: String,
+    pub http_host: IpAddr,
     pub http_port: u16,
     pub database_url: String,
     pub rust_log: String,
@@ -141,7 +146,11 @@ impl Config {
     pub fn load() -> Result<Self, ConfigError> {
         let app_env = read_required("APP_ENV")?.parse::<AppEnv>()?;
 
-        match dotenvy::from_filename(app_env.dotenv_filename()) {
+        // `from_path`, not `from_filename`: `from_filename` walks up through
+        // every ancestor directory looking for the file, which could load a
+        // stray `.env.production` left somewhere above the working
+        // directory. `from_path` only ever looks at the exact given path.
+        match dotenvy::from_path(app_env.dotenv_filename()) {
             Ok(_) => {}
             // Missing file is fine: the file is an optional convenience,
             // never a requirement (staging/production get real environment
@@ -167,7 +176,10 @@ impl Config {
             &required_or_dev_default("PUBLIC_APP_URL", app_env, Some("http://localhost:3000"))?,
         )?;
 
-        let http_host = required_or_dev_default("HTTP_HOST", app_env, Some("127.0.0.1"))?;
+        let http_host = parse_ip(
+            "HTTP_HOST",
+            &required_or_dev_default("HTTP_HOST", app_env, Some("127.0.0.1"))?,
+        )?;
         let http_port = parse_port(
             "HTTP_PORT",
             &required_or_dev_default("HTTP_PORT", app_env, Some("8080"))?,
@@ -177,8 +189,10 @@ impl Config {
         // credential into source, even a "development-only" one.
         let database_url = required_or_dev_default("DATABASE_URL", app_env, None)?;
 
-        let rust_log =
-            required_or_dev_default("RUST_LOG", app_env, Some("debug,tower_http=info,sqlx=warn"))?;
+        let rust_log = validate_log_filter(
+            "RUST_LOG",
+            &required_or_dev_default("RUST_LOG", app_env, Some("debug,tower_http=info,sqlx=warn"))?,
+        )?;
 
         let smtp_host = required_or_dev_default("SMTP_HOST", app_env, Some("127.0.0.1"))?;
         let smtp_port = parse_port(
@@ -203,8 +217,8 @@ impl Config {
         })
     }
 
-    pub fn bind_addr(&self) -> String {
-        format!("{}:{}", self.http_host, self.http_port)
+    pub fn bind_addr(&self) -> std::net::SocketAddr {
+        std::net::SocketAddr::new(self.http_host, self.http_port)
     }
 }
 
@@ -233,10 +247,13 @@ fn required_or_dev_default(
 }
 
 fn parse_port(variable: &'static str, raw: &str) -> Result<u16, ConfigError> {
-    raw.parse::<u16>().map_err(|_| ConfigError::InvalidValue {
-        variable,
-        reason: "must be a valid port number (0-65535)".to_string(),
-    })
+    match raw.parse::<u16>() {
+        Ok(0) | Err(_) => Err(ConfigError::InvalidValue {
+            variable,
+            reason: "must be a valid port number (1-65535)".to_string(),
+        }),
+        Ok(port) => Ok(port),
+    }
 }
 
 fn parse_url(variable: &'static str, raw: &str) -> Result<Url, ConfigError> {
@@ -246,26 +263,51 @@ fn parse_url(variable: &'static str, raw: &str) -> Result<Url, ConfigError> {
     })
 }
 
+fn parse_ip(variable: &'static str, raw: &str) -> Result<IpAddr, ConfigError> {
+    raw.parse::<IpAddr>()
+        .map_err(|_| ConfigError::InvalidValue {
+            variable,
+            reason: "must be a valid IP address (e.g. 127.0.0.1 or 0.0.0.0)".to_string(),
+        })
+}
+
+/// Validates that `raw` parses as a `tracing-subscriber` `EnvFilter`
+/// directive string, so a malformed `RUST_LOG` (e.g. `tower_http=nonsense`,
+/// an unparseable level after `=`) fails startup clearly instead of
+/// silently falling back to a default filter (see [`crate::telemetry`]).
+/// Note this doesn't catch every typo: a bare word with no `=level` (e.g.
+/// `inf`) is valid `EnvFilter` syntax — it's just interpreted as a
+/// target-only directive, not a level — so it parses successfully.
+fn validate_log_filter(variable: &'static str, raw: &str) -> Result<String, ConfigError> {
+    tracing_subscriber::EnvFilter::try_new(raw)
+        .map(|_| raw.to_string())
+        .map_err(|_| ConfigError::InvalidValue {
+            variable,
+            reason: "must be a valid tracing-subscriber filter directive".to_string(),
+        })
+}
+
 /// A pragmatic (not full RFC 5322) email check: exactly one `@`, a non-empty
 /// local part, and a non-empty domain part. Deliberately permissive about
 /// the domain so single-label development hosts (e.g. `localhost`) pass.
 fn validate_email(variable: &'static str, raw: &str) -> Result<String, ConfigError> {
+    let invalid = || ConfigError::InvalidValue {
+        variable,
+        reason: "must be a valid email address".to_string(),
+    };
+
+    if raw.contains(char::is_whitespace) {
+        return Err(invalid());
+    }
+
     let mut parts = raw.split('@');
     let domain = match (parts.next(), parts.next(), parts.next()) {
         (Some(local), Some(domain), None) if !local.is_empty() && !domain.is_empty() => domain,
-        _ => {
-            return Err(ConfigError::InvalidValue {
-                variable,
-                reason: "must be a valid email address".to_string(),
-            })
-        }
+        _ => return Err(invalid()),
     };
 
-    if domain.starts_with('.') || domain.ends_with('.') || domain.contains(char::is_whitespace) {
-        return Err(ConfigError::InvalidValue {
-            variable,
-            reason: "must be a valid email address".to_string(),
-        });
+    if domain.starts_with('.') || domain.ends_with('.') {
+        return Err(invalid());
     }
 
     Ok(raw.to_string())
@@ -295,17 +337,50 @@ mod tests {
         }
     }
 
+    /// Regression guard: an unsupported APP_ENV value must never be echoed
+    /// back in the error, since a misconfigured deployment could swap
+    /// APP_ENV with a sensitive variable's value.
     #[test]
-    fn parse_port_rejects_non_numeric_values() {
+    fn app_env_error_never_echoes_the_rejected_value() {
+        let err = "postgres://user:secret@host/db"
+            .parse::<AppEnv>()
+            .unwrap_err();
+        assert!(!err.to_string().contains("secret"));
+        assert!(!err.to_string().contains("postgres://"));
+    }
+
+    #[test]
+    fn parse_port_rejects_non_numeric_and_zero_values() {
         assert!(parse_port("HTTP_PORT", "not-a-port").is_err());
         assert!(parse_port("HTTP_PORT", "8080").is_ok());
         assert!(parse_port("HTTP_PORT", "70000").is_err());
+        assert!(parse_port("HTTP_PORT", "0").is_err());
+        assert!(parse_port("HTTP_PORT", "1").is_ok());
     }
 
     #[test]
     fn parse_url_rejects_malformed_urls() {
         assert!(parse_url("PUBLIC_APP_URL", "not a url").is_err());
         assert!(parse_url("PUBLIC_APP_URL", "https://example.com").is_ok());
+    }
+
+    #[test]
+    fn parse_ip_accepts_v4_and_v6_and_rejects_hostnames() {
+        assert!(parse_ip("HTTP_HOST", "127.0.0.1").is_ok());
+        assert!(parse_ip("HTTP_HOST", "0.0.0.0").is_ok());
+        assert!(parse_ip("HTTP_HOST", "::").is_ok());
+        assert!(parse_ip("HTTP_HOST", "not-an-ip").is_err());
+        assert!(parse_ip("HTTP_HOST", "").is_err());
+    }
+
+    #[test]
+    fn validate_log_filter_accepts_valid_directives_and_rejects_malformed_ones() {
+        assert!(validate_log_filter("RUST_LOG", "info").is_ok());
+        assert!(validate_log_filter("RUST_LOG", "debug,tower_http=info,sqlx=warn").is_ok());
+        // Malformed level after `=` fails; a bare mistyped level word does
+        // not (it's valid EnvFilter syntax for a target-only directive) —
+        // see the doc comment on `validate_log_filter`.
+        assert!(validate_log_filter("RUST_LOG", "tower_http=nonsense").is_err());
     }
 
     #[test]
@@ -322,6 +397,8 @@ mod tests {
             "user@",
             "user@ example.com",
             "a@b@c",
+            "us er@example.com",
+            " user@example.com",
         ] {
             assert!(
                 validate_email("SMTP_FROM", bad).is_err(),
