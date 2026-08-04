@@ -28,7 +28,10 @@ lettre.workspace = true
 uuid.workspace = true
 chrono.workspace = true
 time.workspace = true
-sqlx.workspace = true
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
+# Only the auth_flow.rs integration test needs this, to set up/inspect
+# rows directly — application code refers to db::Error, never sqlx
+# itself, so db remains the only non-test crate that knows SQL exists.
+sqlx.workspace = true

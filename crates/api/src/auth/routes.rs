@@ -125,7 +125,7 @@ pub async fn request_magic_link(
 #[derive(Debug, thiserror::Error)]
 enum MagicLinkRequestError {
     #[error("database error: {0}")]
-    Database(#[from] sqlx::Error),
+    Database(#[from] db::Error),
     #[error("failed to send email")]
     Mailer(#[from] mailer::MailerError),
 }

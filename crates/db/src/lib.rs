@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use sqlx::postgres::PgPoolOptions;
 
-pub use sqlx::PgPool;
+pub use sqlx::{Error, PgPool};
 
 pub mod magic_links;
 pub mod memberships;
