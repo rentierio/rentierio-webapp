@@ -22,10 +22,19 @@ chrono = { version = "0.4", features = ["serde"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tower-http = { version = "0.5", features = ["trace", "request-id"] }
+axum-extra = { version = "0.9", features = ["cookie"] }
 dotenvy = "0.15"
 url = "2"
 anyhow = "1"
 thiserror = "1"
+# Authentication: JWT signing/validation, secure random token generation,
+# SHA-256 token hashing, and SMTP email delivery (magic links via Mailpit in
+# development, a real relay in staging/production).
+jsonwebtoken = "9"
+rand = "0.8"
+sha2 = "0.10"
+base64 = "0.22"
+lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls-tls"] }
 
 domain = { path = "crates/domain" }
 db = { path = "crates/db" }
