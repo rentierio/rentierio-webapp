@@ -98,7 +98,7 @@ mod tests {
             config: Arc::new(test_config()),
             db_pool: pool,
         };
-        crate::build_router(state)
+        crate::build_router(state, crate::rate_limit::auth_governor_config())
     }
 
     async fn get(app: axum::Router, uri: &str) -> axum::response::Response {

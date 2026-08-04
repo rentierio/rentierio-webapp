@@ -18,29 +18,27 @@ use std::sync::Arc;
 use axum::http::HeaderName;
 use axum::routing::{get, post};
 use axum::Router;
-use tower_governor::governor::GovernorConfigBuilder;
 use tower_governor::GovernorLayer;
 use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
 use tower_http::trace::{DefaultOnFailure, DefaultOnResponse, TraceLayer};
 use tracing::Level;
 
 use auth::routes as auth_routes;
-use rate_limit::{ClientIpKeyExtractor, BURST_SIZE, REPLENISH_PERIOD};
+use rate_limit::AuthGovernorConfig;
 use state::AppState;
 
 const REQUEST_ID_HEADER: &str = "x-request-id";
 
 /// Build the application router: routes, state, and cross-cutting HTTP
 /// middleware (request ID generation/propagation, request tracing).
-pub fn build_router(state: AppState) -> Router {
+///
+/// `auth_governor_config` is accepted rather than built internally so a
+/// caller that also wants to run the rate limiter's periodic cleanup task
+/// (see `rate_limit::auth_governor_config`'s doc comment) can share the
+/// exact same instance with it — `main.rs` does; tests that don't care
+/// about cleanup just build a fresh one per call.
+pub fn build_router(state: AppState, auth_governor_config: Arc<AuthGovernorConfig>) -> Router {
     let request_id_header = HeaderName::from_static(REQUEST_ID_HEADER);
-
-    let auth_governor_config = GovernorConfigBuilder::default()
-        .period(REPLENISH_PERIOD)
-        .burst_size(BURST_SIZE)
-        .key_extractor(ClientIpKeyExtractor)
-        .finish()
-        .expect("rate limit config: period and burst size are both non-zero constants");
 
     // Rate limiting is scoped to /auth/* specifically (not /health or
     // /ready, which orchestrators poll frequently and aren't
@@ -58,7 +56,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/auth/logout", post(auth_routes::logout))
         .route("/auth/me", get(auth_routes::me))
         .layer(GovernorLayer {
-            config: Arc::new(auth_governor_config),
+            config: auth_governor_config,
         });
 
     Router::new()

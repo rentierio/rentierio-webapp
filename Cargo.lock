@@ -57,6 +57,7 @@ dependencies = [
  "db",
  "domain",
  "dotenvy",
+ "governor",
  "jsonwebtoken",
  "lettre",
  "rand 0.8.7",

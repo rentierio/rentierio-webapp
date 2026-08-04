@@ -71,7 +71,10 @@ async fn test_app() -> (axum::Router, AppState) {
         config: Arc::new(config),
         db_pool: pool,
     };
-    (api::build_router(state.clone()), state)
+    (
+        api::build_router(state.clone(), api::rate_limit::auth_governor_config()),
+        state,
+    )
 }
 
 fn unique_email(prefix: &str) -> String {

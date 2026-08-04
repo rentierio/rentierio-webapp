@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use api::config::Config;
 use api::state::AppState;
-use api::{build_router, telemetry};
+use api::{build_router, rate_limit, telemetry};
 
 /// Upper bound on how long graceful shutdown waits for in-flight requests
 /// to finish after a shutdown signal, before forcing the process to exit
@@ -49,11 +49,28 @@ async fn main() -> anyhow::Result<()> {
         db_pool,
     };
 
+    let auth_governor_config = rate_limit::auth_governor_config();
+
+    // Without this, every distinct client IP that has ever hit /auth/*
+    // stays in the rate limiter's state for the life of the process. This
+    // must share the exact same config instance passed to `build_router`
+    // below — a separately-built config would clean up state nothing
+    // actually uses.
+    let cleanup_limiter = auth_governor_config.limiter().clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(rate_limit::CLEANUP_INTERVAL);
+        loop {
+            interval.tick().await;
+            cleanup_limiter.retain_recent();
+        }
+    });
+
     // `with_connect_info` makes the real peer address available as
     // `ConnectInfo<SocketAddr>` on every request, which `/auth/*`'s
     // per-IP rate limiting (see `rate_limit.rs`) relies on to key by
     // client rather than lumping all traffic into one shared bucket.
-    let app = build_router(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
+    let app = build_router(state.clone(), auth_governor_config)
+        .into_make_service_with_connect_info::<SocketAddr>();
 
     let listener = tokio::net::TcpListener::bind(bind_addr).await?;
     tracing::info!(address = %bind_addr, "listening");

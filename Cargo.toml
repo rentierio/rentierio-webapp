@@ -43,6 +43,11 @@ time = "0.3"
 # which would pull a second, incompatible copy of axum/tower into the tree
 # alongside our axum 0.7.
 tower_governor = "0.5"
+# tower_governor's own rate-limiting engine. Only needed directly to name
+# its middleware type (NoOpMiddleware) when wiring the periodic cleanup
+# task that keeps the rate limiter's per-IP state from growing forever —
+# tower_governor doesn't re-export it.
+governor = "0.8"
 
 domain = { path = "crates/domain" }
 db = { path = "crates/db" }
