@@ -29,7 +29,7 @@ use uuid::Uuid;
 use crate::auth::context::AuthContext;
 use crate::auth::jwt::{issue_access_token, AccessTokenClaims, AccessTokenRequest};
 use crate::auth::{cookies, mailer, tokens};
-use crate::error::ApiError;
+use crate::error::{ApiError, AppJson};
 use crate::state::AppState;
 
 /// Bounded so an unbounded client-supplied header never grows a database
@@ -81,17 +81,27 @@ const MAGIC_LINK_REQUEST_MESSAGE: &str =
 /// Always returns `202 Accepted` with the same body, whether the email is
 /// unknown, disabled, in cooldown, or an active user who really does get a
 /// link — see the module doc comment.
+///
+/// The actual lookup/token-creation/email-sending work is spawned rather
+/// than awaited: a real send involves a database round trip and a
+/// synchronous SMTP conversation, while every other outcome (unknown
+/// email, disabled user, cooldown) returns almost immediately. Awaiting it
+/// inline would make the response latency itself an account-enumeration
+/// side channel; spawning it means every request returns in roughly
+/// constant time regardless of which internal branch is taken.
 pub async fn request_magic_link(
     State(state): State<AppState>,
-    Json(body): Json<MagicLinkRequestBody>,
+    AppJson(body): AppJson<MagicLinkRequestBody>,
 ) -> Result<(StatusCode, Json<MagicLinkRequestResponse>), ApiError> {
     let normalized_email = normalize_email(&body.email).map_err(|_| ApiError::InvalidRequest)?;
 
-    if let Err(err) = try_send_magic_link(&state, &normalized_email).await {
-        // Internal-only: never surfaced to the client, and never includes
-        // the token, the link, or the email body (see `crate::auth::mailer`).
-        tracing::error!(error = %err, "magic-link request processing failed");
-    }
+    tokio::spawn(async move {
+        if let Err(err) = try_send_magic_link(&state, &normalized_email).await {
+            // Internal-only: never surfaced to the client, and never includes
+            // the token, the link, or the email body (see `crate::auth::mailer`).
+            tracing::error!(error = %err, "magic-link request processing failed");
+        }
+    });
 
     Ok((
         StatusCode::ACCEPTED,
@@ -152,8 +162,7 @@ async fn try_send_magic_link(
         generated.value
     );
 
-    if let Err(err) = mailer::send_magic_link_email(&state.config, &user.email, &verify_url).await
-    {
+    if let Err(err) = mailer::send_magic_link_email(&state.config, &user.email, &verify_url).await {
         // CLAUDE.md: invalidate a generated token if sending its email fails.
         if let Err(invalidate_err) =
             db::magic_links::invalidate(&state.db_pool, token_id, now).await
@@ -186,7 +195,7 @@ pub struct VerifyResponse {
 pub async fn verify_magic_link(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<MagicLinkVerifyBody>,
+    AppJson(body): AppJson<MagicLinkVerifyBody>,
 ) -> Result<(CookieJar, Json<VerifyResponse>), ApiError> {
     let now = Utc::now();
     let token_hash = tokens::hash_token(&body.token);
@@ -302,6 +311,19 @@ pub struct RefreshResponse {
     access_token: String,
 }
 
+/// Note on an intentional asymmetry with `logout`: `logout` requires the
+/// full token (session id *and* matching secret) before it will revoke a
+/// session, specifically so a bare session id — not itself secret, only
+/// embedded in the opaque refresh token — can never be enough to force
+/// someone else's session closed. This endpoint's replay handling below
+/// does not have that same protection: presenting a *wrong* secret for a
+/// real session id revokes it. That's deliberate per CLAUDE.md ("treat it
+/// as suspected replay and revoke that session"), and the accepted
+/// consequence is that anyone who merely learns a session id (e.g. from a
+/// referrer leak) can force that session to log out — a denial-of-service
+/// on one session, not an account compromise, and a change to the same
+/// invariant `logout` protects would require redesigning what a replay
+/// response is supposed to mean.
 pub async fn refresh(
     State(state): State<AppState>,
     jar: CookieJar,
@@ -422,7 +444,10 @@ pub struct MeResponse {
 /// access), this handler re-verifies freshness against the database: the
 /// user must still be active, and the membership backing the token's
 /// `(user_id, workspace_id)` pair must still exist.
-pub async fn me(State(state): State<AppState>, ctx: AuthContext) -> Result<Json<MeResponse>, ApiError> {
+pub async fn me(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+) -> Result<Json<MeResponse>, ApiError> {
     let user = db::users::find_by_id(&state.db_pool, ctx.user_id)
         .await
         .map_err(|err| {
