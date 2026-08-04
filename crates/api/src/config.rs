@@ -404,6 +404,63 @@ impl Config {
     pub fn bind_addr(&self) -> std::net::SocketAddr {
         std::net::SocketAddr::new(self.http_host, self.http_port)
     }
+
+    /// A fully-populated `Config` for tests, so a test that only cares
+    /// about one or two fields doesn't have to restate all twenty-one.
+    /// Override what a specific test needs via struct-update syntax:
+    ///
+    /// ```
+    /// use api::config::Config;
+    ///
+    /// let config = Config { auth_cookie_secure: true, ..Config::test_default() };
+    /// # let _ = config;
+    /// ```
+    ///
+    /// Deliberately not gated behind `#[cfg(test)]` or a feature flag:
+    /// `crates/api/tests/auth_flow.rs` is a separately-compiled
+    /// integration test binary that links against this crate as an
+    /// ordinary dependency, so a `#[cfg(test)]` item here would not be
+    /// visible to it, and this project avoids adding a Cargo feature for
+    /// one helper function (see CLAUDE.md on unnecessary dependencies/
+    /// complexity). Every value below is a fixed, non-secret test
+    /// fixture — shipping this in the real binary costs nothing beyond
+    /// its own small size.
+    pub fn test_default() -> Config {
+        Config {
+            app_env: AppEnv::Development,
+            public_app_url: Url::parse("http://localhost:3000").unwrap(),
+            http_host: "127.0.0.1".parse().unwrap(),
+            http_port: 8080,
+            // Deliberately unreachable (port 1): most tests that build a
+            // `Config` never touch the database through it directly —
+            // they either don't need a database at all, or build their
+            // own `db::PgPool` and put it straight into `AppState`,
+            // bypassing this field entirely. A test that actually needs
+            // a *working* connection (e.g. `crates/api/tests/
+            // auth_flow.rs`) overrides this with a real, reachable URL.
+            database_url: "postgres://user:pass@127.0.0.1:1/db".to_string(),
+            rust_log: "info".to_string(),
+            smtp_host: "127.0.0.1".to_string(),
+            // Matches compose.dev.yml's Mailpit SMTP port.
+            smtp_port: 1025,
+            smtp_from: "tenant-app@localhost".to_string(),
+            smtp_username: None,
+            smtp_password: None,
+            smtp_tls_mode: SmtpTlsMode::None,
+            auth_jwt_signing_key: SecretString::new(
+                "test-signing-key-at-least-32-bytes-long".to_string(),
+            ),
+            auth_jwt_issuer: "rentierio-test".to_string(),
+            auth_jwt_audience: "rentierio-test".to_string(),
+            auth_access_token_ttl_seconds: 900,
+            auth_magic_link_ttl_seconds: 900,
+            auth_magic_link_cooldown_seconds: 60,
+            auth_refresh_session_ttl_days: 60,
+            auth_refresh_cookie_name: "rentierio_refresh".to_string(),
+            auth_cookie_secure: false,
+            auth_cookie_domain: None,
+        }
+    }
 }
 
 fn read_required(variable: &'static str) -> Result<String, ConfigError> {
@@ -819,7 +876,7 @@ mod tests {
     /// as it already protects `database_url`.
     #[test]
     fn config_debug_never_exposes_secrets() {
-        let mut config = test_config_for_debug();
+        let mut config = Config::test_default();
         config.auth_jwt_signing_key =
             SecretString::new("super-secret-jwt-signing-key-value".into());
         config.smtp_password = Some(SecretString::new("super-secret-smtp-password".into()));
@@ -827,32 +884,5 @@ mod tests {
         let rendered = format!("{config:?}");
         assert!(!rendered.contains("super-secret-jwt-signing-key-value"));
         assert!(!rendered.contains("super-secret-smtp-password"));
-    }
-
-    fn test_config_for_debug() -> Config {
-        Config {
-            app_env: AppEnv::Development,
-            public_app_url: Url::parse("http://localhost:3000").unwrap(),
-            http_host: "127.0.0.1".parse().unwrap(),
-            http_port: 8080,
-            database_url: "postgres://user:pass@127.0.0.1/db".to_string(),
-            rust_log: "info".to_string(),
-            smtp_host: "127.0.0.1".to_string(),
-            smtp_port: 1025,
-            smtp_from: "tenant-app@localhost".to_string(),
-            smtp_username: None,
-            smtp_password: None,
-            smtp_tls_mode: SmtpTlsMode::None,
-            auth_jwt_signing_key: SecretString::new("a".repeat(MIN_JWT_SIGNING_KEY_LEN)),
-            auth_jwt_issuer: "rentierio-dev".to_string(),
-            auth_jwt_audience: "rentierio-app".to_string(),
-            auth_access_token_ttl_seconds: 900,
-            auth_magic_link_ttl_seconds: 900,
-            auth_magic_link_cooldown_seconds: 60,
-            auth_refresh_session_ttl_days: 60,
-            auth_refresh_cookie_name: "rentierio_refresh".to_string(),
-            auth_cookie_secure: false,
-            auth_cookie_domain: None,
-        }
     }
 }

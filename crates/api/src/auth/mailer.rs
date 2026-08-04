@@ -239,37 +239,6 @@ mod tests {
         assert_eq!(format_ttl(25 * 60), "25 minut");
     }
 
-    fn mailpit_config() -> Config {
-        use crate::config::AppEnv;
-        use crate::secret::SecretString;
-
-        Config {
-            app_env: AppEnv::Development,
-            public_app_url: url::Url::parse("http://127.0.0.1:3000").unwrap(),
-            http_host: "127.0.0.1".parse().unwrap(),
-            http_port: 8080,
-            database_url: "postgres://user:pass@127.0.0.1:1/db".to_string(),
-            rust_log: "info".to_string(),
-            // Matches compose.dev.yml's Mailpit SMTP port.
-            smtp_host: "127.0.0.1".to_string(),
-            smtp_port: 1025,
-            smtp_from: "tenant-app@localhost".to_string(),
-            smtp_username: None,
-            smtp_password: None,
-            smtp_tls_mode: SmtpTlsMode::None,
-            auth_jwt_signing_key: SecretString::new("a".repeat(32)),
-            auth_jwt_issuer: "rentierio-test".to_string(),
-            auth_jwt_audience: "rentierio-test".to_string(),
-            auth_access_token_ttl_seconds: 900,
-            auth_magic_link_ttl_seconds: 900,
-            auth_magic_link_cooldown_seconds: 60,
-            auth_refresh_session_ttl_days: 60,
-            auth_refresh_cookie_name: "rentierio_refresh".to_string(),
-            auth_cookie_secure: false,
-            auth_cookie_domain: None,
-        }
-    }
-
     /// Sends a real email through the local Mailpit instance started by
     /// `task dev:up` — proves the SMTP transport actually connects and
     /// delivers, not just that the message builds. Does not verify
@@ -279,7 +248,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires Mailpit (task dev:up); run via task test:integration"]
     async fn sends_a_real_email_through_mailpit() {
-        let config = mailpit_config();
+        let config = Config::test_default();
         let to = format!("mailer-test-{}@example.test", uuid::Uuid::new_v4());
 
         send_magic_link_email(

@@ -49,40 +49,9 @@ mod tests {
     use axum::body::{to_bytes, Body};
     use axum::http::{Request, StatusCode};
     use tower::ServiceExt;
-    use url::Url;
 
     use super::*;
-    use crate::config::{AppEnv, Config, SmtpTlsMode};
-    use crate::secret::SecretString;
-
-    fn test_config() -> Config {
-        Config {
-            app_env: AppEnv::Development,
-            public_app_url: Url::parse("http://localhost:3000").unwrap(),
-            http_host: "127.0.0.1".parse().unwrap(),
-            http_port: 8080,
-            database_url: test_database_url(),
-            rust_log: "info".to_string(),
-            smtp_host: "127.0.0.1".to_string(),
-            smtp_port: 1025,
-            smtp_from: "tenant-app@localhost".to_string(),
-            smtp_username: None,
-            smtp_password: None,
-            smtp_tls_mode: SmtpTlsMode::None,
-            auth_jwt_signing_key: SecretString::new(
-                "test-only-signing-key-at-least-32-bytes-long".to_string(),
-            ),
-            auth_jwt_issuer: "rentierio-test".to_string(),
-            auth_jwt_audience: "rentierio-test".to_string(),
-            auth_access_token_ttl_seconds: 900,
-            auth_magic_link_ttl_seconds: 900,
-            auth_magic_link_cooldown_seconds: 60,
-            auth_refresh_session_ttl_days: 60,
-            auth_refresh_cookie_name: "rentierio_refresh".to_string(),
-            auth_cookie_secure: false,
-            auth_cookie_domain: None,
-        }
-    }
+    use crate::config::Config;
 
     /// The dev PostgreSQL container started via `task dev:up` (or the
     /// PostgreSQL service container in CI) is expected to be reachable at
@@ -95,7 +64,7 @@ mod tests {
 
     fn app_with_pool(pool: db::PgPool) -> axum::Router {
         let state = AppState {
-            config: Arc::new(test_config()),
+            config: Arc::new(Config::test_default()),
             db_pool: pool,
         };
         crate::build_router(state, crate::rate_limit::auth_governor_config())

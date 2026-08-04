@@ -19,8 +19,7 @@ use std::time::Duration as StdDuration;
 
 use api::auth::jwt::{issue_access_token, AccessTokenClaims, AccessTokenRequest};
 use api::auth::tokens;
-use api::config::{AppEnv, Config, SmtpTlsMode};
-use api::secret::SecretString;
+use api::config::Config;
 use api::state::AppState;
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
@@ -29,38 +28,19 @@ use serde_json::{json, Value};
 use tower::ServiceExt;
 use uuid::Uuid;
 
+/// The dev PostgreSQL container started via `task dev:up` (or the
+/// PostgreSQL service container in CI) is expected to be reachable at
+/// this address unless DATABASE_URL overrides it.
 fn test_database_url() -> String {
     std::env::var("DATABASE_URL").unwrap_or_else(|_| {
-        "postgresql://tenant_dev:tenant_dev_password@127.0.0.1:5432/tenant_dev".to_string()
+        "postgres://tenant_dev:tenant_dev_password@127.0.0.1:5432/tenant_dev".to_string()
     })
 }
 
 fn test_config() -> Config {
     Config {
-        app_env: AppEnv::Development,
-        public_app_url: url::Url::parse("http://127.0.0.1:3000").unwrap(),
-        http_host: "127.0.0.1".parse().unwrap(),
-        http_port: 8080,
         database_url: test_database_url(),
-        rust_log: "info".to_string(),
-        smtp_host: "127.0.0.1".to_string(),
-        smtp_port: 1025,
-        smtp_from: "tenant-app@localhost".to_string(),
-        smtp_username: None,
-        smtp_password: None,
-        smtp_tls_mode: SmtpTlsMode::None,
-        auth_jwt_signing_key: SecretString::new(
-            "integration-test-signing-key-at-least-32-bytes".to_string(),
-        ),
-        auth_jwt_issuer: "rentierio-test".to_string(),
-        auth_jwt_audience: "rentierio-test".to_string(),
-        auth_access_token_ttl_seconds: 900,
-        auth_magic_link_ttl_seconds: 900,
-        auth_magic_link_cooldown_seconds: 60,
-        auth_refresh_session_ttl_days: 60,
-        auth_refresh_cookie_name: "rentierio_refresh".to_string(),
-        auth_cookie_secure: false,
-        auth_cookie_domain: None,
+        ..Config::test_default()
     }
 }
 
