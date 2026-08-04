@@ -1,0 +1,41 @@
+@import "tailwindcss";
+
+/*
+ * Small, restrained design tokens for an administrative tool — not a
+ * marketing site. A single neutral scale (Tailwind's default slate) plus
+ * one accent color is enough; this repository intentionally does not grow
+ * a large design system.
+ */
+@theme {
+  --color-brand-50: #eff6ff;
+  --color-brand-100: #dbeafe;
+  --color-brand-200: #bfdbfe;
+  --color-brand-500: #2563eb;
+  --color-brand-600: #1d4ed8;
+  --color-brand-700: #1e40af;
+}
+
+html {
+  color-scheme: light;
+}
+
+body {
+  @apply bg-slate-50 text-slate-900 antialiased;
+}
+
+/* Visible keyboard focus everywhere, instead of relying on the browser
+   default outline (which some UA stylesheets suppress inconsistently). */
+:focus-visible {
+  @apply outline-2 outline-offset-2 outline-brand-600;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
