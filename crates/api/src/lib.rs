@@ -4,6 +4,7 @@
 //! startup sequence, so it can be exercised directly in tests without
 //! binding a real TCP listener.
 
+pub mod auth;
 pub mod config;
 pub mod error;
 pub mod routes;
