@@ -17,6 +17,20 @@ pub enum ApiError {
     ServiceUnavailable,
     /// No route matched the request.
     NotFound,
+    /// A single stable response for every authentication failure mode
+    /// (missing/malformed/expired/invalid-signature access token, magic-link
+    /// token invalid/expired/already-used, wrong signing key) — callers must
+    /// never be able to distinguish these from the response alone.
+    InvalidCredentials,
+    /// No `Authorization: Bearer` token was presented at all.
+    AuthenticationRequired,
+    /// A refresh session is missing, expired, revoked, or failed replay
+    /// detection.
+    SessionExpired,
+    /// The request body was structurally invalid (missing/malformed
+    /// required fields) — distinct from authentication failures, since it
+    /// carries no information about account existence.
+    InvalidRequest,
 }
 
 impl ApiError {
@@ -24,6 +38,10 @@ impl ApiError {
         match self {
             ApiError::ServiceUnavailable => StatusCode::SERVICE_UNAVAILABLE,
             ApiError::NotFound => StatusCode::NOT_FOUND,
+            ApiError::InvalidCredentials
+            | ApiError::AuthenticationRequired
+            | ApiError::SessionExpired => StatusCode::UNAUTHORIZED,
+            ApiError::InvalidRequest => StatusCode::BAD_REQUEST,
         }
     }
 
@@ -31,6 +49,10 @@ impl ApiError {
         match self {
             ApiError::ServiceUnavailable => "service_unavailable",
             ApiError::NotFound => "not_found",
+            ApiError::InvalidCredentials => "invalid_credentials",
+            ApiError::AuthenticationRequired => "authentication_required",
+            ApiError::SessionExpired => "session_expired",
+            ApiError::InvalidRequest => "invalid_request",
         }
     }
 
@@ -38,6 +60,10 @@ impl ApiError {
         match self {
             ApiError::ServiceUnavailable => "The service is temporarily unavailable.",
             ApiError::NotFound => "The requested resource was not found.",
+            ApiError::InvalidCredentials => "The provided credentials are invalid or have expired.",
+            ApiError::AuthenticationRequired => "Authentication is required.",
+            ApiError::SessionExpired => "The session is no longer valid.",
+            ApiError::InvalidRequest => "The request is invalid.",
         }
     }
 }
@@ -92,7 +118,14 @@ mod tests {
 
     #[test]
     fn error_bodies_never_disclose_internal_details() {
-        for err in [ApiError::ServiceUnavailable, ApiError::NotFound] {
+        for err in [
+            ApiError::ServiceUnavailable,
+            ApiError::NotFound,
+            ApiError::InvalidCredentials,
+            ApiError::AuthenticationRequired,
+            ApiError::SessionExpired,
+            ApiError::InvalidRequest,
+        ] {
             let message = err.message();
             for forbidden in ["sqlx", "SELECT", "panic", "/home", "postgres://"] {
                 assert!(
@@ -101,5 +134,31 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn every_authentication_failure_maps_to_401_with_a_stable_code() {
+        for (err, expected_code) in [
+            (ApiError::InvalidCredentials, "invalid_credentials"),
+            (ApiError::AuthenticationRequired, "authentication_required"),
+            (ApiError::SessionExpired, "session_expired"),
+        ] {
+            let response = err.into_response();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(json["error"]["code"], expected_code);
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_request_maps_to_400() {
+        let response = ApiError::InvalidRequest.into_response();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["error"]["code"], "invalid_request");
     }
 }

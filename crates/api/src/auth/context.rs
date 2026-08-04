@@ -10,14 +10,12 @@
 //! self-contained access token.
 
 use axum::extract::FromRequestParts;
+use axum::http::header;
 use axum::http::request::Parts;
-use axum::http::{header, StatusCode};
-use axum::response::{IntoResponse, Response};
-use axum::Json;
-use serde_json::json;
 use uuid::Uuid;
 
 use crate::auth::jwt;
+use crate::error::ApiError;
 use crate::state::AppState;
 
 /// The authenticated identity backing the current request: user, session,
@@ -30,39 +28,34 @@ pub struct AuthContext {
     pub workspace_id: Uuid,
 }
 
-/// A single stable failure response for every way authentication can fail
-/// (missing header, malformed header, invalid/expired/wrong-issuer/
-/// wrong-audience token) — consistent with CLAUDE.md's rule that public
-/// failure responses must not let a caller distinguish between reasons.
-pub struct AuthRejection;
-
-impl IntoResponse for AuthRejection {
-    fn into_response(self) -> Response {
-        let body = Json(json!({
-            "error": {
-                "code": "authentication_required",
-                "message": "Authentication is required.",
-            }
-        }));
-        (StatusCode::UNAUTHORIZED, body).into_response()
-    }
-}
-
 #[axum::async_trait]
 impl FromRequestParts<AppState> for AuthContext {
-    type Rejection = AuthRejection;
+    // A single stable failure response (`ApiError::AuthenticationRequired`,
+    // HTTP 401) for every way authentication can fail — missing header,
+    // malformed header, invalid/expired/wrong-issuer/wrong-audience token —
+    // consistent with CLAUDE.md's rule that public failure responses must
+    // not let a caller distinguish between reasons.
+    type Rejection = ApiError;
 
-    async fn from_request_parts(
-        parts: &mut Parts,
-        state: &AppState,
-    ) -> Result<Self, AuthRejection> {
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
         let header_value = parts
             .headers
             .get(header::AUTHORIZATION)
             .and_then(|value| value.to_str().ok())
-            .ok_or(AuthRejection)?;
+            .ok_or(ApiError::AuthenticationRequired)?;
 
-        let token = header_value.strip_prefix("Bearer ").ok_or(AuthRejection)?;
+        // Case-insensitive per RFC 7235 §2.1 ("bearer", "Bearer", "BEARER"
+        // are all the same auth-scheme) — this app only ever sends the
+        // canonical casing itself, but a case-sensitive check here would be
+        // an undocumented interop trap for any other conforming client.
+        // "Bearer " is 7 ASCII bytes, so slicing at that byte offset can
+        // never land mid-character.
+        const SCHEME_PREFIX: &str = "Bearer ";
+        let token = header_value
+            .get(..SCHEME_PREFIX.len())
+            .filter(|prefix| prefix.eq_ignore_ascii_case(SCHEME_PREFIX))
+            .map(|_| &header_value[SCHEME_PREFIX.len()..])
+            .ok_or(ApiError::AuthenticationRequired)?;
 
         let claims = jwt::validate_access_token(
             token,
@@ -70,7 +63,7 @@ impl FromRequestParts<AppState> for AuthContext {
             &state.config.auth_jwt_issuer,
             &state.config.auth_jwt_audience,
         )
-        .map_err(|_| AuthRejection)?;
+        .map_err(|_| ApiError::AuthenticationRequired)?;
 
         Ok(AuthContext {
             user_id: claims.user_id,
@@ -84,11 +77,12 @@ impl FromRequestParts<AppState> for AuthContext {
 mod tests {
     use std::sync::Arc;
 
-    use axum::body::Body;
+    use axum::body::{to_bytes, Body};
     use axum::http::{Request, StatusCode};
     use axum::routing::get;
-    use axum::Router;
+    use axum::{Json, Router};
     use chrono::Utc;
+    use serde_json::json;
     use tower::ServiceExt;
     use url::Url;
 
@@ -183,6 +177,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn accepted_response_reflects_the_actual_token_claims() {
+        // Regression guard against a field-swap bug in the sub/sid/wid ->
+        // user_id/session_id/workspace_id mapping.
+        let config = test_config();
+        let user_id = Uuid::new_v4();
+        let session_id = Uuid::new_v4();
+        let workspace_id = Uuid::new_v4();
+        let token = issue_access_token(AccessTokenRequest {
+            signing_key: &config.auth_jwt_signing_key,
+            issuer: &config.auth_jwt_issuer,
+            audience: &config.auth_jwt_audience,
+            ttl_seconds: config.auth_access_token_ttl_seconds,
+            claims: AccessTokenClaims {
+                user_id,
+                session_id,
+                workspace_id,
+            },
+            now: Utc::now(),
+        })
+        .unwrap();
+
+        let response = test_router()
+            .oneshot(
+                Request::builder()
+                    .uri("/protected")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["user_id"], user_id.to_string());
+        assert_eq!(json["session_id"], session_id.to_string());
+        assert_eq!(json["workspace_id"], workspace_id.to_string());
+    }
+
+    #[tokio::test]
+    async fn accepts_a_lowercase_bearer_scheme() {
+        // RFC 7235 §2.1: the auth-scheme name is case-insensitive.
+        let config = test_config();
+        let token = valid_token(&config);
+
+        let response = test_router()
+            .oneshot(
+                Request::builder()
+                    .uri("/protected")
+                    .header(header::AUTHORIZATION, format!("bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
     async fn rejects_a_request_with_no_authorization_header() {
         let response = test_router()
             .oneshot(
@@ -195,6 +249,10 @@ mod tests {
             .unwrap();
 
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["error"]["code"], "authentication_required");
     }
 
     #[tokio::test]
