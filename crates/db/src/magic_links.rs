@@ -69,6 +69,22 @@ pub async fn mark_used_if_valid(
     Ok(row.map(|(user_id,)| user_id))
 }
 
+/// Marks a token used without ever handing out its owner — used when
+/// email delivery fails after the token was already created, so the
+/// now-undeliverable token can never be redeemed (CLAUDE.md: "invalidate
+/// or remove a generated token if sending the email fails"). Reuses the
+/// `used_at` column rather than adding a separate one: an invalidated
+/// token and a used one are indistinguishable to anyone who might present
+/// it later, which is exactly the desired outcome.
+pub async fn invalidate(pool: &PgPool, id: Uuid, now: DateTime<Utc>) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE magic_link_tokens SET used_at = $2 WHERE id = $1 AND used_at IS NULL")
+        .bind(id)
+        .bind(now)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::Duration;
@@ -184,6 +200,26 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(outcome, None);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn invalidate_prevents_later_redemption() {
+        let pool = test_pool().await;
+        let user_id = new_user(&pool, "invalidate").await;
+        let now = Utc::now();
+        let hash = unique_hash();
+
+        let token_id =
+            create_if_not_in_cooldown(&pool, user_id, &hash, now + Duration::minutes(15), now)
+                .await
+                .unwrap()
+                .expect("cooldown should not block the first request in a fresh test");
+
+        invalidate(&pool, token_id, now).await.unwrap();
+
+        let outcome = mark_used_if_valid(&pool, &hash, now).await.unwrap();
+        assert_eq!(outcome, None, "an invalidated token must not be redeemable");
     }
 
     /// The single-statement `UPDATE ... RETURNING` in `mark_used_if_valid`
