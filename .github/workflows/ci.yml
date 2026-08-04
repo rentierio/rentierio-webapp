@@ -103,6 +103,13 @@ jobs:
         working-directory: frontend
         run: pnpm exec playwright install --with-deps chromium
 
+      # Pre-build the API binary outside Playwright's webServer timeout
+      # window: `cargo run -p api` inside that window must only relink and
+      # start, not do a cold compile, which on a cache miss could otherwise
+      # approach or exceed the timeout in frontend/playwright.config.ts.
+      - name: Pre-build API binary
+        run: cargo build -p api
+
       # No staging/production secrets, no PostgreSQL service: Playwright
       # starts the real Rust API and Vite dev server itself (see
       # frontend/playwright.config.ts), and these smoke tests depend only
