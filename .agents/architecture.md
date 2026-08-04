@@ -72,11 +72,40 @@ second binary).
 - **Testing**: built-in `cargo test`, `sqlx`'s test fixtures for
   repository tests against a real (test) Postgres instance.
 
-Frontend approach is deliberately undecided in this foundation commit.
-Reasonable options to evaluate when UI work starts: server-rendered HTML
-via `askama`/`tera` templates (simplest, matches the "boring" principle),
-or a small separate SPA if richer interactivity turns out to be needed.
-Whichever is chosen, keep it out of `domain` and `db`.
+## Frontend
+
+The frontend approach is now decided: a separate single-page application
+under `frontend/` — React, TypeScript (strict), Vite, Tailwind CSS,
+TanStack Router (code-based routing — simpler than file-based for the
+small number of routes this foundation has), and TanStack Query for
+server state. It is its own pnpm/Node toolchain, not a package inside a
+JavaScript monorepo, and it depends on nothing in `crates/` — the two
+sides only meet at the HTTP boundary.
+
+- **Public site vs. application shell**: a pathless public layout route
+  wraps the landing page and the login/registration placeholders; `/app`
+  is a separate top-level layout route (sidebar, mobile nav, header) so a
+  future authentication PR can wrap that one route with a protection
+  check and cover every current and future `/app/*` page without
+  reorganizing the public routes.
+- **Talking to the API**: the frontend only ever calls same-origin
+  `/api/*`. In development, Vite's dev server proxies that to the real
+  Rust API (`http://127.0.0.1:8080`), stripping the `/api` prefix. In
+  staging/production, the same-origin behavior is expected to come from a
+  reverse proxy in the separate infrastructure repository — the Rust API
+  is never changed just to suit the frontend (no CORS added for this, no
+  frontend-specific routes).
+- **Production serving is deferred.** `task frontend:build` produces a
+  standard static build (`frontend/dist/`); this repository does not
+  decide or implement how that gets served in staging/production (Caddy,
+  a static container, bundled into another image) — that decision and its
+  configuration belong to the infrastructure repository, consistent with
+  how staging/production Compose and Caddy configuration are handled for
+  the API.
+
+See the root `README.md`'s "Frontend" section for local development
+commands, and `CLAUDE.md` for the frontend-specific rules this project
+follows.
 
 ## Configuration and deployment
 
@@ -87,8 +116,9 @@ Whichever is chosen, keep it out of `domain` and `db`.
   that module — no `if production` checks elsewhere in the codebase.
 - Single deployable binary (`api`) plus a PostgreSQL instance, built via
   the root `Dockerfile`. Staging/production Compose and reverse-proxy
-  (Caddy) configuration live in a separate infrastructure repository, not
-  here — this repository only builds the image.
+  (Caddy) configuration — for both the API and, eventually, the frontend's
+  static build — live in a separate infrastructure repository, not here;
+  this repository only builds the API's image.
 
 ## What not to build yet
 
