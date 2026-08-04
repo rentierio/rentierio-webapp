@@ -119,7 +119,11 @@ jobs:
 
   integration:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # More generous than the other jobs: `cargo install sqlx-cli` is a
+    # full compile with no cache (Swatinem/rust-cache doesn't cover the
+    # global cargo-install bin cache on every run), which alone can take
+    # several minutes on a cold cache.
+    timeout-minutes: 25
 
     env:
       # Test-only configuration; never staging/production credentials.
@@ -174,7 +178,10 @@ jobs:
 
   auth-e2e:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # See the "integration" job: cargo install sqlx-cli plus building both
+    # API binaries and installing Playwright's browser adds up on a cold
+    # cache.
+    timeout-minutes: 25
 
     env:
       DATABASE_URL: postgres://tenant_dev:tenant_dev_password@localhost:5432/tenant_dev
