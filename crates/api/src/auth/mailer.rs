@@ -24,11 +24,17 @@ fn build_transport(config: &Config) -> Result<AsyncSmtpTransport<Tokio1Executor>
         }
         SmtpTlsMode::StartTls => {
             AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&config.smtp_host)
-                .map_err(|_| MailerError)?
+                .map_err(|err| {
+                    tracing::warn!(error = %err, "failed to configure SMTP STARTTLS transport");
+                    MailerError
+                })?
                 .port(config.smtp_port)
         }
         SmtpTlsMode::Tls => AsyncSmtpTransport::<Tokio1Executor>::relay(&config.smtp_host)
-            .map_err(|_| MailerError)?
+            .map_err(|err| {
+                tracing::warn!(error = %err, "failed to configure SMTP TLS transport");
+                MailerError
+            })?
             .port(config.smtp_port),
     };
 
@@ -49,7 +55,7 @@ fn build_magic_link_message(
     from: &str,
     to: &str,
     verify_url: &str,
-    ttl_minutes: u64,
+    ttl_description: &str,
 ) -> Result<Message, MailerError> {
     let text_body = format!(
         "Přihlašovací odkaz do aplikace Rentierio\n\
@@ -57,14 +63,14 @@ fn build_magic_link_message(
          Pro přihlášení otevřete tento odkaz:\n\
          {verify_url}\n\
          \n\
-         Odkaz je platný {ttl_minutes} minut a lze jej použít pouze jednou.\n\
+         Odkaz je platný {ttl_description} a lze jej použít pouze jednou.\n\
          Pokud jste o přihlášení nežádali, tento e-mail prosím ignorujte.\n"
     );
 
     let html_body = format!(
         "<p>Přihlašovací odkaz do aplikace Rentierio</p>\
          <p><a href=\"{verify_url}\">Přihlásit se</a></p>\
-         <p>Odkaz je platný {ttl_minutes} minut a lze jej použít pouze jednou.</p>\
+         <p>Odkaz je platný {ttl_description} a lze jej použít pouze jednou.</p>\
          <p>Pokud jste o přihlášení nežádali, tento e-mail prosím ignorujte.</p>"
     );
 
@@ -102,16 +108,31 @@ pub async fn send_magic_link_email(
     to: &str,
     verify_url: &str,
 ) -> Result<(), MailerError> {
-    let ttl_minutes = config.auth_magic_link_ttl_seconds / 60;
-    let message = build_magic_link_message(&config.smtp_from, to, verify_url, ttl_minutes)?;
+    let ttl_description = format_ttl(config.auth_magic_link_ttl_seconds);
+    let message = build_magic_link_message(&config.smtp_from, to, verify_url, &ttl_description)?;
     let transport = build_transport(config)?;
 
-    transport.send(message).await.map_err(|err| {
-        tracing::warn!(error = %err, "failed to send magic-link email via SMTP");
+    // Deliberately not `error = %err`: a relay's rejection response can
+    // echo the recipient address back in its text (e.g. "550 5.1.1
+    // <user@...>: Recipient address rejected"), which would leak it into
+    // logs — exactly what this module's doc comment promises not to do.
+    transport.send(message).await.map_err(|_| {
+        tracing::warn!("failed to send magic-link email via SMTP");
         MailerError
     })?;
 
     Ok(())
+}
+
+/// Renders a TTL as a short Czech duration description, in whichever unit
+/// keeps it non-zero — a sub-minute TTL (unusual, but not forbidden by
+/// configuration) must never read as "0 minut".
+fn format_ttl(ttl_seconds: u64) -> String {
+    if ttl_seconds < 60 {
+        format!("{ttl_seconds} sekund")
+    } else {
+        format!("{} minut", ttl_seconds / 60)
+    }
 }
 
 #[cfg(test)]
@@ -152,7 +173,7 @@ mod tests {
             "tenant-app@localhost",
             "owner@example.test",
             "http://127.0.0.1:3000/auth/verify#token=abc123",
-            15,
+            "15 minut",
         )
         .unwrap();
 
@@ -170,9 +191,17 @@ mod tests {
             "tenant-app@localhost",
             "not-an-email",
             "http://127.0.0.1:3000/auth/verify#token=abc123",
-            15,
+            "15 minut",
         );
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn format_ttl_never_renders_as_zero_minutes() {
+        assert_eq!(format_ttl(900), "15 minut");
+        assert_eq!(format_ttl(60), "1 minut");
+        assert_eq!(format_ttl(30), "30 sekund");
+        assert_eq!(format_ttl(1), "1 sekund");
     }
 
     fn mailpit_config() -> Config {
