@@ -1,0 +1,44 @@
+import type { ReactNode } from "react";
+
+import { Link, type LinkProps } from "@tanstack/react-router";
+
+interface ActiveNavItemProps {
+  label: string;
+  to: LinkProps["to"];
+  icon?: ReactNode;
+  planned?: false;
+}
+
+interface PlannedNavItemProps {
+  label: string;
+  icon?: ReactNode;
+  planned: true;
+}
+
+export function NavItem(props: ActiveNavItemProps | PlannedNavItemProps) {
+  const { label, icon } = props;
+
+  if (props.planned) {
+    return (
+      <span
+        aria-disabled="true"
+        className="flex items-center gap-3 rounded-md px-3 py-2 text-sm text-slate-400"
+      >
+        {icon}
+        <span className="flex-1">{label}</span>
+        <span className="text-xs text-slate-400">Připravujeme</span>
+      </span>
+    );
+  }
+
+  return (
+    <Link
+      to={props.to}
+      className="flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100"
+      activeProps={{ className: "bg-brand-50 text-brand-700" }}
+    >
+      {icon}
+      <span>{label}</span>
+    </Link>
+  );
+}

@@ -1,15 +1,11 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
-import "./styles/index.css";
+import { RouterProvider } from "@tanstack/react-router";
 
-function App() {
-  return (
-    <main className="flex min-h-screen items-center justify-center">
-      <p className="text-slate-600">Rentierio frontend foundation</p>
-    </main>
-  );
-}
+import { router } from "./router";
+
+import "./styles/index.css";
 
 const rootElement = document.getElementById("root");
 if (!rootElement) {
@@ -18,6 +14,6 @@ if (!rootElement) {
 
 createRoot(rootElement).render(
   <StrictMode>
-    <App />
+    <RouterProvider router={router} />
   </StrictMode>,
 );
