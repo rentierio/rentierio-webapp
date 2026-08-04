@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 
 import { HealthStatus } from "@/components/app/HealthStatus";
@@ -60,5 +60,23 @@ describe("HealthStatus", () => {
     renderHealthStatus();
 
     expect(await screen.findByText("API není dostupné")).toBeInTheDocument();
+  });
+
+  it("still reaches a final state when the browser reports itself offline", async () => {
+    // Regression guard: TanStack Query's default networkMode ("online")
+    // pauses the query entirely while offline, which would leave this
+    // badge stuck on "Kontroluje se…" forever. useHealthQuery sets
+    // networkMode: "always" specifically to avoid that.
+    onlineManager.setOnline(false);
+    fetchSpy.mockResolvedValue(
+      new Response(JSON.stringify({ status: "ok" }), { status: 200 }),
+    );
+
+    try {
+      renderHealthStatus();
+      expect(await screen.findByText("API je dostupné")).toBeInTheDocument();
+    } finally {
+      onlineManager.setOnline(true);
+    }
   });
 });

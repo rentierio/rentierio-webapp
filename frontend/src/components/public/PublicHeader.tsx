@@ -27,6 +27,11 @@ export function PublicHeader() {
 
   const closeMenu = () => setIsMenuOpen(false);
 
+  // The #funkce/#stav anchors only exist on the landing page itself; on
+  // every other page sharing this header (/login, /register, not-found)
+  // they would be dead links pointing at nothing on the current page.
+  const isOnLandingPage = pathname === "/";
+
   return (
     <header className="border-b border-slate-200 bg-white">
       <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-4 sm:px-6">
@@ -34,17 +39,19 @@ export function PublicHeader() {
           Rentierio
         </Link>
 
-        <nav aria-label="Hlavní navigace" className="hidden items-center gap-6 md:flex">
-          {IN_PAGE_LINKS.map((link) => (
-            <a
-              key={link.href}
-              href={link.href}
-              className="text-sm font-medium text-slate-600 hover:text-slate-900"
-            >
-              {link.label}
-            </a>
-          ))}
-        </nav>
+        {isOnLandingPage ? (
+          <nav aria-label="Hlavní navigace" className="hidden items-center gap-6 md:flex">
+            {IN_PAGE_LINKS.map((link) => (
+              <a
+                key={link.href}
+                href={link.href}
+                className="text-sm font-medium text-slate-600 hover:text-slate-900"
+              >
+                {link.label}
+              </a>
+            ))}
+          </nav>
+        ) : null}
 
         <div className="hidden items-center gap-3 md:flex">
           <Link to="/login" className={buttonClasses("ghost")}>
@@ -77,16 +84,18 @@ export function PublicHeader() {
         className="border-t border-slate-200 px-4 pb-4 md:hidden"
       >
         <div className="flex flex-col gap-3 pt-3">
-          {IN_PAGE_LINKS.map((link) => (
-            <a
-              key={link.href}
-              href={link.href}
-              className="text-sm font-medium text-slate-700"
-              onClick={closeMenu}
-            >
-              {link.label}
-            </a>
-          ))}
+          {isOnLandingPage
+            ? IN_PAGE_LINKS.map((link) => (
+                <a
+                  key={link.href}
+                  href={link.href}
+                  className="text-sm font-medium text-slate-700"
+                  onClick={closeMenu}
+                >
+                  {link.label}
+                </a>
+              ))
+            : null}
           <Link
             to="/login"
             className={cn(buttonClasses("secondary"), "w-full")}

@@ -30,4 +30,20 @@ describe("Not-found handling", () => {
       }),
     ).toBeInTheDocument();
   });
+
+  it("shows a plain not-found page for an unmatched path under /app, not nested inside AppLayout", async () => {
+    renderApp("/app/this-route-does-not-exist");
+
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Stránka nenalezena" }),
+    ).toBeInTheDocument();
+    // Regression guard: this path used to fuzzy-match appRoute and render
+    // the not-found page's own header/footer nested inside AppLayout's
+    // sidebar. router.tsx's notFoundMode: "root" must keep the dashboard
+    // shell out of this render entirely.
+    expect(
+      screen.queryByRole("navigation", { name: "Navigace aplikace" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Přehled" })).not.toBeInTheDocument();
+  });
 });

@@ -92,4 +92,20 @@ describe("PublicHeader navigation", () => {
       screen.queryByRole("navigation", { name: "Mobilní navigace" }),
     ).not.toBeInTheDocument();
   });
+
+  it("shows the in-page Funkce/Stav projektu links only on the landing page", async () => {
+    renderApp("/");
+    await screen.findByRole("heading", { level: 1 });
+
+    expect(screen.getByRole("link", { name: "Funkce" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Stav projektu" })).toBeInTheDocument();
+  });
+
+  it("hides the in-page Funkce/Stav projektu links on pages where their targets don't exist", async () => {
+    renderApp("/login");
+    await screen.findByRole("heading", { level: 1, name: "Přihlášení" });
+
+    expect(screen.queryByRole("link", { name: "Funkce" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Stav projektu" })).not.toBeInTheDocument();
+  });
 });

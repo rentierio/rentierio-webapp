@@ -19,11 +19,11 @@ export function NavItem(props: ActiveNavItemProps | PlannedNavItemProps) {
   const { label, icon } = props;
 
   if (props.planned) {
+    // A plain, non-interactive element: `aria-disabled` is meant for
+    // elements with an interactive role, which this isn't — the visible
+    // "Připravujeme" text already conveys its status to everyone.
     return (
-      <span
-        aria-disabled="true"
-        className="flex items-center gap-3 rounded-md px-3 py-2 text-sm text-slate-400"
-      >
+      <span className="flex items-center gap-3 rounded-md px-3 py-2 text-sm text-slate-400">
         {icon}
         <span className="flex-1">{label}</span>
         <span className="text-xs text-slate-400">Připravujeme</span>

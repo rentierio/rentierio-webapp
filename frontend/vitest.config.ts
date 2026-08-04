@@ -18,10 +18,5 @@ export default defineConfig({
     css: true,
     restoreMocks: true,
     exclude: ["node_modules", "e2e", "dist"],
-    // No test files exist yet this early in the frontend build-out; real
-    // tests land in a later commit. Without this, `vitest run` (and
-    // `task frontend:test`) fails on a repository state that is otherwise
-    // valid and buildable.
-    passWithNoTests: true,
   },
 });
