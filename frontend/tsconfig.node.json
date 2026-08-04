@@ -1,7 +1,10 @@
 {
   "compilerOptions": {
     "target": "ES2023",
-    "lib": ["ES2023"],
+    // DOM is needed here only for typing Playwright `page.evaluate()`
+    // callback bodies in e2e/, which execute in the browser even though
+    // this whole tsconfig otherwise targets Node-context config files.
+    "lib": ["ES2023", "DOM"],
     "module": "ESNext",
     "skipLibCheck": true,
 

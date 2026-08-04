@@ -15,8 +15,8 @@
     "lint": "eslint .",
     "test": "vitest run",
     "test:watch": "vitest",
-    "e2e": "playwright test",
-    "screenshots": "playwright test --config=playwright.config.ts e2e/screenshots.spec.ts"
+    "e2e": "playwright test e2e/smoke.spec.ts",
+    "screenshots": "playwright test e2e/screenshots.spec.ts"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.101.4",
