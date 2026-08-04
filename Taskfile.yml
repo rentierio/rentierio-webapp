@@ -78,12 +78,25 @@ tasks:
 
   test:
     desc: >
-      Run workspace tests. Environment-independent: does not load any
-      .env file. Tests exercising PostgreSQL expect it reachable at
-      DATABASE_URL (default matches `task dev:up`'s dev Postgres; CI
-      supplies its own via a service container).
+      Run workspace tests, excluding #[ignore]-gated integration tests (see
+      `task test:integration`). Environment-independent: does not load any
+      .env file. A handful of pre-existing tests (e.g. /ready) still expect
+      PostgreSQL reachable at DATABASE_URL (default matches `task dev:up`'s
+      dev Postgres; CI supplies its own via a service container) — none
+      require Mailpit or SMTP.
     cmds:
       - cargo test --workspace
+
+  test:integration:
+    desc: >
+      Run every #[ignore]-gated integration test across the workspace: the
+      `db` crate's repository tests and any `api` crate test that talks to a
+      real SMTP server — all against real PostgreSQL and Mailpit instances.
+      Prerequisites: `task dev:up` and `task db:migrate`. `task test` never
+      requires this — these are the tests deliberately excluded from it so
+      formatting/linting/ordinary-test runs don't require live services.
+    cmds:
+      - cargo test --workspace -- --ignored
 
   build:
     desc: >
@@ -182,6 +195,7 @@ tasks:
     vars:
       DB_GUARD_AND_LOAD: &db-guard-and-load |
         APP_ENV="{{.APP_ENV}}"
+        export APP_ENV
         ENV_FILE=".env.$APP_ENV"
         # Task exposes CLI-passed KEY=VALUE args (e.g. "task db:migrate
         # CONFIRM=yes") only as the template variable below, not as an OS
@@ -198,7 +212,7 @@ tasks:
           if [ "$CONFIRM" = "yes" ]; then
             echo "Non-interactive confirmation received (CONFIRM=yes)."
           else
-            printf 'This will run a database migration against %s. Type "yes" to continue: ' "$APP_ENV"
+            printf 'This will run a database-mutating operation against %s. Type "yes" to continue: ' "$APP_ENV"
             read -r reply
             if [ "$reply" != "yes" ]; then
               echo "Aborted: not confirmed." >&2
@@ -234,6 +248,58 @@ tasks:
     desc: 'Create a new SQLx migration file. Environment-independent. Usage: task db:new -- <name>'
     cmds:
       - sqlx migrate add {{.CLI_ARGS}} --source migrations
+
+  auth:provision-user:
+    desc: >
+      Provision an approved user, a workspace, and an owner membership —
+      the only way a user account is ever created (no public registration).
+      Idempotent: re-running with the same EMAIL does not create a
+      duplicate user or a second workspace. Default ENV=dev.
+      Staging/production require interactive confirmation, or CONFIRM=yes
+      for non-interactive use — see CLAUDE.md.
+      Usage: task auth:provision-user EMAIL=owner@example.com WORKSPACE_NAME="My rentals"
+    deps: [_check-env]
+    cmds:
+      - cmd: |
+          set -euo pipefail
+          {{.DB_GUARD_AND_LOAD}}
+          if [ -z "{{.EMAIL}}" ]; then
+            echo 'EMAIL is required, e.g.: task auth:provision-user EMAIL=owner@example.com WORKSPACE_NAME="My rentals"' >&2
+            exit 1
+          fi
+          if [ -z "{{.WORKSPACE_NAME}}" ]; then
+            echo 'WORKSPACE_NAME is required, e.g.: task auth:provision-user EMAIL=owner@example.com WORKSPACE_NAME="My rentals"' >&2
+            exit 1
+          fi
+          EMAIL="{{.EMAIL}}" WORKSPACE_NAME="{{.WORKSPACE_NAME}}" cargo run -p api --bin provision_user
+        silent: true
+    vars:
+      DB_GUARD_AND_LOAD: *db-guard-and-load
+
+  auth:test:
+    desc: >
+      Run authentication-related backend tests: fast unit tests across the
+      api/db/domain crates, plus their #[ignore]-gated integration tests
+      (requires PostgreSQL and Mailpit — see task test:integration).
+    cmds:
+      - cargo test -p api -p db -p domain
+      - cargo test -p api -p db -p domain -- --ignored
+
+  auth:e2e:
+    desc: >
+      Run the full Playwright authentication end-to-end suite (magic-link
+      login, session restore on reload, refresh, logout) against real
+      PostgreSQL, Mailpit, the Rust API, and the Vite dev server.
+      Development-only: starts/verifies dev infrastructure and migrations
+      first, then Playwright starts the API and frontend itself (see
+      frontend/playwright.config.ts).
+    deps: [_dev-only]
+    cmds:
+      - task: dev:up
+      - task: db:migrate
+      - task: frontend:install
+      - dir: frontend
+        cmd: pnpm run e2e:auth
 
   frontend:install:
     desc: >

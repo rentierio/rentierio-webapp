@@ -26,7 +26,6 @@
 
 use api::config::Config;
 use domain::email::normalize_email;
-use domain::workspace::WorkspaceRole;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -76,14 +75,12 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    let workspace = db::workspaces::create(&pool, workspace_name).await?;
+    let (workspace, _membership) =
+        db::memberships::create_workspace_with_owner(&pool, workspace_name, user.id).await?;
     println!(
-        "Created workspace \"{}\" ({})",
-        workspace.name, workspace.id
+        "Created workspace \"{}\" ({}) with an owner membership for {}.",
+        workspace.name, workspace.id, user.email
     );
-
-    db::memberships::create(&pool, workspace.id, user.id, WorkspaceRole::Owner).await?;
-    println!("Created owner membership for {}.", user.email);
 
     println!("Provisioning complete.");
     Ok(())
