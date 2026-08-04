@@ -1,0 +1,46 @@
+# Local development infrastructure only: PostgreSQL and Mailpit.
+#
+# The Rust API is intended to run directly on the developer's machine via
+# `task run`, not inside this Compose file — that keeps the edit/run loop
+# fast (no image rebuild needed on every change).
+#
+# Credentials here are development-only and must stay in sync with
+# .env.development.example. This file is never used for staging or
+# production, which are configured entirely outside this repository.
+#
+# Usage: `task dev:up` / `task dev:down` / `task dev:logs`.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: rentierio-dev-postgres
+    environment:
+      POSTGRES_USER: tenant_dev
+      POSTGRES_PASSWORD: tenant_dev_password
+      POSTGRES_DB: tenant_dev
+    ports:
+      - "5432:5432"
+    volumes:
+      - rentierio_dev_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tenant_dev -d tenant_dev"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: rentierio-dev-mailpit
+    ports:
+      - "1025:1025" # SMTP — matches SMTP_HOST/SMTP_PORT in .env.development.example
+      - "8025:8025" # Web UI — http://127.0.0.1:8025
+    healthcheck:
+      # Mailpit's own binary, not wget/curl: keeps this working regardless
+      # of what shell utilities the image does or doesn't bundle.
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  rentierio_dev_postgres_data:
