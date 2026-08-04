@@ -35,6 +35,9 @@ rand = "0.8"
 sha2 = "0.10"
 base64 = "0.22"
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls-tls"] }
+# The `cookie`/`axum-extra` cookie-jar API takes Max-Age as a `time::Duration`,
+# not `chrono::Duration` — needed to build the refresh-token cookie.
+time = "0.3"
 
 domain = { path = "crates/domain" }
 db = { path = "crates/db" }

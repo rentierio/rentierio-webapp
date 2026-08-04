@@ -4,6 +4,7 @@
 //! incrementally as the vertical slice is built out.
 
 pub mod context;
+pub mod cookies;
 pub mod jwt;
 pub mod mailer;
 pub mod tokens;

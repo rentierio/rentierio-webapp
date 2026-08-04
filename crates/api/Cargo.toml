@@ -27,6 +27,7 @@ base64.workspace = true
 lettre.workspace = true
 uuid.workspace = true
 chrono.workspace = true
+time.workspace = true
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
