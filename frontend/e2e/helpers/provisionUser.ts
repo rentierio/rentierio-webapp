@@ -6,15 +6,14 @@ const execFileAsync = promisify(execFile);
 
 const repoRoot = path.resolve(import.meta.dirname, "..", "..", "..");
 
-// Matches the development defaults in .env.development.example / used
-// by frontend/playwright.config.ts's API webServer — this must run
-// against the same database the Playwright-started API connects to.
+// Hardcoded to match playwright.config.ts's API webServer exactly (which
+// itself always overrides DATABASE_URL, ignoring any ambient value) —
+// this must run against the very same database that API connects to, so
+// an inherited `process.env.DATABASE_URL` must never be allowed to win.
 const PROVISION_ENV = {
   ...process.env,
   APP_ENV: "development",
-  DATABASE_URL:
-    process.env.DATABASE_URL ??
-    "postgresql://tenant_dev:tenant_dev_password@127.0.0.1:5432/tenant_dev",
+  DATABASE_URL: "postgresql://tenant_dev:tenant_dev_password@127.0.0.1:5432/tenant_dev",
 };
 
 /**

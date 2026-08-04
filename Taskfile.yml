@@ -298,6 +298,11 @@ tasks:
       - task: dev:up
       - task: db:migrate
       - task: frontend:install
+      # Warms the build before Playwright's parallel workers start calling
+      # `cargo run -p api --bin provision_user` per test — otherwise the
+      # first few tests race each other for cargo's build lock on a cold
+      # target/ directory, eating into their own timeouts.
+      - cargo build -p api --bins
       - dir: frontend
         cmd: pnpm run e2e:auth
 

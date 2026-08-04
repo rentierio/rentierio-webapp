@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { expect, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
 
 import { expectNoMagicLinkEmail, waitForMagicLinkUrl } from "./helpers/mailpit";
 import { provisionUser } from "./helpers/provisionUser";
@@ -9,7 +10,7 @@ function uniqueEmail(prefix: string): string {
   return `${prefix}-${randomUUID()}@example.test`;
 }
 
-async function requestMagicLinkViaUi(page: import("@playwright/test").Page, email: string) {
+async function requestMagicLinkViaUi(page: Page, email: string) {
   await page.goto("/login");
   await page.getByLabel("E-mail").fill(email);
   await page.getByRole("button", { name: "Odeslat přihlašovací odkaz" }).click();
@@ -81,10 +82,18 @@ test.describe("magic-link authentication", () => {
   test("requesting a link for an unapproved email gives the same response but sends nothing", async ({
     page,
   }) => {
-    const email = uniqueEmail("auth-unknown");
+    const unknownEmail = uniqueEmail("auth-unknown");
+    const controlEmail = uniqueEmail("auth-unknown-control");
+    await provisionUser(controlEmail, "E2E Unknown-Email Control Workspace");
 
-    await requestMagicLinkViaUi(page, email);
-    await expectNoMagicLinkEmail(email);
+    await requestMagicLinkViaUi(page, unknownEmail);
+    await expectNoMagicLinkEmail(unknownEmail);
+
+    // Prove the mail pipeline (SMTP -> Mailpit -> search API) was actually
+    // live during the check above rather than stalled: a known-approved
+    // address requested right afterwards must still be delivered normally.
+    await requestMagicLinkViaUi(page, controlEmail);
+    await waitForMagicLinkUrl(controlEmail);
   });
 
   test("visiting /app while unauthenticated redirects to /login", async ({ page }) => {

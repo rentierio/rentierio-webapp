@@ -4,6 +4,9 @@
 // suite a genuine end-to-end test of the real SMTP delivery path.
 const MAILPIT_URL = process.env.MAILPIT_URL ?? "http://127.0.0.1:8025";
 
+// Relies on the mailer template (crates/api/src/auth/mailer.rs) putting the
+// link alone on its own line — `\S+` would over-match trailing punctuation
+// if the URL were ever inlined into surrounding prose instead.
 const MAGIC_LINK_PATTERN = /(https?:\/\/\S+\/auth\/verify#token=\S+)/;
 
 interface MailpitSearchResult {
