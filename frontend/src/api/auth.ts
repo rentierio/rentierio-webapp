@@ -85,7 +85,10 @@ export async function refreshSession(): Promise<RefreshOutcome> {
     if (!response.ok) {
       return { ok: false, reason: "transient" };
     }
-    return { ok: true, ...((await response.json()) as RefreshResult) };
+    // `ok: true` last: if the response body ever contained a key named
+    // `ok`, spreading it first would let that value silently overwrite
+    // this outcome's discriminant.
+    return { ...((await response.json()) as RefreshResult), ok: true };
   } catch {
     return { ok: false, reason: "transient" };
   }
@@ -102,7 +105,8 @@ export async function fetchCurrentUser(accessToken: string): Promise<CurrentUser
     if (!response.ok) {
       return { ok: false, reason: "transient" };
     }
-    return { ok: true, ...((await response.json()) as CurrentUserResult) };
+    // `ok: true` last — see the matching comment in refreshSession above.
+    return { ...((await response.json()) as CurrentUserResult), ok: true };
   } catch {
     return { ok: false, reason: "transient" };
   }
