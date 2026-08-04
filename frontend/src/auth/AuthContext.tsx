@@ -93,7 +93,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let cancelled = false;
     void performRefresh().then((token) => {
-      if (!cancelled && !token) {
+      // A magic-link verification racing this mount-time refresh may have
+      // already established a session (e.g. the verify POST resolved
+      // before this refresh's 401 did) — never clear a session that was
+      // established after this refresh started.
+      if (!cancelled && !token && !accessTokenRef.current) {
         clearSession();
       }
     });

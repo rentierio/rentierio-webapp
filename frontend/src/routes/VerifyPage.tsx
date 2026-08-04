@@ -23,7 +23,17 @@ function extractAndClearTokenFragment(): string | null {
   window.history.replaceState(null, "", window.location.pathname + window.location.search);
 
   const capturedToken = match?.[1];
-  return capturedToken ? decodeURIComponent(capturedToken) : null;
+  if (!capturedToken) {
+    return null;
+  }
+
+  try {
+    return decodeURIComponent(capturedToken);
+  } catch {
+    // Malformed percent-encoding: treat exactly like "no token" rather
+    // than letting the caller's effect reject and get stuck "verifying".
+    return null;
+  }
 }
 
 export function VerifyPage() {
