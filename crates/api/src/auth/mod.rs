@@ -7,4 +7,5 @@ pub mod context;
 pub mod cookies;
 pub mod jwt;
 pub mod mailer;
+pub mod routes;
 pub mod tokens;

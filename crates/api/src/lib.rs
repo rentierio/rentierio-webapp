@@ -13,12 +13,13 @@ pub mod state;
 pub mod telemetry;
 
 use axum::http::HeaderName;
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::Router;
 use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
 use tower_http::trace::{DefaultOnFailure, DefaultOnResponse, TraceLayer};
 use tracing::Level;
 
+use auth::routes as auth_routes;
 use state::AppState;
 
 const REQUEST_ID_HEADER: &str = "x-request-id";
@@ -31,6 +32,17 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(routes::health))
         .route("/ready", get(routes::ready))
+        .route(
+            "/auth/magic-link/request",
+            post(auth_routes::request_magic_link),
+        )
+        .route(
+            "/auth/magic-link/verify",
+            post(auth_routes::verify_magic_link),
+        )
+        .route("/auth/refresh", post(auth_routes::refresh))
+        .route("/auth/logout", post(auth_routes::logout))
+        .route("/auth/me", get(auth_routes::me))
         .fallback(routes::not_found)
         .with_state(state)
         // Layers are applied outermost-last: `SetRequestIdLayer` must see
