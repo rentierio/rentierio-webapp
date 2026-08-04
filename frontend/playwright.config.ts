@@ -48,7 +48,10 @@ export default defineConfig({
   ],
   webServer: [
     {
-      command: "cargo run -p api",
+      // --bin is required: the api crate now also has a provision_user
+      // binary (crates/api/src/bin/provision_user.rs), so `cargo run -p
+      // api` alone is ambiguous and fails outright.
+      command: "cargo run -p api --bin api",
       cwd: repoRoot,
       url: `${API_URL}/health`,
       env: API_ENV,

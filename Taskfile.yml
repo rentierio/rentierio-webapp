@@ -145,7 +145,7 @@ tasks:
       - |
         set -euo pipefail
         echo "Running API for environment: {{.APP_ENV}}"
-        APP_ENV="{{.APP_ENV}}" cargo run -p api
+        APP_ENV="{{.APP_ENV}}" cargo run -p api --bin api
 
   dev:
     desc: >
