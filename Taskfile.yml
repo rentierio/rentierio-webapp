@@ -1,0 +1,210 @@
+# Go Task is the standard workflow entry point for this repository.
+# See CLAUDE.md and README.md for the environment model this file
+# implements: ENV (dev|staging|prod) is the short Taskfile-level switch;
+# APP_ENV (development|staging|production) is what the Rust application
+# itself reads. ENV defaults to "dev" everywhere; staging and production
+# must always be selected explicitly, e.g. `task run ENV=staging`.
+
+version: "3"
+
+vars:
+  ENV: '{{.ENV | default "dev"}}'
+  # Maps the short Taskfile ENV to the canonical application APP_ENV.
+  # "invalid" is deliberately not a valid APP_ENV value, so any task that
+  # depends on _check-env fails closed on an unsupported ENV.
+  APP_ENV:
+    sh: |
+      case "{{.ENV}}" in
+        dev) echo development ;;
+        staging) echo staging ;;
+        prod) echo production ;;
+        *) echo invalid ;;
+      esac
+
+tasks:
+  default:
+    desc: List all available tasks.
+    cmds:
+      - task --list-all
+
+  _check-env:
+    internal: true
+    desc: Validate that ENV is one of dev, staging, or prod (internal helper).
+    preconditions:
+      - sh: '[ "{{.APP_ENV}}" != "invalid" ]'
+        msg: |
+          Unsupported ENV="{{.ENV}}". Supported Taskfile values: dev, staging, prod
+
+  _dev-only:
+    internal: true
+    desc: Ensure a development-only task was not asked to target another environment (internal helper).
+    deps: [_check-env]
+    preconditions:
+      - sh: '[ "{{.ENV}}" = "dev" ]'
+        msg: |
+          This task only ever operates on the development environment. It cannot
+          target ENV="{{.ENV}}". Tasks "dev", "dev:up", "dev:down", and "dev:logs"
+          always use compose.dev.yml, .env.development, and APP_ENV=development.
+
+  fmt:
+    desc: Format the entire workspace, modifying files as needed.
+    cmds:
+      - cargo fmt --all
+
+  fmt-check:
+    desc: Check formatting without modifying any files.
+    cmds:
+      - cargo fmt --all -- --check
+
+  lint:
+    desc: Run Clippy across the workspace and all targets, treating warnings as errors.
+    cmds:
+      - cargo clippy --workspace --all-targets -- -D warnings
+
+  check:
+    desc: Fast workspace compilation check (no code generation).
+    cmds:
+      - cargo check --workspace --all-targets
+
+  test:
+    desc: >
+      Run workspace tests. Environment-independent: does not load any
+      .env file. Tests exercising PostgreSQL expect it reachable at
+      DATABASE_URL (default matches `task dev:up`'s dev Postgres; CI
+      supplies its own via a service container).
+    cmds:
+      - cargo test --workspace
+
+  build:
+    desc: >
+      Build all workspace binaries. Default ENV=dev builds the debug
+      profile; ENV=prod builds the release profile. Allowed: `task build
+      ENV=prod`. A release build never implies "this is production" by
+      itself — only APP_ENV, resolved at runtime, does that.
+    deps: [_check-env]
+    cmds:
+      - |
+        set -euo pipefail
+        if [ "{{.APP_ENV}}" = "production" ]; then
+          echo "Building workspace for environment: {{.APP_ENV}} (release profile)"
+          cargo build --workspace --release
+        else
+          echo "Building workspace for environment: {{.APP_ENV}} (debug profile)"
+          cargo build --workspace
+        fi
+
+  ci:
+    desc: "Run the same checks CI runs: formatting, linting, tests, and build. Requires no staging/production credentials."
+    cmds:
+      - task: fmt-check
+      - task: lint
+      - task: test
+      - task: build
+
+  run:
+    desc: >
+      Run the API for the selected environment. Default ENV=dev
+      (APP_ENV=development). Allowed: `task run ENV=staging`, `task run
+      ENV=prod`. Configuration for the selected environment is loaded by
+      the application itself (see crates/api/src/config.rs).
+    deps: [_check-env]
+    cmds:
+      - |
+        set -euo pipefail
+        echo "Running API for environment: {{.APP_ENV}}"
+        APP_ENV="{{.APP_ENV}}" cargo run -p api
+
+  dev:
+    desc: >
+      Start development infrastructure, apply migrations, and run the API
+      — the complete local development loop. Always targets development;
+      fails if ENV is anything else.
+    deps: [_dev-only]
+    cmds:
+      - task: dev:up
+      - task: db:migrate
+      - task: run
+
+  dev:up:
+    desc: Start PostgreSQL and Mailpit for local development (compose.dev.yml). Development-only.
+    deps: [_dev-only]
+    cmds:
+      - docker compose -p rentierio-dev -f compose.dev.yml up -d
+
+  dev:down:
+    desc: Stop development infrastructure without deleting PostgreSQL data. Development-only.
+    deps: [_dev-only]
+    cmds:
+      - docker compose -p rentierio-dev -f compose.dev.yml down
+
+  dev:logs:
+    desc: Follow logs from development infrastructure (PostgreSQL and Mailpit). Development-only.
+    deps: [_dev-only]
+    cmds:
+      - docker compose -p rentierio-dev -f compose.dev.yml logs -f
+
+  db:migrate:
+    desc: >
+      Apply SQLx migrations. Default ENV=dev. Staging/production require
+      interactive confirmation, or CONFIRM=yes for non-interactive use
+      (future CI/deployment automation) — see CLAUDE.md.
+    deps: [_check-env]
+    cmds:
+      - |
+        set -euo pipefail
+        {{.DB_GUARD_AND_LOAD}}
+        sqlx migrate run --source migrations
+    vars:
+      DB_GUARD_AND_LOAD: &db-guard-and-load |
+        APP_ENV="{{.APP_ENV}}"
+        ENV_FILE=".env.$APP_ENV"
+        # Task exposes CLI-passed KEY=VALUE args (e.g. "task db:migrate
+        # CONFIRM=yes") only as the template variable below, not as an OS
+        # environment variable of the shell it spawns. Also accept plain
+        # "CONFIRM=yes task db:migrate" (shell env-prefix form), which IS
+        # inherited as $CONFIRM directly.
+        CONFIRM_FROM_ENV="${CONFIRM:-}"
+        CONFIRM="{{.CONFIRM | default ""}}"
+        if [ -z "$CONFIRM" ]; then
+          CONFIRM="$CONFIRM_FROM_ENV"
+        fi
+        echo "Selected environment: $APP_ENV"
+        if [ "$APP_ENV" != "development" ]; then
+          if [ "$CONFIRM" = "yes" ]; then
+            echo "Non-interactive confirmation received (CONFIRM=yes)."
+          else
+            printf 'This will run a database migration against %s. Type "yes" to continue: ' "$APP_ENV"
+            read -r reply
+            if [ "$reply" != "yes" ]; then
+              echo "Aborted: not confirmed." >&2
+              exit 1
+            fi
+          fi
+        fi
+        if [ -z "${DATABASE_URL:-}" ] && [ -f "$ENV_FILE" ]; then
+          DATABASE_URL="$(grep -E '^DATABASE_URL=' "$ENV_FILE" | tail -n1 | cut -d'=' -f2- | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//")"
+        fi
+        if [ -z "${DATABASE_URL:-}" ]; then
+          echo "DATABASE_URL is not set. Set it in $ENV_FILE or export it explicitly." >&2
+          exit 1
+        fi
+        export DATABASE_URL
+
+  db:revert:
+    desc: >
+      Revert the latest SQLx migration. Default ENV=dev. Staging/production
+      require interactive confirmation, or CONFIRM=yes for non-interactive
+      use — see CLAUDE.md.
+    deps: [_check-env]
+    cmds:
+      - |
+        set -euo pipefail
+        {{.DB_GUARD_AND_LOAD}}
+        sqlx migrate revert --source migrations
+    vars:
+      DB_GUARD_AND_LOAD: *db-guard-and-load
+
+  db:new:
+    desc: 'Create a new SQLx migration file. Environment-independent. Usage: task db:new -- <name>'
+    cmds:
+      - sqlx migrate add {{.CLI_ARGS}} --source migrations
