@@ -4,4 +4,5 @@
 //! incrementally as the vertical slice is built out.
 
 pub mod jwt;
+pub mod mailer;
 pub mod tokens;
