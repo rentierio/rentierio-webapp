@@ -28,6 +28,7 @@ lettre.workspace = true
 uuid.workspace = true
 chrono.workspace = true
 time.workspace = true
+tower_governor.workspace = true
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

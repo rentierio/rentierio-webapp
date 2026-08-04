@@ -5,6 +5,7 @@
 //! payments, meter readings, and settlements will be added as the domain
 //! model is built out.
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -48,7 +49,11 @@ async fn main() -> anyhow::Result<()> {
         db_pool,
     };
 
-    let app = build_router(state.clone());
+    // `with_connect_info` makes the real peer address available as
+    // `ConnectInfo<SocketAddr>` on every request, which `/auth/*`'s
+    // per-IP rate limiting (see `rate_limit.rs`) relies on to key by
+    // client rather than lumping all traffic into one shared bucket.
+    let app = build_router(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
 
     let listener = tokio::net::TcpListener::bind(bind_addr).await?;
     tracing::info!(address = %bind_addr, "listening");

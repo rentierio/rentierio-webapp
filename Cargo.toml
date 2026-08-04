@@ -38,6 +38,11 @@ lettre = { version = "0.11", default-features = false, features = ["builder", "s
 # The `cookie`/`axum-extra` cookie-jar API takes Max-Age as a `time::Duration`,
 # not `chrono::Duration` — needed to build the refresh-token cookie.
 time = "0.3"
+# Per-IP rate limiting for /auth/*, to blunt automated credential-stuffing/
+# token-guessing traffic. Pinned to the 0.5 line: 0.6+ requires axum 0.8,
+# which would pull a second, incompatible copy of axum/tower into the tree
+# alongside our axum 0.7.
+tower_governor = "0.5"
 
 domain = { path = "crates/domain" }
 db = { path = "crates/db" }

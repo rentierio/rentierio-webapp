@@ -7,19 +7,25 @@
 pub mod auth;
 pub mod config;
 pub mod error;
+pub mod rate_limit;
 pub mod routes;
 pub mod secret;
 pub mod state;
 pub mod telemetry;
 
+use std::sync::Arc;
+
 use axum::http::HeaderName;
 use axum::routing::{get, post};
 use axum::Router;
+use tower_governor::governor::GovernorConfigBuilder;
+use tower_governor::GovernorLayer;
 use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
 use tower_http::trace::{DefaultOnFailure, DefaultOnResponse, TraceLayer};
 use tracing::Level;
 
 use auth::routes as auth_routes;
+use rate_limit::{ClientIpKeyExtractor, BURST_SIZE, REPLENISH_PERIOD};
 use state::AppState;
 
 const REQUEST_ID_HEADER: &str = "x-request-id";
@@ -29,9 +35,17 @@ const REQUEST_ID_HEADER: &str = "x-request-id";
 pub fn build_router(state: AppState) -> Router {
     let request_id_header = HeaderName::from_static(REQUEST_ID_HEADER);
 
-    Router::new()
-        .route("/health", get(routes::health))
-        .route("/ready", get(routes::ready))
+    let auth_governor_config = GovernorConfigBuilder::default()
+        .period(REPLENISH_PERIOD)
+        .burst_size(BURST_SIZE)
+        .key_extractor(ClientIpKeyExtractor)
+        .finish()
+        .expect("rate limit config: period and burst size are both non-zero constants");
+
+    // Rate limiting is scoped to /auth/* specifically (not /health or
+    // /ready, which orchestrators poll frequently and aren't
+    // credential-stuffing/token-guessing targets).
+    let auth_router = Router::new()
         .route(
             "/auth/magic-link/request",
             post(auth_routes::request_magic_link),
@@ -43,6 +57,14 @@ pub fn build_router(state: AppState) -> Router {
         .route("/auth/refresh", post(auth_routes::refresh))
         .route("/auth/logout", post(auth_routes::logout))
         .route("/auth/me", get(auth_routes::me))
+        .layer(GovernorLayer {
+            config: Arc::new(auth_governor_config),
+        });
+
+    Router::new()
+        .route("/health", get(routes::health))
+        .route("/ready", get(routes::ready))
+        .merge(auth_router)
         .fallback(routes::not_found)
         .with_state(state)
         // Layers are applied outermost-last: `SetRequestIdLayer` must see

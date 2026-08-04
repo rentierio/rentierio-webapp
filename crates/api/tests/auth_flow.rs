@@ -838,3 +838,41 @@ async fn logout_revokes_the_session_and_is_idempotent() {
     let third = app.oneshot(logout_request(None)).await.unwrap();
     assert_eq!(third.status(), StatusCode::OK);
 }
+
+/// `/auth/*` (unlike `/health`/`/ready`) is rate limited per client — see
+/// `rate_limit.rs`. This test's requests carry no `ConnectInfo`, so they
+/// all share the one fallback bucket that key extractor uses when it's
+/// absent, which is exactly what lets a single test reliably trip the
+/// limit without needing distinct source IPs.
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn auth_endpoints_are_rate_limited_per_client() {
+    let (app, _state) = test_app().await;
+
+    let request = || {
+        Request::builder()
+            .method("GET")
+            .uri("/auth/me")
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    // Every request here is unauthenticated, so absent rate limiting each
+    // one would just be a 401 — never a full round trip through the
+    // authenticated-user lookup.
+    for _ in 0..api::rate_limit::BURST_SIZE {
+        let response = app.clone().oneshot(request()).await.unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::UNAUTHORIZED,
+            "requests within the burst allowance must reach the handler normally"
+        );
+    }
+
+    let throttled = app.clone().oneshot(request()).await.unwrap();
+    assert_eq!(
+        throttled.status(),
+        StatusCode::TOO_MANY_REQUESTS,
+        "exceeding the burst allowance must be rejected before reaching the handler"
+    );
+}

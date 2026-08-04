@@ -211,6 +211,13 @@ already-rotated one revokes the session (replay detection). `POST
 /auth/logout` revokes the refresh session; the `/app` route requires an
 authenticated session and redirects to `/login` otherwise.
 
+Every `/auth/*` endpoint is rate limited per client IP (see
+`crates/api/src/rate_limit.rs`) to blunt automated credential-stuffing/
+token-guessing traffic; this is keyed by the real TCP peer address, not a
+client-supplied header, since no reverse proxy sits in front of this
+service yet (see "Boundaries for this stage of the project" in
+`CLAUDE.md`).
+
 Local testing: `task dev:up` starts Mailpit alongside PostgreSQL — view
 sent mail at <http://127.0.0.1:8025>. `task auth:e2e` runs the full
 Playwright login flow against real PostgreSQL, Mailpit, the API, and the
