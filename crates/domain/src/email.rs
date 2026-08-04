@@ -38,6 +38,9 @@ pub enum EmailError {
 /// applied so an unbounded input never flows unchanged into a database
 /// column or a log line.
 const MAX_EMAIL_LEN: usize = 254;
+/// RFC 5321 §4.5.3.1.1: the local part (before `@`) must not exceed 64
+/// octets.
+const MAX_LOCAL_PART_LEN: usize = 64;
 
 pub fn normalize_email(raw: &str) -> Result<String, EmailError> {
     let trimmed = raw.trim();
@@ -66,6 +69,13 @@ pub fn normalize_email(raw: &str) -> Result<String, EmailError> {
         return Err(EmailError::Malformed);
     }
     if local.starts_with('.') || local.ends_with('.') || local.contains("..") {
+        return Err(EmailError::Malformed);
+    }
+    // RFC 5321 §4.5.3.1.1 caps the local part at 64 octets. Rejecting this
+    // upfront turns a would-be silent, undeliverable magic-link send
+    // (lettre's `Mailbox` parser enforces this same limit when the mailer
+    // builds the outgoing message) into a clear provisioning-time error.
+    if local.len() > MAX_LOCAL_PART_LEN {
         return Err(EmailError::Malformed);
     }
 
@@ -147,5 +157,14 @@ mod tests {
         let long_local = "a".repeat(MAX_EMAIL_LEN);
         let too_long = format!("{long_local}@example.com");
         assert!(normalize_email(&too_long).is_err());
+    }
+
+    #[test]
+    fn rejects_a_local_part_over_64_octets() {
+        let local_65 = "a".repeat(65);
+        assert!(normalize_email(&format!("{local_65}@example.com")).is_err());
+
+        let local_64 = "a".repeat(64);
+        assert!(normalize_email(&format!("{local_64}@example.com")).is_ok());
     }
 }
