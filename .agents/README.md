@@ -14,19 +14,26 @@ this repository. Read these files before making non-trivial changes.
 ## Current state
 
 As of this commit, the repository has an **application runtime and local
-development foundation** plus a **React frontend foundation**: a Rust
-Cargo workspace that builds, lints, and runs a real HTTP server with
-`/health` and `/ready`, structured logging, typed configuration for three
-environments, a PostgreSQL connection pool, and (under `frontend/`) a
-public landing page, presentation-only login/registration placeholders,
-and an `/app` application shell with a dashboard connected to the real
+development foundation**, a **React frontend foundation**, and
+**passwordless magic-link authentication**: a Rust Cargo workspace that
+builds, lints, and runs a real HTTP server with `/health` and `/ready`,
+structured logging, typed configuration for three environments, a
+PostgreSQL connection pool, a `users`/`workspaces`/`workspace_memberships`/
+`magic_link_tokens`/`sessions` schema, and auth endpoints (magic-link
+request/verify, refresh, logout, current-user). The frontend (under
+`frontend/`) has a public landing page, a real login flow (email →
+magic-link → verify → session), and an `/app` application shell that now
+requires an authenticated session, with a dashboard connected to the real
 `/health` endpoint. See the root [`README.md`](../README.md) for the
-environment model, frontend stack, and local development workflow, and
-[`CLAUDE.md`](../CLAUDE.md) for repository-wide rules — this document set
-doesn't repeat either. No domain model, no database schema, and no real
-authentication exist yet (no route protection, no sessions). Do not
-assume anything beyond that has been started — check the crates and
-`frontend/` directly rather than inferring from this document set.
+environment model, frontend stack, authentication flow, and local
+development workflow, and [`CLAUDE.md`](../CLAUDE.md) for repository-wide
+rules — this document set doesn't repeat either. There is still no
+tenant-management business logic or business database tables (no
+properties, tenants, contracts, payments), and no public self-registration
+— users are only ever created via the `provision_user` administrative
+binary. Do not assume anything beyond that has been started — check the
+crates and `frontend/` directly rather than inferring from this document
+set.
 
 ## How to use these docs
 

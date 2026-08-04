@@ -44,15 +44,28 @@ priorities shift — a stale roadmap misleads more than no roadmap.
   to the infrastructure repository, same as staging/production Compose
   and Caddy configuration for the API.
 
-## Phase 0.9 — Authentication (next)
+## Phase 0.9 — Authentication (done)
 
 - Passwordless email login as a complete vertical slice across the
-  stack: PostgreSQL migrations, Rust API endpoints, email delivery
-  through Mailpit in development, short-lived JWT access tokens,
-  long-lived revocable refresh sessions, logout, protected `/app`
-  routes, and the real React login flow (replacing Phase 0.75's
-  placeholder).
-- Still no tenant-management business logic — this phase is only about
+  stack: PostgreSQL migrations (`users`, `workspaces`,
+  `workspace_memberships`, `magic_link_tokens`, `sessions`), Rust API
+  endpoints (magic-link request/verify, refresh, logout, current-user),
+  email delivery through Mailpit in development, short-lived JWT access
+  tokens, long-lived revocable refresh sessions (rotation + replay
+  detection), logout, protected `/app` routes, and the real React login
+  flow (replacing Phase 0.75's placeholder).
+- Manually-provisioned users only — no public registration. The
+  `provision_user` administrative binary (`task auth:provision-user`) is
+  the only way to create an approved user, and it also creates that
+  user's one workspace, laying the groundwork for workspace-scoped
+  business data in later phases without a retrofit.
+- A real end-to-end Playwright suite (`task auth:e2e`) exercises the full
+  flow — including retrieving the actual email via Mailpit's HTTP API —
+  against real PostgreSQL, Mailpit, the Rust API, and the Vite dev
+  server; `#[ignore]`-gated Rust integration tests (`task
+  test:integration`) cover the repository and mailer layers against real
+  PostgreSQL/Mailpit. Both run in CI with service containers.
+- Still no tenant-management business logic — this phase was only about
   who can access the application, not what they can do in it.
 
 ## Phase 1 — Core domain model

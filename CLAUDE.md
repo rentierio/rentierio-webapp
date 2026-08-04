@@ -97,18 +97,22 @@ project intent, architecture, domain model, and roadmap docs.
   not implementation details.
 - Update the committed screenshots under `docs/screenshots/` only for an
   intentional visual change, via `task frontend:screenshots`.
-- Do not implement authentication, magic-link delivery, JWTs, refresh
-  sessions, logout, or route protection before the dedicated
-  authentication PR — see `.agents/roadmap.md`.
+- Authentication (passwordless magic-link login, JWTs, refresh sessions,
+  logout, `/app` route protection) is implemented — see the root
+  `README.md`'s "Authentication" section and `.agents/architecture.md`.
+  Do not reimplement or bypass it (e.g. no new unauthenticated way to
+  reach `/app`, no client-side persistence of the access token).
 - Do not fabricate business data (property/tenant/contract/payment
   counts) or imply a capability that isn't actually implemented yet; use
   neutral placeholders instead (e.g. "Zatím bez dat").
 
 ## Boundaries for this stage of the project
 
-- No authentication yet, no tenant-management business logic or business
-  database tables — those land in later, focused PRs. The frontend's
-  login/registration pages are presentation-only.
+- Authentication exists, but no tenant-management business logic or
+  business database tables yet — those land in later, focused PRs. There
+  is still no public self-registration; `/register` remains a
+  presentation-only placeholder, and every user is created via the
+  `provision_user` administrative binary.
 - No staging/production deployment configuration and no Caddy
   configuration in this repository; that belongs to a separate
   infrastructure repository. This includes serving the frontend's

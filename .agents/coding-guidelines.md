@@ -33,8 +33,16 @@
   a migration that has already been applied/committed; add a new one.
   Migrations are never run automatically by the application — applying
   them (`task db:migrate`) is always an explicit, separate step.
-- Use `sqlx`'s compile-time query checking (`query!`/`query_as!`) against
-  a real schema rather than building queries as strings.
+- Use `sqlx::query`/`sqlx::query_as::<_, T>` (runtime-checked), not the
+  `query!`/`query_as!` compile-time macros — this was a deliberate switch
+  made during the authentication work: compile-time macros require a
+  live, migrated database reachable at `cargo build` time (via
+  `DATABASE_URL` or `.sqlx` offline data), which would force every
+  contributor and CI job to stand up PostgreSQL just to compile. Runtime
+  queries still get `sqlx`'s connection pooling, async execution, and
+  `FromRow` mapping — they just aren't checked against the schema until
+  they actually run, so repository tests (see Testing below) are what
+  catches a real SQL mistake, not the build.
 - Keep repository functions in `db` narrow and named after the domain
   operation they support (e.g. `find_active_contract_for_apartment`), not
   generic CRUD wrappers, so the call sites read like business operations.

@@ -11,14 +11,15 @@ today — rather than a general-purpose multi-tenant SaaS product.
 ## Status
 
 This repository currently contains the **application runtime and local
-development foundation** plus a **React frontend foundation**: a Rust
-workspace that builds and runs, a `/health` and `/ready` HTTP surface,
-structured logging, a PostgreSQL connection pool, a Taskfile-driven
-workflow for development, staging, and production configuration, and a
-public landing page with placeholder login/registration pages and a
-future authenticated application shell under `/app`. There is still no
-authentication (the login/registration pages are presentation-only) and
-no tenant-management business logic or schema. See
+development foundation**, a **React frontend foundation**, and
+**passwordless magic-link authentication**: a Rust workspace that builds
+and runs, a `/health` and `/ready` HTTP surface, structured logging, a
+PostgreSQL connection pool, a Taskfile-driven workflow for development,
+staging, and production configuration, a public landing page, a working
+login flow (magic-link email → verify → session), and an authenticated
+`/app` shell. There is still no tenant-management business logic or
+schema, and no public self-registration — see
+[`Authentication`](#authentication) below for what exists and
 [`.agents/roadmap.md`](./.agents/roadmap.md) for what comes next.
 
 ## Technology stack
@@ -29,9 +30,13 @@ Backend:
 - **Async runtime**: [Tokio](https://tokio.rs/)
 - **HTTP framework**: [Axum](https://github.com/tokio-rs/axum)
 - **Database**: PostgreSQL via [SQLx](https://github.com/launchbadge/sqlx)
-  (async, compile-time-checked queries)
+  (async, runtime-checked queries — see
+  [`.agents/coding-guidelines.md`](./.agents/coding-guidelines.md) for why)
 - **Serialization**: [Serde](https://serde.rs/)
 - **Logging**: [`tracing`](https://github.com/tokio-rs/tracing)
+- **Authentication**: [`jsonwebtoken`](https://github.com/Keats/jsonwebtoken)
+  (access tokens), [`lettre`](https://github.com/lettre/lettre) (magic-link
+  email)
 
 Frontend (see the [Frontend](#frontend) section below and
 [`.agents/architecture.md`](./.agents/architecture.md) for the rationale):
@@ -50,8 +55,9 @@ Frontend (see the [Frontend](#frontend) section below and
 ```
 crates/
   domain/         framework-free business types and rules
-  db/             PostgreSQL access: connection pool, readiness check
-  api/            HTTP server (Axum): config, routing, entrypoint binary
+  db/             PostgreSQL access: connection pool, readiness check, repositories
+  api/            HTTP server (Axum): config, routing, auth, entrypoint binary,
+                  plus the provision_user administrative CLI binary
 migrations/       SQL migrations (SQLx)
 frontend/         React/TypeScript/Vite frontend (see "Frontend" below)
 docs/screenshots/ reproducible Playwright screenshots for PR review
@@ -129,6 +135,13 @@ These use `ENV=dev` (`APP_ENV=development`) by default — no flags needed.
 `db:migrate`, `run`) in one step; the frontend dev server is started
 separately (see [Frontend](#frontend) below for why).
 
+There is no public registration — provision an approved user before
+logging in (see [Authentication](#authentication) below):
+
+```sh
+task auth:provision-user EMAIL=owner@example.com WORKSPACE_NAME="My rentals"
+```
+
 Local addresses:
 
 - Frontend (Vite dev server): <http://127.0.0.1:3000>
@@ -140,8 +153,11 @@ Local addresses:
 
 Other useful tasks: `task fmt`, `task lint`, `task test`, `task build`,
 `task ci` (the same checks CI runs), `task dev:down`, `task dev:logs`,
-`task db:revert`, `task db:new -- <name>`. Run `task --list-all` for the
-full list with descriptions.
+`task db:revert`, `task db:new -- <name>`, `task auth:provision-user`,
+`task test:integration` (Rust tests requiring real PostgreSQL/Mailpit),
+`task auth:e2e` (the full Playwright login flow — see
+[Authentication](#authentication)). Run `task --list-all` for the full
+list with descriptions.
 
 ### Alternative environments
 
@@ -173,6 +189,36 @@ repository.
   PostgreSQL; returns `200` when reachable, `503` (with a generic JSON
   error body, never SQL/connection internals) otherwise.
 
+## Authentication
+
+Passwordless magic-link login. There is no public registration — every
+user is created via the `provision_user` administrative binary
+(`task auth:provision-user EMAIL=... WORKSPACE_NAME=...`), which also
+creates that user's one workspace.
+
+Flow: a user requests a magic link with their email
+(`POST /auth/magic-link/request`, always a generic response — this never
+reveals whether the address is approved); if approved, an email with a
+single-use, short-lived link is sent (via Mailpit in development, a real
+relay in staging/production); visiting that link
+(`POST /auth/magic-link/verify`) establishes a session: a short-lived
+JWT access token (kept only in the frontend's memory — never
+`localStorage`/`sessionStorage`, never survives a reload on its own) plus
+a long-lived, revocable refresh session in an HttpOnly cookie. Reloading
+the page silently re-establishes the access token via `POST
+/auth/refresh`; the refresh token rotates on every use, and reusing an
+already-rotated one revokes the session (replay detection). `POST
+/auth/logout` revokes the refresh session; the `/app` route requires an
+authenticated session and redirects to `/login` otherwise.
+
+Local testing: `task dev:up` starts Mailpit alongside PostgreSQL — view
+sent mail at <http://127.0.0.1:8025>. `task auth:e2e` runs the full
+Playwright login flow against real PostgreSQL, Mailpit, the API, and the
+Vite dev server, retrieving the actual email via Mailpit's HTTP API
+rather than reading the token out of the database. `task test:integration`
+runs the `#[ignore]`-gated Rust tests (repository tests, a real-SMTP
+mailer test) that also need PostgreSQL/Mailpit.
+
 ## Frontend
 
 `frontend/` is a React + TypeScript + Vite application — see the stack
@@ -184,21 +230,25 @@ dev-server proxy.
 ### Route structure
 
 ```
-/          Public landing page
-/login     Login placeholder (presentation-only, no backend calls)
-/register  Test-registration placeholder (presentation-only)
-/app       Application dashboard placeholder
-/*         Not-found page
+/                   Public landing page
+/login              Real login form (requests a magic link)
+/login/check-email  Generic "check your email" confirmation
+/auth/verify        Verifies the magic-link token, establishes a session
+/register           Test-access placeholder (still presentation-only)
+/app                Authenticated application dashboard
+/*                  Not-found page
 ```
 
-`/`, `/login`, and `/register` share a public layout (header with
-desktop/mobile navigation, footer). `/app` uses a separate application
-layout (sidebar, mobile navigation, header) and is its own top-level
-route — not nested under the public layout — so a future authentication
-PR can wrap that one route with a protection check and cover every
-current and future `/app/*` page without reorganizing anything. **No
-route protection exists yet**; `/app` is reachable by anyone, same as
-every other route, until that PR lands.
+`/`, `/login`, `/login/check-email`, `/auth/verify`, and `/register`
+share a public layout (header with desktop/mobile navigation, footer).
+`/app` uses a separate application layout (sidebar, mobile navigation, a
+header showing the current user/workspace/role and a logout action) and
+is its own top-level route — not nested under the public layout — so
+this single route wraps every current and future `/app/*` page with one
+protection check. **`/app` now requires an authenticated session** and
+redirects to `/login` otherwise; `/register` remains presentation-only
+(no public self-registration exists — see
+[Authentication](#authentication)).
 
 ### API access and the `/api` proxy
 
@@ -227,26 +277,28 @@ task frontend:lint         # ESLint
 task frontend:test         # Vitest (unit/component), once, not watch mode
 task frontend:build        # production build → frontend/dist/
 task frontend:e2e          # Playwright smoke tests (Chromium)
-task frontend:screenshots  # regenerate docs/screenshots/pr-3/*.png
+task frontend:screenshots  # regenerate docs/screenshots/pr-4/*.png
+task auth:e2e              # full Playwright login flow (see Authentication)
 ```
 
-`frontend:e2e` and `frontend:screenshots` start both the real Rust API
-and the real Vite dev server themselves (see
-`frontend/playwright.config.ts`) — no mocked backend, and no PostgreSQL
-needed, since they only depend on `/health`. Update the committed
-screenshots only when a change is an intentional visual change; running
-`task frontend:screenshots` regenerates all five from the current code.
+`frontend:e2e` starts both the real Rust API and the real Vite dev server
+itself (see `frontend/playwright.config.ts`) — no mocked backend, and no
+PostgreSQL needed, since its tests only depend on `/health`.
+`frontend:screenshots` does the same, but its authenticated-dashboard
+shots provision a real user and log in via Mailpit, so it additionally
+needs PostgreSQL and Mailpit running (`task dev:up`) with migrations
+applied (`task db:migrate`) — same prerequisites as `auth:e2e`. Update
+the committed screenshots only when a change is an intentional visual
+change.
 
 ### Current limitations (by design)
 
-- No authentication, no working login/registration, no protected routes,
-  no user accounts. The login and registration pages are a presentation
-  foundation for a dedicated future authentication PR (passwordless email
-  login, JWTs, refresh sessions, logout) — see
-  [`.agents/roadmap.md`](./.agents/roadmap.md).
 - No tenant-management business data or UI yet; the `/app` dashboard
   shows only neutral placeholders (e.g. "Zatím bez dat"), never
   fabricated counts.
+- No public self-registration; `/register` remains a presentation-only
+  placeholder. Every user is created via the `provision_user`
+  administrative binary — see [Authentication](#authentication).
 - No production frontend serving in this repository. `task
   frontend:build` produces a standard static build in `frontend/dist/`
   (not committed); how that gets served in staging/production (Caddy, a
