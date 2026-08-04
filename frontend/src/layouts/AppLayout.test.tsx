@@ -66,14 +66,27 @@ describe("AppLayout", () => {
     // and lands on /login (see the first test above).
     await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
 
+    // `onBeforeRouteMount` fires once the router has committed to
+    // rendering a location's route component — checking the DOM/location
+    // only *after* awaiting navigate() can't tell "beforeLoad rejected
+    // this before AppLayout ever mounted" apart from "AppLayout mounted
+    // and then a component-level effect redirected away again", since
+    // React can process a mount-then-unmount within that same await.
+    // Subscribing to this event gives a direct, timing-independent
+    // answer: if the router-level guard is doing its job, `/app` must
+    // never appear here at all.
+    const mountedPathnames: string[] = [];
+    const unsubscribe = router.subscribe("onBeforeRouteMount", (event) => {
+      mountedPathnames.push(event.toLocation.pathname);
+    });
+
     // Navigating back to /app now — e.g. a stale in-app Link, or a user
     // clicking back — must be rejected by the route's own `beforeLoad`
-    // before `AppLayout`'s component (and its "Načítání…" loading
-    // placeholder) ever gets a chance to mount. A purely component-level
-    // guard could only redirect *after* first rendering that placeholder.
+    // before the router ever commits to mounting `AppLayout` for it.
     await router.navigate({ to: "/app" });
+    unsubscribe();
 
     expect(router.state.location.pathname).toBe("/login");
-    expect(screen.queryByText("Načítání…")).not.toBeInTheDocument();
+    expect(mountedPathnames).not.toContain("/app");
   });
 });
