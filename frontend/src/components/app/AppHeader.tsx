@@ -3,8 +3,9 @@ import { useState } from "react";
 import { Link, useRouterState } from "@tanstack/react-router";
 
 import { APP_NAV_ITEMS } from "@/components/app/navItems";
-import { NavItem } from "@/components/ui/NavItem";
 import { CloseIcon, MenuIcon } from "@/components/ui/icons";
+import { LogoMark } from "@/components/ui/LogoMark";
+import { NavItem } from "@/components/ui/NavItem";
 
 // Doubles as the "mobile application navigation" surface: below the `md`
 // breakpoint the desktop sidebar is hidden, and this header's disclosure
@@ -22,7 +23,8 @@ export function AppHeader() {
   return (
     <header className="border-b border-slate-200 bg-white">
       <div className="flex items-center justify-between px-4 py-3 sm:px-6 md:hidden">
-        <Link to="/" className="text-base font-semibold text-slate-900">
+        <Link to="/" className="flex items-center gap-2 text-base font-semibold text-slate-900">
+          <LogoMark className="h-6 w-6" />
           Rentierio
         </Link>
         <button
