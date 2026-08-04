@@ -2,9 +2,10 @@
 
 ## General
 
-- Run `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D
-  warnings`, and `cargo test --workspace` before considering a change
-  done. CI enforces all three.
+- Run `task fmt-check`, `task lint`, and `task test` (or just `task ci`)
+  before considering a change done — this is what CI runs. See the root
+  `README.md`/`CLAUDE.md` for the full Taskfile workflow and the
+  `ENV`/`APP_ENV` environment model; not repeated here.
 - Keep `domain` free of I/O and framework dependencies (see
   `architecture.md`). If a type in `domain` needs `sqlx` or `axum` to
   compile, it's in the wrong crate.
@@ -28,8 +29,10 @@
 ## Database
 
 - All schema changes go through a migration in `migrations/`, generated
-  with `sqlx-cli` (`sqlx migrate add <name>`). Never hand-edit a
-  migration that has already been applied/committed; add a new one.
+  with `task db:new -- <name>` (wraps `sqlx migrate add`). Never hand-edit
+  a migration that has already been applied/committed; add a new one.
+  Migrations are never run automatically by the application — applying
+  them (`task db:migrate`) is always an explicit, separate step.
 - Use `sqlx`'s compile-time query checking (`query!`/`query_as!`) against
   a real schema rather than building queries as strings.
 - Keep repository functions in `db` narrow and named after the domain
