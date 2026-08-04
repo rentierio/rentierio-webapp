@@ -11,6 +11,7 @@
 //! normalization, workspace roles, user status). No I/O, no `sqlx`, no
 //! `axum` — that's what keeps this crate framework-free.
 
+pub mod crypto;
 pub mod email;
 pub mod user;
 pub mod workspace;
