@@ -319,7 +319,7 @@ impl Config {
             app_env,
             Some(DEV_JWT_SIGNING_KEY),
         )?);
-        validate_jwt_signing_key_strength(&auth_jwt_signing_key)?;
+        validate_jwt_signing_key_strength(&auth_jwt_signing_key, app_env)?;
 
         let auth_jwt_issuer =
             required_or_dev_default("AUTH_JWT_ISSUER", app_env, Some("rentierio-dev"))?;
@@ -444,11 +444,27 @@ const DEV_JWT_SIGNING_KEY: &str =
 /// a low-entropy 32-byte string — only that it isn't trivially short.
 const MIN_JWT_SIGNING_KEY_LEN: usize = 32;
 
-fn validate_jwt_signing_key_strength(key: &SecretString) -> Result<(), ConfigError> {
+fn validate_jwt_signing_key_strength(
+    key: &SecretString,
+    app_env: AppEnv,
+) -> Result<(), ConfigError> {
     if key.expose_secret().len() < MIN_JWT_SIGNING_KEY_LEN {
         return Err(ConfigError::InvalidValue {
             variable: "AUTH_JWT_SIGNING_KEY",
             reason: format!("must be at least {MIN_JWT_SIGNING_KEY_LEN} bytes long (256 bits)"),
+        });
+    }
+    // The dev key is public (committed in this file and in
+    // .env.development.example) and long enough to pass the length check
+    // above, so an operator who copies a `.env.development` file into
+    // staging/production — or forgets to override the variable there —
+    // would otherwise end up signing real tokens with a key anyone can
+    // read from source control.
+    if !app_env.is_development() && key.expose_secret() == DEV_JWT_SIGNING_KEY {
+        return Err(ConfigError::InvalidValue {
+            variable: "AUTH_JWT_SIGNING_KEY",
+            reason: "must not be the publicly known development signing key outside development"
+                .to_string(),
         });
     }
     Ok(())
@@ -736,10 +752,10 @@ mod tests {
     #[test]
     fn validate_jwt_signing_key_strength_rejects_short_keys() {
         let short = SecretString::new("too-short".to_string());
-        assert!(validate_jwt_signing_key_strength(&short).is_err());
+        assert!(validate_jwt_signing_key_strength(&short, AppEnv::Development).is_err());
 
         let long_enough = SecretString::new("a".repeat(MIN_JWT_SIGNING_KEY_LEN));
-        assert!(validate_jwt_signing_key_strength(&long_enough).is_ok());
+        assert!(validate_jwt_signing_key_strength(&long_enough, AppEnv::Development).is_ok());
     }
 
     /// Regression guard: the development-only default key must itself pass
@@ -747,9 +763,29 @@ mod tests {
     /// — otherwise a real deployment's minimum could silently be weaker
     /// than what development gets for free.
     #[test]
-    fn dev_signing_key_default_satisfies_the_strength_check() {
+    fn dev_signing_key_default_satisfies_the_strength_check_in_development() {
         let key = SecretString::new(DEV_JWT_SIGNING_KEY.to_string());
-        assert!(validate_jwt_signing_key_strength(&key).is_ok());
+        assert!(validate_jwt_signing_key_strength(&key, AppEnv::Development).is_ok());
+    }
+
+    /// The dev key is public (committed in this file and in
+    /// `.env.development.example`), so it must never be accepted as a real
+    /// staging/production signing key — even though it's long enough to
+    /// pass the length check on its own.
+    #[test]
+    fn dev_signing_key_is_rejected_outside_development() {
+        let key = SecretString::new(DEV_JWT_SIGNING_KEY.to_string());
+        assert!(validate_jwt_signing_key_strength(&key, AppEnv::Staging).is_err());
+        assert!(validate_jwt_signing_key_strength(&key, AppEnv::Production).is_err());
+    }
+
+    /// A different key of the same length as the dev key must not be
+    /// caught by the dev-key check — only an exact match is rejected.
+    #[test]
+    fn a_sufficiently_long_non_dev_key_is_accepted_outside_development() {
+        let key = SecretString::new("a".repeat(DEV_JWT_SIGNING_KEY.len()));
+        assert!(validate_jwt_signing_key_strength(&key, AppEnv::Staging).is_ok());
+        assert!(validate_jwt_signing_key_strength(&key, AppEnv::Production).is_ok());
     }
 
     #[test]
