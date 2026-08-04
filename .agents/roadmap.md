@@ -1,0 +1,72 @@
+# Roadmap
+
+Rough phases, in intended order. Each phase should land as its own set of
+focused PRs, not one giant change. Update this file as phases complete or
+priorities shift — a stale roadmap misleads more than no roadmap.
+
+## Phase 0 — Foundation (this commit)
+
+- Clean repository structure: Cargo workspace (`domain`, `db`, `api`),
+  CI, `.agents/` docs, `.gitignore`, README.
+- No business logic, no schema, no UI.
+
+## Phase 1 — Core domain model
+
+- Nail down the open questions in `domain-overview.md` with the user.
+- Model `Property`, `Apartment`, `Tenant`, `RentalContract` in `domain`
+  with their invariants (e.g. non-overlapping contracts per apartment).
+- Design and write the initial PostgreSQL schema/migrations for these
+  entities; basic repository CRUD in `db`.
+- Minimal `api` endpoints to create/list/view properties, apartments,
+  tenants, and contracts — enough to exercise the model end-to-end.
+
+## Phase 2 — Payments and arrears
+
+- `Payment` domain type and persistence, linked to a contract/period.
+- Logic to compute what's owed vs. paid as of a given date (arrears).
+- API endpoints to record payments and view a tenant's/contract's payment
+  history and current standing.
+
+## Phase 3 — Utilities
+
+- `UtilityMeter` and `MeterReading` domain types and persistence.
+- Endpoints to register meters and record readings over time.
+- Basic consumption-between-readings calculations.
+
+## Phase 4 — Annual settlements
+
+- `AnnualSettlement` domain type: reconcile advance utility payments
+  against actual costs for a contract/year.
+- Whatever supporting data entry (e.g. per-property utility invoices) is
+  needed to compute actual costs — depends on answers from Phase 1's open
+  questions about how utilities are billed to the landlord.
+- Endpoints to generate/view a settlement for a tenant/year.
+
+## Phase 5 — Documents
+
+- `Document` domain type: metadata plus a reference to stored file
+  content (local disk to start; object storage if/when that's justified).
+- Attach documents to properties, apartments, tenants, contracts, or
+  settlements.
+- Endpoints to upload/list/download documents.
+
+## Phase 6 — UI
+
+- Decide on the frontend approach (see `architecture.md`) once there's
+  real API surface to build against.
+- Build views covering the workflows above: manage properties/tenants/
+  contracts, record payments and meter readings, view settlements,
+  manage documents.
+
+## Later / not yet scheduled
+
+- Tenant self-service access (view own contract/payments, submit meter
+  readings).
+- Notifications/reminders (e.g. upcoming payment due, contract expiring).
+- Authentication/authorization hardening beyond a single landlord user
+  (only relevant once there's more than one user role in practice).
+
+Do not start a later phase's work inside an earlier phase's PR just
+because it's convenient — land phases in order so each stays reviewable
+and the domain model has a chance to stabilize before more is built on
+top of it.

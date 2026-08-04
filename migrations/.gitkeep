@@ -1,0 +1,2 @@
+This directory will hold SQLx migrations (`sqlx migrate add <name>`) once
+the database schema design begins. Empty for now.
