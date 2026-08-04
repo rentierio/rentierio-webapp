@@ -2,18 +2,21 @@ import { execFile } from "node:child_process";
 import path from "node:path";
 import { promisify } from "node:util";
 
+import { DEV_DATABASE_URL } from "./devEnv";
+
 const execFileAsync = promisify(execFile);
 
 const repoRoot = path.resolve(import.meta.dirname, "..", "..", "..");
 
-// Hardcoded to match playwright.config.ts's API webServer exactly (which
-// itself always overrides DATABASE_URL, ignoring any ambient value) —
-// this must run against the very same database that API connects to, so
-// an inherited `process.env.DATABASE_URL` must never be allowed to win.
+// DATABASE_URL must match playwright.config.ts's API webServer exactly
+// (which itself always overrides DATABASE_URL, ignoring any ambient
+// value) — an inherited `process.env.DATABASE_URL` must never be allowed
+// to win, or this would provision users into a database the API never
+// reads from.
 const PROVISION_ENV = {
   ...process.env,
   APP_ENV: "development",
-  DATABASE_URL: "postgresql://tenant_dev:tenant_dev_password@127.0.0.1:5432/tenant_dev",
+  DATABASE_URL: DEV_DATABASE_URL,
 };
 
 /**

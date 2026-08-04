@@ -2,6 +2,8 @@ import path from "node:path";
 
 import { defineConfig, devices } from "@playwright/test";
 
+import { DEV_DATABASE_URL } from "./e2e/helpers/devEnv";
+
 const rootDir = import.meta.dirname;
 const repoRoot = path.resolve(rootDir, "..");
 
@@ -12,10 +14,12 @@ const API_URL = "http://127.0.0.1:8080";
 // .env.development.example / compose.dev.yml / .github/workflows/ci.yml.
 // The API never eagerly connects (see crates/db, `connect_lazy`), so
 // PostgreSQL does not need to actually be running for /health — only for
-// /ready, which these tests never depend on.
+// /ready, which these tests never depend on. DATABASE_URL is shared with
+// e2e/helpers/provisionUser.ts — see e2e/helpers/devEnv.ts for why that
+// must never drift.
 const API_ENV = {
   APP_ENV: "development",
-  DATABASE_URL: "postgresql://tenant_dev:tenant_dev_password@127.0.0.1:5432/tenant_dev",
+  DATABASE_URL: DEV_DATABASE_URL,
 };
 
 export default defineConfig({

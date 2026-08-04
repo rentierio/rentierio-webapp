@@ -68,21 +68,32 @@ describe("VerifyPage", () => {
     resolveVerify();
   });
 
-  it("verifies a valid token and redirects to /app", async () => {
-    fetchSpy = mockFetchRoutes({
-      ...unauthenticatedRefreshHandlers(),
-      [`${API_BASE_PATH}/auth/magic-link/verify`]: () =>
-        jsonResponse({
+  it("verifies a valid token exactly once and redirects to /app", async () => {
+    let verifyCallCount = 0;
+    fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === `${API_BASE_PATH}/auth/refresh`) {
+        return jsonResponse({}, 401);
+      }
+      if (url === `${API_BASE_PATH}/auth/magic-link/verify`) {
+        verifyCallCount += 1;
+        return jsonResponse({
           accessToken: "test-access-token",
           user: TEST_USER,
           workspace: TEST_WORKSPACE,
-        }),
+        });
+      }
+      throw new Error(`unexpected fetch to ${url}`);
     });
     window.location.hash = "token=a-valid-token";
     const { router } = renderApp("/auth/verify");
 
     await screen.findByRole("heading", { level: 1, name: "Přehled" });
     expect(router.state.location.pathname).toBe("/app");
+    // A magic-link token is single-use server-side — guards against a
+    // regression in the `hasStarted` ref that protects this from
+    // StrictMode's double-invoked effects in the real app.
+    expect(verifyCallCount).toBe(1);
   });
 
   it("shows the generic error, not the reason, when verification is rejected by the server", async () => {

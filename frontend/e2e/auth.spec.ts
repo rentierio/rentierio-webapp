@@ -3,7 +3,11 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 
-import { expectNoMagicLinkEmail, waitForMagicLinkUrl } from "./helpers/mailpit";
+import {
+  confirmMessageStillAbsent,
+  expectNoMagicLinkEmail,
+  waitForMagicLinkUrl,
+} from "./helpers/mailpit";
 import { provisionUser } from "./helpers/provisionUser";
 
 function uniqueEmail(prefix: string): string {
@@ -94,6 +98,11 @@ test.describe("magic-link authentication", () => {
     // address requested right afterwards must still be delivered normally.
     await requestMagicLinkViaUi(page, controlEmail);
     await waitForMagicLinkUrl(controlEmail);
+
+    // Re-check the original address now that the control email's arrival
+    // proves the pipeline was live throughout — closes the gap where a
+    // slow-but-real delivery could have landed after the first window.
+    await confirmMessageStillAbsent(unknownEmail);
   });
 
   test("visiting /app while unauthenticated redirects to /login", async ({ page }) => {

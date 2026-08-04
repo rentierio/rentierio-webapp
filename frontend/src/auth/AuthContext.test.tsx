@@ -16,6 +16,7 @@ function AuthProbe() {
       <p data-testid="status">{auth.status}</p>
       <p data-testid="email">{auth.user?.email ?? ""}</p>
       <button onClick={() => void auth.logout()}>logout</button>
+      <button onClick={() => void auth.completeMagicLinkLogin("a-token")}>login</button>
       <button
         onClick={() => {
           void auth.authenticatedFetch("/protected").then((response) => {
@@ -24,6 +25,18 @@ function AuthProbe() {
         }}
       >
         fetch
+      </button>
+      <button
+        onClick={() => {
+          void Promise.all([
+            auth.authenticatedFetch("/protected"),
+            auth.authenticatedFetch("/protected"),
+          ]).then(([first, second]) => {
+            setFetchStatus(`${first.status},${second.status}`);
+          });
+        }}
+      >
+        fetch-twice
       </button>
       <p data-testid="fetch-status">{fetchStatus}</p>
     </div>
@@ -83,7 +96,8 @@ describe("AuthContext", () => {
     );
   });
 
-  it("logout clears local session state even when the request itself fails", async () => {
+  it("logout calls the backend and clears local session state even when that request fails", async () => {
+    let logoutCallCount = 0;
     fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = typeof input === "string" ? input : input.toString();
       if (url === `${API_BASE_PATH}/auth/refresh`) {
@@ -93,6 +107,7 @@ describe("AuthContext", () => {
         return jsonResponse({ user: TEST_USER, workspace: TEST_WORKSPACE });
       }
       if (url === `${API_BASE_PATH}/auth/logout`) {
+        logoutCallCount += 1;
         throw new TypeError("network failure");
       }
       throw new Error(`unexpected fetch to ${url}`);
@@ -107,6 +122,76 @@ describe("AuthContext", () => {
     await waitFor(() =>
       expect(screen.getByTestId("status")).toHaveTextContent("unauthenticated"),
     );
+    expect(logoutCallCount).toBe(1);
+  });
+
+  it("does not let a slow, failed mount-time refresh clobber a session established by a concurrent magic-link login", async () => {
+    let resolveRefresh: (response: Response) => void = () => {};
+    const pendingRefresh = new Promise<Response>((resolve) => {
+      resolveRefresh = resolve;
+    });
+
+    fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === `${API_BASE_PATH}/auth/refresh`) {
+        return pendingRefresh;
+      }
+      if (url === `${API_BASE_PATH}/auth/magic-link/verify`) {
+        return jsonResponse({ accessToken: "tok-1", user: TEST_USER, workspace: TEST_WORKSPACE });
+      }
+      throw new Error(`unexpected fetch to ${url}`);
+    });
+
+    const user = userEvent.setup();
+    renderAuthProbe();
+
+    // Complete a magic-link login while the mount-time refresh is still
+    // in flight — this session must survive the refresh resolving later.
+    await user.click(screen.getByRole("button", { name: "login" }));
+    await waitFor(() => expect(screen.getByTestId("status")).toHaveTextContent("authenticated"));
+
+    resolveRefresh(jsonResponse({}, 401));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(screen.getByTestId("status")).toHaveTextContent("authenticated");
+  });
+
+  it("dedupes concurrent refresh attempts triggered by simultaneous 401s", async () => {
+    let refreshCallCount = 0;
+    let protectedCallCount = 0;
+
+    fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === `${API_BASE_PATH}/auth/refresh`) {
+        refreshCallCount += 1;
+        // Call 1 is the mount-time attempt (no cookie yet); call 2 is the
+        // single refresh the two concurrent 401s below should share.
+        return refreshCallCount === 1 ? jsonResponse({}, 401) : jsonResponse({ accessToken: "tok-2" });
+      }
+      if (url === `${API_BASE_PATH}/auth/me`) {
+        return jsonResponse({ user: TEST_USER, workspace: TEST_WORKSPACE });
+      }
+      if (url === "/protected") {
+        protectedCallCount += 1;
+        // The first two (concurrent, pre-refresh) calls 401; the retried
+        // calls after refreshing succeed.
+        return protectedCallCount <= 2 ? jsonResponse({}, 401) : jsonResponse({ ok: true });
+      }
+      throw new Error(`unexpected fetch to ${url}`);
+    });
+
+    const user = userEvent.setup();
+    renderAuthProbe();
+    await waitFor(() =>
+      expect(screen.getByTestId("status")).toHaveTextContent("unauthenticated"),
+    );
+
+    await user.click(screen.getByRole("button", { name: "fetch-twice" }));
+
+    await waitFor(() => expect(screen.getByTestId("fetch-status")).toHaveTextContent("200,200"));
+    // Without deduping, two concurrent 401s would each trigger their own
+    // refresh call, making this 3 (mount + two independent retries).
+    expect(refreshCallCount).toBe(2);
   });
 
   it("retries a single 401 exactly once, using a freshly refreshed token", async () => {

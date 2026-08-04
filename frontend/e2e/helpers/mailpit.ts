@@ -17,6 +17,14 @@ interface MailpitMessage {
   Text: string;
 }
 
+async function searchMessages(recipient: string): Promise<{ ID: string }[]> {
+  const searchResponse = await fetch(
+    `${MAILPIT_URL}/api/v1/search?query=${encodeURIComponent(`to:${recipient}`)}`,
+  );
+  const search = (await searchResponse.json()) as MailpitSearchResult;
+  return search.messages;
+}
+
 /**
  * Polls Mailpit's search API for the most recent message sent to
  * `recipient` and extracts the magic-link URL from its plain-text body.
@@ -31,11 +39,7 @@ export async function waitForMagicLinkUrl(
   const deadline = Date.now() + timeoutMs;
 
   while (Date.now() < deadline) {
-    const searchResponse = await fetch(
-      `${MAILPIT_URL}/api/v1/search?query=${encodeURIComponent(`to:${recipient}`)}`,
-    );
-    const search = (await searchResponse.json()) as MailpitSearchResult;
-    const latest = search.messages[0];
+    const latest = (await searchMessages(recipient))[0];
 
     if (latest) {
       const messageResponse = await fetch(`${MAILPIT_URL}/api/v1/message/${latest.ID}`);
@@ -53,18 +57,30 @@ export async function waitForMagicLinkUrl(
 }
 
 /**
- * Confirms no message arrives for `recipient` within `windowMs` — used to
- * assert the no-account-enumeration behavior (an unknown email address
- * gets the same generic response, but no actual email is sent).
+ * Confirms no message has arrived for `recipient` within `windowMs`. Used
+ * to assert the no-account-enumeration behavior (an unknown email address
+ * gets the same generic response, but no actual email is sent) — callers
+ * should follow this with a `confirmMessageStillAbsent` after separately
+ * proving the mail pipeline was live, since this window alone can't rule
+ * out delivery that was merely slower than `windowMs`.
  */
 export async function expectNoMagicLinkEmail(recipient: string, windowMs = 2_000): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, windowMs));
 
-  const searchResponse = await fetch(
-    `${MAILPIT_URL}/api/v1/search?query=${encodeURIComponent(`to:${recipient}`)}`,
-  );
-  const search = (await searchResponse.json()) as MailpitSearchResult;
-  if (search.messages.length > 0) {
+  if ((await searchMessages(recipient)).length > 0) {
+    throw new Error(`Expected no magic-link email to ${recipient}, but one was sent`);
+  }
+}
+
+/**
+ * A zero-wait re-check for `recipient`, meant to run only after some other
+ * message (e.g. a "control" email requested afterwards) has already been
+ * confirmed delivered — proving the mail pipeline was live in the
+ * intervening time, so this absence can't be explained by a stalled
+ * Mailpit/search API rather than a genuine "no email was sent".
+ */
+export async function confirmMessageStillAbsent(recipient: string): Promise<void> {
+  if ((await searchMessages(recipient)).length > 0) {
     throw new Error(`Expected no magic-link email to ${recipient}, but one was sent`);
   }
 }
