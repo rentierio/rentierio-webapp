@@ -52,6 +52,10 @@ jobs:
         uses: arduino/setup-task@v2
         with:
           version: "3.x"
+          # Not a repository secret — GITHUB_TOKEN is auto-provided per run.
+          # Without it this action calls the GitHub releases API
+          # unauthenticated to resolve "3.x", which can hit rate limits.
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Run Taskfile checks (fmt, lint, test, build)
         run: task ci

@@ -31,6 +31,12 @@ project intent, architecture, domain model, and roadmap docs.
   layer. Don't scatter `if production` checks through the codebase.
 - Never commit real `.env.*` files or secrets — only the `.env.*.example`
   templates.
+- If a task ever seems to target the wrong environment despite no `ENV=`
+  argument, check for an ambient `ENV` shell variable (some shells, e.g.
+  ksh, export one by default) — Go Task falls back to matching OS
+  environment variables when no CLI `ENV=value` is given, so an exported
+  `ENV` silently overrides the `dev` default. See the comment at the top
+  of `Taskfile.yml`.
 
 ## Rust style
 
@@ -50,6 +56,10 @@ project intent, architecture, domain model, and roadmap docs.
   (`task db:new -- <name>`). Never hand-edit an already-committed migration.
 - The application never runs migrations automatically at startup. Staging
   and production migrations are explicit, separate deployment actions.
+- `task db:migrate`/`task db:revert` against staging/production require
+  either interactive confirmation (type `yes`) or `CONFIRM=yes` for
+  non-interactive use (future CI/deployment automation) — see
+  `Taskfile.yml`'s `db:migrate`/`db:revert` tasks for the exact guard.
 
 ## Testing and validation
 

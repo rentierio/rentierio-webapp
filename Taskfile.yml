@@ -4,6 +4,16 @@
 # APP_ENV (development|staging|production) is what the Rust application
 # itself reads. ENV defaults to "dev" everywhere; staging and production
 # must always be selected explicitly, e.g. `task run ENV=staging`.
+#
+# Known footgun: Go Task falls back to an OS environment variable of the
+# same name when no CLI KEY=value is given for a var, and `ENV` happens to
+# be a real POSIX variable some shells (ksh/mksh) export on their own. If
+# your shell has `ENV` exported for an unrelated reason, every task here
+# silently picks that value up instead of defaulting to `dev`. Run `env |
+# grep ^ENV=` if a task ever seems to target the wrong environment
+# unexpectedly. This name is mandated by this project's environment model
+# and can't be changed to avoid the collision — this is a documentation
+# mitigation, not a code fix.
 
 version: "3"
 
@@ -129,7 +139,11 @@ tasks:
     desc: Start PostgreSQL and Mailpit for local development (compose.dev.yml). Development-only.
     deps: [_dev-only]
     cmds:
-      - docker compose -p rentierio-dev -f compose.dev.yml up -d
+      # --wait: block until both services report healthy, not just
+      # "started" — `task dev` runs db:migrate right after this, and a
+      # fresh PostgreSQL container isn't ready to accept connections the
+      # instant the process starts.
+      - docker compose -p rentierio-dev -f compose.dev.yml up -d --wait
 
   dev:down:
     desc: Stop development infrastructure without deleting PostgreSQL data. Development-only.
@@ -150,10 +164,11 @@ tasks:
       (future CI/deployment automation) — see CLAUDE.md.
     deps: [_check-env]
     cmds:
-      - |
-        set -euo pipefail
-        {{.DB_GUARD_AND_LOAD}}
-        sqlx migrate run --source migrations
+      - cmd: |
+          set -euo pipefail
+          {{.DB_GUARD_AND_LOAD}}
+          sqlx migrate run --source migrations
+        silent: true
     vars:
       DB_GUARD_AND_LOAD: &db-guard-and-load |
         APP_ENV="{{.APP_ENV}}"
@@ -181,7 +196,7 @@ tasks:
             fi
           fi
         fi
-        if [ -z "${DATABASE_URL:-}" ] && [ -f "$ENV_FILE" ]; then
+        if [ -z "${DATABASE_URL:-}" ] && [ -f "$ENV_FILE" ] && grep -qE '^DATABASE_URL=' "$ENV_FILE"; then
           DATABASE_URL="$(grep -E '^DATABASE_URL=' "$ENV_FILE" | tail -n1 | cut -d'=' -f2- | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//")"
         fi
         if [ -z "${DATABASE_URL:-}" ]; then
@@ -197,10 +212,11 @@ tasks:
       use — see CLAUDE.md.
     deps: [_check-env]
     cmds:
-      - |
-        set -euo pipefail
-        {{.DB_GUARD_AND_LOAD}}
-        sqlx migrate revert --source migrations
+      - cmd: |
+          set -euo pipefail
+          {{.DB_GUARD_AND_LOAD}}
+          sqlx migrate revert --source migrations
+        silent: true
     vars:
       DB_GUARD_AND_LOAD: *db-guard-and-load
 
