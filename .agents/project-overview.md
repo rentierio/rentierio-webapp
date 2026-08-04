@@ -49,14 +49,18 @@ A landlord can, through the application:
 
 ## What this repository is right now
 
-The application runtime and local development foundation: repository
-structure, a Rust Cargo workspace that compiles and runs, a Taskfile-driven
-workflow for development/staging/production configuration, `/health` and
-`/ready` endpoints backed by a real PostgreSQL connection pool, structured
-logging, CI, and these agent-facing docs. No domain logic, no database
-schema, no authentication, no UI. See `roadmap.md` for the intended
-build-out order and the root `README.md`/`CLAUDE.md` for the environment
-model and workflows.
+The application runtime and local development foundation, plus a React
+frontend foundation: repository structure, a Rust Cargo workspace that
+compiles and runs, a Taskfile-driven workflow for development/staging/
+production configuration, `/health` and `/ready` endpoints backed by a
+real PostgreSQL connection pool, structured logging, CI, a public landing
+page with placeholder login/registration pages and a future authenticated
+application shell under `/app` (connected to the real `/health`
+endpoint), and these agent-facing docs. No domain logic, no database
+schema, and no real authentication yet (the login/registration pages are
+presentation-only, with no route protection). See `roadmap.md` for the
+intended build-out order and the root `README.md`/`CLAUDE.md` for the
+environment model, frontend stack, and workflows.
 
 ## Non-goals (for now)
 

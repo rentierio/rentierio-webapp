@@ -71,10 +71,46 @@ project intent, architecture, domain model, and roadmap docs.
   unless you actually ran it — if the environment prevents running
   something, say so explicitly instead.
 
+## Frontend
+
+- Keep all frontend code under `frontend/`. It is a separate pnpm/Node
+  toolchain, not a JavaScript monorepo — do not introduce Turborepo, Nx,
+  multiple frontend packages, or move the Rust workspace to accommodate it.
+- Use pnpm (see `frontend/package.json`'s `packageManager` field for the
+  exact version) and commit `frontend/pnpm-lock.yaml`.
+- Use React, Vite, and strict TypeScript. Use Tailwind CSS rather than
+  another CSS framework. Use TanStack Router for routing and TanStack
+  Query for server state.
+- Do not add global client state (Redux, MobX, Zustand, or a hand-rolled
+  equivalent) before a concrete need justifies it.
+- Never put a secret in a `VITE_*` variable — all of them end up in the
+  built JavaScript bundle in plain text.
+- Keep the public layout (landing/login/register) and the application
+  layout (`/app`) as separate components. Don't merge them into one
+  conditional layout.
+- User-facing frontend text is Czech. Code, identifiers, comments, tests,
+  and technical documentation stay in English.
+- Prefer semantic HTML and accessible components (labels, visible focus,
+  keyboard operability) over ad-hoc `div`-based widgets.
+- Test user-visible behavior (Vitest/React Testing Library for
+  unit/component, Playwright for e2e against the real API and frontend),
+  not implementation details.
+- Update the committed screenshots under `docs/screenshots/` only for an
+  intentional visual change, via `task frontend:screenshots`.
+- Do not implement authentication, magic-link delivery, JWTs, refresh
+  sessions, logout, or route protection before the dedicated
+  authentication PR — see `.agents/roadmap.md`.
+- Do not fabricate business data (property/tenant/contract/payment
+  counts) or imply a capability that isn't actually implemented yet; use
+  neutral placeholders instead (e.g. "Zatím bez dat").
+
 ## Boundaries for this stage of the project
 
-- No authentication, no frontend code, no tenant-management business logic
-  or business database tables yet — those land in later, focused PRs.
+- No authentication yet, no tenant-management business logic or business
+  database tables — those land in later, focused PRs. The frontend's
+  login/registration pages are presentation-only.
 - No staging/production deployment configuration and no Caddy
   configuration in this repository; that belongs to a separate
-  infrastructure repository.
+  infrastructure repository. This includes serving the frontend's
+  production build (`frontend/dist/`) — how that happens in staging/
+  production is deferred to that repository.

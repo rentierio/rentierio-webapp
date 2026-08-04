@@ -11,14 +11,19 @@ today — rather than a general-purpose multi-tenant SaaS product.
 ## Status
 
 This repository currently contains the **application runtime and local
-development foundation**: a Rust workspace that builds and runs, a
-`/health` and `/ready` HTTP surface, structured logging, a PostgreSQL
-connection pool, and a Taskfile-driven workflow for development, staging,
-and production configuration. There is still no authentication, no
-frontend, and no tenant-management business logic or schema. See
+development foundation** plus a **React frontend foundation**: a Rust
+workspace that builds and runs, a `/health` and `/ready` HTTP surface,
+structured logging, a PostgreSQL connection pool, a Taskfile-driven
+workflow for development, staging, and production configuration, and a
+public landing page with placeholder login/registration pages and a
+future authenticated application shell under `/app`. There is still no
+authentication (the login/registration pages are presentation-only) and
+no tenant-management business logic or schema. See
 [`.agents/roadmap.md`](./.agents/roadmap.md) for what comes next.
 
-## Planned technology stack
+## Technology stack
+
+Backend:
 
 - **Language**: Rust
 - **Async runtime**: [Tokio](https://tokio.rs/)
@@ -28,8 +33,17 @@ frontend, and no tenant-management business logic or schema. See
 - **Serialization**: [Serde](https://serde.rs/)
 - **Logging**: [`tracing`](https://github.com/tokio-rs/tracing)
 
-Frontend approach is not yet decided — see
-[`.agents/architecture.md`](./.agents/architecture.md).
+Frontend (see the [Frontend](#frontend) section below and
+[`.agents/architecture.md`](./.agents/architecture.md) for the rationale):
+
+- **Language**: TypeScript (strict mode)
+- **UI**: [React](https://react.dev/)
+- **Build tool**: [Vite](https://vite.dev/)
+- **Styling**: [Tailwind CSS](https://tailwindcss.com/)
+- **Routing**: [TanStack Router](https://tanstack.com/router) (code-based)
+- **Server state**: [TanStack Query](https://tanstack.com/query)
+- **Testing**: [Vitest](https://vitest.dev/) + React Testing Library
+  (unit/component), [Playwright](https://playwright.dev/) (e2e, Chromium)
 
 ## Repository structure
 
@@ -39,6 +53,8 @@ crates/
   db/             PostgreSQL access: connection pool, readiness check
   api/            HTTP server (Axum): config, routing, entrypoint binary
 migrations/       SQL migrations (SQLx)
+frontend/         React/TypeScript/Vite frontend (see "Frontend" below)
+docs/screenshots/ reproducible Playwright screenshots for PR review
 .agents/          project docs written for AI coding agents (and humans)
 Taskfile.yml      standard workflow entry point (task run, task dev, ...)
 compose.dev.yml   development-only PostgreSQL and Mailpit
@@ -58,6 +74,10 @@ Dockerfile        multi-stage build for the `api` binary
 - [SQLx CLI](https://github.com/launchbadge/sqlx/tree/main/sqlx-cli) for
   migrations: `cargo install sqlx-cli --no-default-features --features
   rustls,postgres`.
+- Node.js LTS (22.x) and [pnpm](https://pnpm.io/) for the frontend (see
+  `frontend/package.json`'s `packageManager` field for the exact pinned
+  pnpm version). Corepack (bundled with Node) can install that exact
+  version automatically: `corepack enable`.
 
 ## Environment model
 
@@ -97,16 +117,21 @@ production. Two related variables describe them:
 
 ```sh
 cp .env.development.example .env.development
-task dev:up       # start PostgreSQL and Mailpit (compose.dev.yml)
-task db:migrate    # apply SQLx migrations
-task run           # run the API
+task dev:up          # start PostgreSQL and Mailpit (compose.dev.yml)
+task db:migrate      # apply SQLx migrations
+task run             # run the API
+task frontend:install  # first time only
+task frontend:dev    # run the Vite dev server, in another terminal
 ```
 
 These use `ENV=dev` (`APP_ENV=development`) by default — no flags needed.
-`task dev` runs the same sequence in one step.
+`task dev` runs the backend's part of this sequence (`dev:up`,
+`db:migrate`, `run`) in one step; the frontend dev server is started
+separately (see [Frontend](#frontend) below for why).
 
 Local addresses:
 
+- Frontend (Vite dev server): <http://127.0.0.1:3000>
 - API: <http://127.0.0.1:8080> (`/health`, `/ready`)
 - PostgreSQL: `127.0.0.1:5432` (`tenant_dev` / `tenant_dev_password` /
   `tenant_dev` — matches `.env.development.example`)
@@ -147,6 +172,86 @@ repository.
 - `GET /ready` — readiness. Runs a short-timeout `SELECT 1` against
   PostgreSQL; returns `200` when reachable, `503` (with a generic JSON
   error body, never SQL/connection internals) otherwise.
+
+## Frontend
+
+`frontend/` is a React + TypeScript + Vite application — see the stack
+list above. It is a separate toolchain (pnpm/Node) from the Rust
+workspace, not a monorepo package manager or build orchestrator; the two
+are wired together only through the Taskfile and, in development, Vite's
+dev-server proxy.
+
+### Route structure
+
+```
+/          Public landing page
+/login     Login placeholder (presentation-only, no backend calls)
+/register  Test-registration placeholder (presentation-only)
+/app       Application dashboard placeholder
+/*         Not-found page
+```
+
+`/`, `/login`, and `/register` share a public layout (header with
+desktop/mobile navigation, footer). `/app` uses a separate application
+layout (sidebar, mobile navigation, header) and is its own top-level
+route — not nested under the public layout — so a future authentication
+PR can wrap that one route with a protection check and cover every
+current and future `/app/*` page without reorganizing anything. **No
+route protection exists yet**; `/app` is reachable by anyone, same as
+every other route, until that PR lands.
+
+### API access and the `/api` proxy
+
+The frontend never talks to a hardcoded backend hostname. It always
+requests same-origin `/api/*` paths; in development, Vite's dev server
+(`frontend/vite.config.ts`) proxies `/api/*` to the real Rust API at
+`http://127.0.0.1:8080`, stripping the `/api` prefix (`/api/health` →
+`/health`). A future infrastructure repository is expected to provide the
+equivalent same-origin behavior in staging/production via a reverse
+proxy — the Rust API itself is never changed just to suit the frontend.
+The dashboard's health status uses this to call the real `/health`
+endpoint (never `/ready` — that stays an operational signal, not a
+user-facing one) through [TanStack Query](https://tanstack.com/query).
+
+An optional `VITE_API_BASE_PATH` variable (default `/api`) can override
+the path prefix. Like all `VITE_*` variables, it ends up in the built
+JavaScript bundle in plain text — never put a secret in it.
+
+### Local development, tests, and screenshots
+
+```sh
+task frontend:install      # install dependencies (pnpm, frozen lockfile)
+task frontend:dev          # Vite dev server at http://127.0.0.1:3000
+task frontend:typecheck    # tsc, no emit
+task frontend:lint         # ESLint
+task frontend:test         # Vitest (unit/component), once, not watch mode
+task frontend:build        # production build → frontend/dist/
+task frontend:e2e          # Playwright smoke tests (Chromium)
+task frontend:screenshots  # regenerate docs/screenshots/pr-3/*.png
+```
+
+`frontend:e2e` and `frontend:screenshots` start both the real Rust API
+and the real Vite dev server themselves (see
+`frontend/playwright.config.ts`) — no mocked backend, and no PostgreSQL
+needed, since they only depend on `/health`. Update the committed
+screenshots only when a change is an intentional visual change; running
+`task frontend:screenshots` regenerates all five from the current code.
+
+### Current limitations (by design)
+
+- No authentication, no working login/registration, no protected routes,
+  no user accounts. The login and registration pages are a presentation
+  foundation for a dedicated future authentication PR (passwordless email
+  login, JWTs, refresh sessions, logout) — see
+  [`.agents/roadmap.md`](./.agents/roadmap.md).
+- No tenant-management business data or UI yet; the `/app` dashboard
+  shows only neutral placeholders (e.g. "Zatím bez dat"), never
+  fabricated counts.
+- No production frontend serving in this repository. `task
+  frontend:build` produces a standard static build in `frontend/dist/`
+  (not committed); how that gets served in staging/production (Caddy, a
+  static container, bundled into another deployment image) is deferred to
+  the separate infrastructure repository.
 
 ## Docker image
 

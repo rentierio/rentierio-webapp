@@ -23,6 +23,38 @@ priorities shift — a stale roadmap misleads more than no roadmap.
   (`.env.staging.example`, `.env.production.example`) and safety rules —
   not deployed. No authentication, no frontend, no business schema.
 
+## Phase 0.75 — Frontend foundation (done)
+
+- React + TypeScript (strict) + Vite + Tailwind CSS frontend under
+  `frontend/`, routed with TanStack Router (code-based) and using
+  TanStack Query for server state.
+- Public landing page, login and registration placeholders
+  (presentation-only — no backend calls, no persistence, no session),
+  and an `/app` application shell with a dashboard placeholder
+  connected to the real `/health` endpoint via a Vite dev-server proxy.
+- `/app` is its own top-level route (not nested under the public
+  layout) so a future authentication PR can wrap it with a protection
+  check without reorganizing routes. No route protection, no
+  authentication, no business data yet.
+- Vitest/React Testing Library unit/component tests and Playwright e2e
+  smoke tests running against the real Rust API; reproducible PR
+  screenshots (`task frontend:screenshots`).
+- Frontend tasks wired into `Taskfile.yml` and CI (`task ci` plus a
+  separate Playwright job). No production frontend serving — deferred
+  to the infrastructure repository, same as staging/production Compose
+  and Caddy configuration for the API.
+
+## Phase 0.9 — Authentication (next)
+
+- Passwordless email login as a complete vertical slice across the
+  stack: PostgreSQL migrations, Rust API endpoints, email delivery
+  through Mailpit in development, short-lived JWT access tokens,
+  long-lived revocable refresh sessions, logout, protected `/app`
+  routes, and the real React login flow (replacing Phase 0.75's
+  placeholder).
+- Still no tenant-management business logic — this phase is only about
+  who can access the application, not what they can do in it.
+
 ## Phase 1 — Core domain model
 
 - Nail down the open questions in `domain-overview.md` with the user.
@@ -65,8 +97,9 @@ priorities shift — a stale roadmap misleads more than no roadmap.
 
 ## Phase 6 — UI
 
-- Decide on the frontend approach (see `architecture.md`) once there's
-  real API surface to build against.
+- The frontend approach and application shell are already decided and
+  built (Phase 0.75, `architecture.md`) — this phase extends them, it
+  does not choose a stack from scratch.
 - Build views covering the workflows above: manage properties/tenants/
   contracts, record payments and meter readings, view settlements,
   manage documents.

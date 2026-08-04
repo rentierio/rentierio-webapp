@@ -14,15 +14,19 @@ this repository. Read these files before making non-trivial changes.
 ## Current state
 
 As of this commit, the repository has an **application runtime and local
-development foundation**: a Rust Cargo workspace that builds, lints, and
-runs a real HTTP server with `/health` and `/ready`, structured logging,
-typed configuration for three environments, and a PostgreSQL connection
-pool. See the root [`README.md`](../README.md) for the environment model
-and local development workflow, and [`CLAUDE.md`](../CLAUDE.md) for
-repository-wide rules — this document set doesn't repeat either. No domain
-model, no database schema, no authentication, and no UI exist yet. Do not
-assume any of that has been started — check the crates directly rather
-than inferring from this document set.
+development foundation** plus a **React frontend foundation**: a Rust
+Cargo workspace that builds, lints, and runs a real HTTP server with
+`/health` and `/ready`, structured logging, typed configuration for three
+environments, a PostgreSQL connection pool, and (under `frontend/`) a
+public landing page, presentation-only login/registration placeholders,
+and an `/app` application shell with a dashboard connected to the real
+`/health` endpoint. See the root [`README.md`](../README.md) for the
+environment model, frontend stack, and local development workflow, and
+[`CLAUDE.md`](../CLAUDE.md) for repository-wide rules — this document set
+doesn't repeat either. No domain model, no database schema, and no real
+authentication exist yet (no route protection, no sessions). Do not
+assume anything beyond that has been started — check the crates and
+`frontend/` directly rather than inferring from this document set.
 
 ## How to use these docs
 
