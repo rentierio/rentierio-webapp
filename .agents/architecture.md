@@ -229,9 +229,10 @@ Points worth knowing when touching this code:
   transaction that checks it's still active; archiving a property takes
   `FOR UPDATE`. This closes the window where a property could be
   archived concurrently with a unit being added to it.
-- Db functions that don't need transaction semantics are generic over
-  `PgExecutor` so they work against either a pool or an open transaction
-  without duplicating logic.
+- The crate-private insert helpers backing `create_with_units` and unit
+  creation are generic over `PgExecutor` so the same code runs against
+  either a pool or an open transaction without duplicating logic; the
+  public repository functions all take `&PgPool` directly.
 
 ## What not to build yet
 

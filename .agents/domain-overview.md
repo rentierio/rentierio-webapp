@@ -13,8 +13,8 @@ unimplemented parts as a starting point to refine, not a locked spec.
   and may contain one or more rentable units. *Implemented.*
 - **Rentable Unit** (implemented as `Unit`; earlier drafts of this doc
   called it "Apartment") — a rentable unit within a property: one of
-  apartment/house/room/garage/commercial/other, with a floor, optional
-  size, and (eventually) its own utility meters. Not every property
+  apartment/house/room/garage/commercial/other, with an optional floor
+  and size, and (eventually) its own utility meters. Not every property
   necessarily has multiple units (a single-unit property is still a
   property with one unit). *Implemented — but never with a tenant
   reference; see the rule below.*

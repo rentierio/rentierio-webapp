@@ -248,8 +248,8 @@ just application-level checks.
 From `/app/properties`, a 5-step wizard creates a property together with
 any number of initial units in one atomic transaction: basic info
 (internal name, optional note) → address (defaults to Czechia) → how many
-units, if any, to configure now → per-unit details (name, type, floor,
-optional size) → review and save. Properties and units can later be
+units, if any, to configure now → per-unit details (name, type, optional
+floor and size) → review and save. Properties and units can later be
 viewed, edited, and archived (never physically deleted) from the
 property detail page; archiving a property with active units requires
 an explicit confirmation to also archive them.

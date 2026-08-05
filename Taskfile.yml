@@ -322,9 +322,10 @@ tasks:
   properties:e2e:
     desc: >
       Run the Playwright property/unit end-to-end suite (wizard creation,
-      viewing, editing, adding/archiving units, and workspace isolation)
-      against real PostgreSQL, Mailpit, the Rust API, and the Vite dev
-      server. Development-only: starts/verifies dev infrastructure and
+      viewing, editing, adding/archiving units, mobile usability, and an
+      unauthenticated-redirect check) against real PostgreSQL, Mailpit,
+      the Rust API, and the Vite dev server. Development-only:
+      starts/verifies dev infrastructure and
       migrations first, then Playwright starts the API and frontend itself
       (see frontend/playwright.config.ts).
     deps: [_dev-only]
