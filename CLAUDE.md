@@ -61,6 +61,27 @@ project intent, architecture, domain model, and roadmap docs.
   non-interactive use (future CI/deployment automation) — see
   `Taskfile.yml`'s `db:migrate`/`db:revert` tasks for the exact guard.
 
+## Properties and units
+
+The first tenant-management domain slice (`.agents/roadmap.md`'s Phase
+1a) — see `.agents/domain-overview.md` for the full entity model. Two
+rules from this slice apply to all future work in this area, not just
+its initial implementation:
+
+- A rentable unit must never directly reference a current tenant. A
+  person connects to a unit through Person → Rental Contract → Unit, not
+  a foreign key on the unit itself — this stays true once `Tenant` and
+  `RentalContract` land in Phase 1b. A unit's "current tenant" is always
+  derived by querying active contracts, never stored on the unit.
+- Every property and unit query must constrain the authenticated
+  workspace ID explicitly in the SQL (never `WHERE id = $1` alone).
+  Cross-workspace access must return 404, never 403 — matching the
+  database-level guarantee from the `units(property_id, workspace_id) →
+  properties(id, workspace_id)` composite foreign key.
+- Properties and units are archived, never physically deleted. Statuses
+  and unit types are string-backed enums with stable English identifiers
+  in backend/DB; Czech labels exist only in the frontend.
+
 ## Testing and validation
 
 - Add tests for new behavior. Prefer a real PostgreSQL instance
@@ -102,17 +123,20 @@ project intent, architecture, domain model, and roadmap docs.
   `README.md`'s "Authentication" section and `.agents/architecture.md`.
   Do not reimplement or bypass it (e.g. no new unauthenticated way to
   reach `/app`, no client-side persistence of the access token).
-- Do not fabricate business data (property/tenant/contract/payment
-  counts) or imply a capability that isn't actually implemented yet; use
-  neutral placeholders instead (e.g. "Zatím bez dat").
+- Do not fabricate business data (tenant/contract/payment counts, or any
+  property/unit data beyond what the API actually returned) or imply a
+  capability that isn't actually implemented yet; use neutral
+  placeholders instead (e.g. "Zatím bez dat").
 
 ## Boundaries for this stage of the project
 
-- Authentication exists, but no tenant-management business logic or
-  business database tables yet — those land in later, focused PRs. There
-  is still no public self-registration; `/register` remains a
-  presentation-only placeholder, and every user is created via the
-  `provision_user` administrative binary.
+- Authentication and property/rentable-unit management exist (see
+  "Properties and units" above), but no `Tenant`, `RentalContract`,
+  `Payment`, utility meter, settlement, or document data/tables yet —
+  those land in later, focused PRs (`.agents/roadmap.md`'s Phase 1b
+  onward). There is still no public self-registration; `/register`
+  remains a presentation-only placeholder, and every user is created via
+  the `provision_user` administrative binary.
 - No staging/production deployment configuration and no Caddy
   configuration in this repository; that belongs to a separate
   infrastructure repository. This includes serving the frontend's

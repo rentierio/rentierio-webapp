@@ -70,13 +70,37 @@ priorities shift — a stale roadmap misleads more than no roadmap.
 
 ## Phase 1 — Core domain model
 
+### Phase 1a — Properties and rentable units (done)
+
+- `Property` and `Unit` (rentable unit — apartment/house/room/garage/
+  commercial/other) domain types in `domain`, with authoritative
+  validation (status, address, unit type, floor, area); the frontend's
+  Zod schemas mirror these only for UX, never as the source of truth.
+- PostgreSQL schema for `properties` and `units`, including a composite
+  foreign key (`units(property_id, workspace_id) → properties(id,
+  workspace_id)`) that enforces workspace isolation at the database
+  level, not just in application code.
+- REST endpoints to atomically create a property with its initial units,
+  and to list/view/update/archive properties and units — all explicitly
+  scoped to the authenticated workspace. Archival is the only
+  "deletion": no physical delete, ever.
+- A React property-creation wizard (basic info → address → unit count →
+  per-unit configuration → review) plus properties list/detail/edit and
+  unit add/edit pages, wired into `/app`.
+- Still no `Tenant`, `RentalContract`, or any link between a unit and a
+  person — see Phase 1b below and the "A rentable unit must never
+  directly reference a current tenant" rule in `CLAUDE.md`.
+
+### Phase 1b — Tenants and rental contracts (not started)
+
 - Nail down the open questions in `domain-overview.md` with the user.
-- Model `Property`, `Apartment`, `Tenant`, `RentalContract` in `domain`
-  with their invariants (e.g. non-overlapping contracts per apartment).
-- Design and write the initial PostgreSQL schema/migrations for these
-  entities; basic repository CRUD in `db`.
-- Minimal `api` endpoints to create/list/view properties, apartments,
-  tenants, and contracts — enough to exercise the model end-to-end.
+- Model `Tenant` and `RentalContract` in `domain`, linking a person to a
+  unit through a contract — never a direct unit → tenant reference —
+  with their invariants (e.g. non-overlapping contracts per unit).
+- Design and write the PostgreSQL schema/migrations for these entities;
+  repository CRUD in `db`.
+- Minimal `api`/UI to create/list/view tenants and contracts — enough to
+  exercise the model end-to-end.
 
 ## Phase 2 — Payments and arrears
 

@@ -11,15 +11,17 @@ today — rather than a general-purpose multi-tenant SaaS product.
 ## Status
 
 This repository currently contains the **application runtime and local
-development foundation**, a **React frontend foundation**, and
-**passwordless magic-link authentication**: a Rust workspace that builds
-and runs, a `/health` and `/ready` HTTP surface, structured logging, a
-PostgreSQL connection pool, a Taskfile-driven workflow for development,
-staging, and production configuration, a public landing page, a working
-login flow (magic-link email → verify → session), and an authenticated
-`/app` shell. There is still no tenant-management business logic or
-schema, and no public self-registration — see
-[`Authentication`](#authentication) below for what exists and
+development foundation**, a **React frontend foundation**,
+**passwordless magic-link authentication**, and **property and rentable
+unit management**: a Rust workspace that builds and runs, a `/health` and
+`/ready` HTTP surface, structured logging, a PostgreSQL connection pool, a
+Taskfile-driven workflow for development, staging, and production
+configuration, a public landing page, a working login flow (magic-link
+email → verify → session), an authenticated `/app` shell, and a wizard to
+create properties with their rentable units. There is still no tenant,
+rental contract, payment, utility meter, settlement, or document data, and
+no public self-registration — see [`Authentication`](#authentication) and
+[`Properties and units`](#properties-and-units) below for what exists and
 [`.agents/roadmap.md`](./.agents/roadmap.md) for what comes next.
 
 ## Technology stack
@@ -47,6 +49,9 @@ Frontend (see the [Frontend](#frontend) section below and
 - **Styling**: [Tailwind CSS](https://tailwindcss.com/)
 - **Routing**: [TanStack Router](https://tanstack.com/router) (code-based)
 - **Server state**: [TanStack Query](https://tanstack.com/query)
+- **Forms**: [React Hook Form](https://react-hook-form.com/) +
+  [Zod](https://zod.dev/) (validation there is UX-only; the API is the
+  authoritative validator)
 - **Testing**: [Vitest](https://vitest.dev/) + React Testing Library
   (unit/component), [Playwright](https://playwright.dev/) (e2e, Chromium)
 
@@ -156,8 +161,10 @@ Other useful tasks: `task fmt`, `task lint`, `task test`, `task build`,
 `task db:revert`, `task db:new -- <name>`, `task auth:provision-user`,
 `task test:integration` (Rust tests requiring real PostgreSQL/Mailpit),
 `task auth:e2e` (the full Playwright login flow — see
-[Authentication](#authentication)). Run `task --list-all` for the full
-list with descriptions.
+[Authentication](#authentication)), `task properties:test` and `task
+properties:e2e` (backend and Playwright coverage for properties/units —
+see [Properties and units](#properties-and-units)). Run `task
+--list-all` for the full list with descriptions.
 
 ### Alternative environments
 
@@ -226,6 +233,36 @@ rather than reading the token out of the database. `task test:integration`
 runs the `#[ignore]`-gated Rust tests (repository tests, a real-SMTP
 mailer test) that also need PostgreSQL/Mailpit.
 
+## Properties and units
+
+The first tenant-management domain slice: landlords manage **properties**
+(a building or plot, with an address) and each property's **rentable
+units** (apartment/house/room/garage/commercial/other — never called
+"tenants"; a person will connect to a unit through a future rental
+contract, not in this slice). Every property and unit is scoped to the
+authenticated user's workspace; cross-workspace access returns `404`, and
+the database itself enforces this via a composite foreign key
+(`units(property_id, workspace_id) → properties(id, workspace_id)`), not
+just application-level checks.
+
+From `/app/properties`, a 5-step wizard creates a property together with
+any number of initial units in one atomic transaction: basic info
+(internal name, optional note) → address (defaults to Czechia) → how many
+units, if any, to configure now → per-unit details (name, type, floor,
+optional size) → review and save. Properties and units can later be
+viewed, edited, and archived (never physically deleted) from the
+property detail page; archiving a property with active units requires
+an explicit confirmation to also archive them.
+
+Local testing: `task properties:e2e` runs the full Playwright wizard
+flow (creation, viewing, editing, adding/archiving units, and an
+unauthenticated-redirect check) against real PostgreSQL, the API, and the
+Vite dev server — same prerequisites as `auth:e2e`. `task
+properties:test` runs the backend counterpart: domain validation tests,
+the db crate's repository tests, and the api crate's HTTP-level
+integration suite (the latter two need PostgreSQL — see `task
+test:integration`).
+
 ## Frontend
 
 `frontend/` is a React + TypeScript + Vite application — see the stack
@@ -237,13 +274,19 @@ dev-server proxy.
 ### Route structure
 
 ```
-/                   Public landing page
-/login              Real login form (requests a magic link)
-/login/check-email  Generic "check your email" confirmation
-/auth/verify        Verifies the magic-link token, establishes a session
-/register           Test-access placeholder (still presentation-only)
-/app                Authenticated application dashboard
-/*                  Not-found page
+/                                      Public landing page
+/login                                 Real login form (requests a magic link)
+/login/check-email                     Generic "check your email" confirmation
+/auth/verify                           Verifies the magic-link token, establishes a session
+/register                              Test-access placeholder (still presentation-only)
+/app                                   Authenticated application dashboard
+/app/properties                        Properties list
+/app/properties/new                    Property creation wizard
+/app/properties/:propertyId            Property detail (units, archive)
+/app/properties/:propertyId/edit       Edit property
+/app/properties/:propertyId/units/new  Add a unit to a property
+/app/units/:unitId/edit                Edit a unit
+/*                                     Not-found page
 ```
 
 `/`, `/login`, `/login/check-email`, `/auth/verify`, and `/register`
@@ -284,8 +327,9 @@ task frontend:lint         # ESLint
 task frontend:test         # Vitest (unit/component), once, not watch mode
 task frontend:build        # production build → frontend/dist/
 task frontend:e2e          # Playwright smoke tests (Chromium)
-task frontend:screenshots  # regenerate docs/screenshots/pr-4/*.png
+task frontend:screenshots  # regenerate docs/screenshots/pr-5/*.png
 task auth:e2e              # full Playwright login flow (see Authentication)
+task properties:e2e        # full Playwright property/unit wizard flow
 ```
 
 `frontend:e2e` starts both the real Rust API and the real Vite dev server
@@ -300,9 +344,11 @@ change.
 
 ### Current limitations (by design)
 
-- No tenant-management business data or UI yet; the `/app` dashboard
-  shows only neutral placeholders (e.g. "Zatím bez dat"), never
-  fabricated counts.
+- No tenant, rental contract, payment, utility meter, settlement, or
+  document data or UI yet — only properties and rentable units (see
+  [Properties and units](#properties-and-units)). The `/app` dashboard
+  still shows only neutral placeholders (e.g. "Zatím bez dat") for
+  anything beyond that, never fabricated counts.
 - No public self-registration; `/register` remains a presentation-only
   placeholder. Every user is created via the `provision_user`
   administrative binary — see [Authentication](#authentication).
