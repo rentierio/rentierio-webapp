@@ -1,0 +1,55 @@
+/**
+ * Money is always an integer count of minor units on the wire (haléře for
+ * CZK — see CLAUDE.md's "money as integer minor units, never floats" rule
+ * and `crates/domain/src/rental_contract.rs`'s `MAX_AMOUNT_MINOR`). These
+ * two functions are the only place the frontend converts between that
+ * integer and the decimal string a human types or reads — both work on
+ * strings/integers throughout, never via `parseFloat`/division, so a typed
+ * amount can never drift by a cent through binary floating-point rounding.
+ */
+
+const MINOR_UNITS_PER_MAJOR = 100;
+
+/**
+ * Parses a decimal amount (accepts both "," and "." as the decimal
+ * separator, per Czech typing conventions) into an integer count of minor
+ * units. Returns `null` for anything that isn't a plain non-negative
+ * decimal with at most two fractional digits — callers treat `null` as "not
+ * a valid amount" (e.g. a Zod `.refine`), not as zero.
+ */
+export function parseMoneyToMinor(input: string): number | null {
+  const trimmed = input.trim().replace(",", ".");
+  if (!/^\d+(\.\d{1,2})?$/.test(trimmed)) {
+    return null;
+  }
+  const [wholePart, fractionalPart = ""] = trimmed.split(".");
+  const paddedFractional = fractionalPart.padEnd(2, "0");
+  const minor = Number.parseInt(wholePart + paddedFractional, 10);
+  return Number.isSafeInteger(minor) ? minor : null;
+}
+
+/**
+ * Formats an integer count of minor units back into a "whole,fractional"
+ * decimal string (e.g. `145000` -> `"1450,00"`) for display and for
+ * pre-filling an edit form — the inverse of `parseMoneyToMinor`.
+ */
+export function formatMinorAsMoney(minor: number): string {
+  const wholePart = Math.trunc(minor / MINOR_UNITS_PER_MAJOR);
+  const fractionalPart = Math.abs(minor % MINOR_UNITS_PER_MAJOR)
+    .toString()
+    .padStart(2, "0");
+  return `${wholePart},${fractionalPart}`;
+}
+
+/**
+ * Formats an integer count of minor units as a display amount with a
+ * thousands-separated whole part and a currency suffix (e.g. `145000000`,
+ * `"CZK"` -> `"1 450 000,00 Kč"`) — used wherever a contract's financial
+ * terms are shown read-only (review step, contract detail/list).
+ */
+export function formatMoney(minor: number, currencyCode: string): string {
+  const [wholePart, fractionalPart] = formatMinorAsMoney(minor).split(",");
+  const withThousands = (wholePart ?? "").replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+  const suffix = currencyCode === "CZK" ? "Kč" : currencyCode;
+  return `${withThousands},${fractionalPart} ${suffix}`;
+}
