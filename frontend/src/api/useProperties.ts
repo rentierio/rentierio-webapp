@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 
+import type { ApiRequestError, PropertySummary } from "@/api/properties";
 import { fetchProperties, propertyKeys } from "@/api/properties";
 import { useAuth } from "@/auth/AuthContext";
 
@@ -7,7 +8,7 @@ import { useAuth } from "@/auth/AuthContext";
  * list page. */
 export function useProperties() {
   const { authenticatedFetch } = useAuth();
-  return useQuery({
+  return useQuery<{ properties: PropertySummary[] }, ApiRequestError>({
     queryKey: propertyKeys.lists(),
     queryFn: ({ signal }) => fetchProperties(authenticatedFetch, signal),
   });

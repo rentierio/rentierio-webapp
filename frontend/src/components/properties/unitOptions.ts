@@ -39,7 +39,10 @@ export function formatFloor(floorNumber: number | null, floorLabel: string | nul
     return floorLabel;
   }
   if (floorNumber !== null) {
-    return String(floorNumber);
+    // No custom label was given — show the raw number with enough
+    // context ("Patro 0") that it doesn't read as an unrelated stray
+    // digit next to the unit type.
+    return `Patro ${floorNumber}`;
   }
   return null;
 }
