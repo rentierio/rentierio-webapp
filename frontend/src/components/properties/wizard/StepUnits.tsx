@@ -12,6 +12,7 @@ import { FLOOR_SHORTCUTS, UNIT_TYPE_OPTIONS } from "@/components/properties/unit
 import {
   createDefaultUnit,
   MAX_WIZARD_UNIT_COUNT,
+  nextDefaultUnitName,
   type UnitDraft,
 } from "@/components/properties/wizard/wizardModel";
 import { unitsStepSchema } from "@/components/properties/wizard/wizardSchemas";
@@ -167,7 +168,13 @@ export function StepUnits({
           type="button"
           variant="secondary"
           disabled={fields.length >= MAX_WIZARD_UNIT_COUNT}
-          onClick={() => append(createDefaultUnit(fields.length))}
+          onClick={() => {
+            const existingNames = getValues("units").map((unit) => unit.name);
+            append({
+              ...createDefaultUnit(fields.length),
+              name: nextDefaultUnitName(existingNames),
+            });
+          }}
         >
           Přidat jednotku
         </Button>

@@ -290,6 +290,37 @@ describe("PropertyWizardPage", () => {
     expect(screen.getByRole("spinbutton", { name: "Počet jednotek" })).toHaveValue(1);
   });
 
+  it("never assigns a newly added unit a name that duplicates a remaining one", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      [`${API_BASE_PATH}/auth/refresh`]: { POST: authenticatedSessionHandlers()[`${API_BASE_PATH}/auth/refresh`] },
+      [`${API_BASE_PATH}/auth/me`]: { GET: authenticatedSessionHandlers()[`${API_BASE_PATH}/auth/me`] },
+    });
+    const user = userEvent.setup();
+    renderApp("/app/properties/new");
+
+    await fillBasicInfoStep(user);
+    await fillAddressStep(user);
+
+    await screen.findByRole("heading", { name: "Počet jednotek" });
+    await user.click(screen.getByLabelText("Zadat počet jednotek"));
+    await user.clear(screen.getByRole("spinbutton", { name: "Počet jednotek" }));
+    await user.type(screen.getByRole("spinbutton", { name: "Počet jednotek" }), "3");
+    await user.click(screen.getByRole("button", { name: "Pokračovat" }));
+
+    // Starts as "Byt 1"/"Byt 2"/"Byt 3". Removing the first, then adding a
+    // new one, must never reproduce "Byt 3" — plain index-based naming
+    // would, since the array shrinks to length 2 before the append.
+    await screen.findByRole("heading", { name: "Jednotky" });
+    await user.click(screen.getByRole("button", { name: "Odebrat jednotku 1" }));
+    await user.click(screen.getByRole("button", { name: "Přidat jednotku" }));
+
+    const names = screen
+      .getAllByLabelText("Název jednotky")
+      .map((input) => (input as HTMLInputElement).value);
+    expect(names).toEqual(["Byt 2", "Byt 3", "Byt 1"]);
+    expect(new Set(names).size).toBe(names.length);
+  });
+
   it("warns before leaving the wizard once data has been entered, and lets the user stay", async () => {
     fetchSpy = mockFetchRoutesByMethod({
       [`${API_BASE_PATH}/auth/refresh`]: { POST: authenticatedSessionHandlers()[`${API_BASE_PATH}/auth/refresh`] },

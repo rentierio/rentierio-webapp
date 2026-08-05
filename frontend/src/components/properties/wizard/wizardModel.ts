@@ -68,6 +68,24 @@ export function createDefaultUnit(index: number): UnitDraft {
   };
 }
 
+/**
+ * The lowest-numbered "Byt N" not already used (trimmed, case-insensitive)
+ * among `existingNames`. Plain `createDefaultUnit(fields.length)` assumes
+ * positional index and name stay in lockstep, which breaks the moment a
+ * unit is removed and a new one appended afterwards (e.g. "Byt 1"/"Byt
+ * 2"/"Byt 3" minus "Byt 1", then "+ Přidat jednotku" would reproduce "Byt
+ * 3") — a duplicate that would otherwise surface only as a confusing error
+ * at final submit instead of never happening.
+ */
+export function nextDefaultUnitName(existingNames: string[]): string {
+  const used = new Set(existingNames.map((name) => name.trim().toLowerCase()));
+  let n = 1;
+  while (used.has(`byt ${n}`)) {
+    n += 1;
+  }
+  return `Byt ${n}`;
+}
+
 /** Whether a unit draft is still exactly what `createDefaultUnit` would
  * generate for this index — i.e. the user hasn't touched it. Used to
  * decide whether decreasing the unit count would silently discard
