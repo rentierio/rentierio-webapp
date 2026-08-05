@@ -54,22 +54,71 @@ pub enum ApiError {
     /// Archiving a property was requested without the cascade flag while
     /// it still has active units.
     PropertyHasActiveUnits { active_unit_count: i64 },
+    /// No person with the requested id exists in the authenticated
+    /// workspace — including as an `existing` rental-contract party
+    /// reference, where the same cross-workspace-safe semantics apply.
+    PersonNotFound,
+    /// A rental-contract party referenced an archived person; a person
+    /// must be active to be added to a *new* contract (existing contracts
+    /// keep an archived person's history untouched).
+    PersonArchived,
+    /// No rental contract with the requested id exists in the
+    /// authenticated workspace.
+    ContractNotFound,
+    /// A rental contract was created/updated against a unit that exists
+    /// in this workspace but is archived.
+    UnitArchived,
+    /// A rental contract was created against a unit whose parent property
+    /// exists in this workspace but is archived.
+    PropertyArchived,
+    /// The requested rental period conflicts with another contract
+    /// already occupying the same unit (the database's exclusion
+    /// constraint rejected the insert/update) — never exposes the
+    /// underlying constraint name.
+    ContractPeriodConflict,
+    /// A unit cannot be archived while it has a confirmed rental contract
+    /// that occupies it now or will in the future.
+    UnitHasCurrentOrFutureContract,
+    /// A property cannot be archived (even with a cascade confirmation)
+    /// while any of its units has a confirmed rental contract that
+    /// occupies it now or will in the future.
+    PropertyHasCurrentOrFutureContract,
+    /// A lifecycle action (cancel/terminate/update) was requested against
+    /// a contract whose current status does not allow it (e.g.
+    /// cancelling an already-terminated contract, or terminating a
+    /// cancelled one).
+    InvalidContractTransition,
+    /// The rental contract's party list is structurally invalid: no
+    /// parties, no primary contact, more than one primary contact, or the
+    /// same person referenced more than once. Carries field-level detail
+    /// like [`ApiError::ValidationFailed`].
+    InvalidContractParties(Vec<FieldError>),
 }
 
 impl ApiError {
     fn status(&self) -> StatusCode {
         match self {
             ApiError::ServiceUnavailable => StatusCode::SERVICE_UNAVAILABLE,
-            ApiError::NotFound | ApiError::PropertyNotFound | ApiError::UnitNotFound => {
-                StatusCode::NOT_FOUND
-            }
+            ApiError::NotFound
+            | ApiError::PropertyNotFound
+            | ApiError::UnitNotFound
+            | ApiError::PersonNotFound
+            | ApiError::ContractNotFound => StatusCode::NOT_FOUND,
             ApiError::InvalidCredentials
             | ApiError::AuthenticationRequired
             | ApiError::SessionExpired => StatusCode::UNAUTHORIZED,
-            ApiError::InvalidRequest | ApiError::ValidationFailed(_) => StatusCode::BAD_REQUEST,
-            ApiError::DuplicateUnitName | ApiError::PropertyHasActiveUnits { .. } => {
-                StatusCode::CONFLICT
-            }
+            ApiError::InvalidRequest
+            | ApiError::ValidationFailed(_)
+            | ApiError::InvalidContractParties(_) => StatusCode::BAD_REQUEST,
+            ApiError::DuplicateUnitName
+            | ApiError::PropertyHasActiveUnits { .. }
+            | ApiError::PersonArchived
+            | ApiError::UnitArchived
+            | ApiError::PropertyArchived
+            | ApiError::ContractPeriodConflict
+            | ApiError::UnitHasCurrentOrFutureContract
+            | ApiError::PropertyHasCurrentOrFutureContract
+            | ApiError::InvalidContractTransition => StatusCode::CONFLICT,
         }
     }
 
@@ -86,6 +135,18 @@ impl ApiError {
             ApiError::UnitNotFound => "unit_not_found",
             ApiError::DuplicateUnitName => "duplicate_unit_name",
             ApiError::PropertyHasActiveUnits { .. } => "property_has_active_units",
+            ApiError::PersonNotFound => "person_not_found",
+            ApiError::PersonArchived => "person_archived",
+            ApiError::ContractNotFound => "contract_not_found",
+            ApiError::UnitArchived => "unit_archived",
+            ApiError::PropertyArchived => "property_archived",
+            ApiError::ContractPeriodConflict => "contract_period_conflict",
+            ApiError::UnitHasCurrentOrFutureContract => "unit_has_current_or_future_contract",
+            ApiError::PropertyHasCurrentOrFutureContract => {
+                "property_has_current_or_future_contract"
+            }
+            ApiError::InvalidContractTransition => "invalid_contract_transition",
+            ApiError::InvalidContractParties(_) => "invalid_contract_parties",
         }
     }
 
@@ -106,6 +167,26 @@ impl ApiError {
             ApiError::PropertyHasActiveUnits { .. } => {
                 "The property has active units and cannot be archived without confirming the cascade."
             }
+            ApiError::PersonNotFound => "The requested person was not found.",
+            ApiError::PersonArchived => "This person is archived and is not available for a new contract.",
+            ApiError::ContractNotFound => "The requested rental contract was not found.",
+            ApiError::UnitArchived => "This unit is archived and cannot be used for a new contract.",
+            ApiError::PropertyArchived => {
+                "This unit's property is archived and cannot be used for a new contract."
+            }
+            ApiError::ContractPeriodConflict => {
+                "The requested period overlaps with another contract on this unit."
+            }
+            ApiError::UnitHasCurrentOrFutureContract => {
+                "The unit has a current or future rental contract and cannot be archived."
+            }
+            ApiError::PropertyHasCurrentOrFutureContract => {
+                "The property has a unit with a current or future rental contract and cannot be archived."
+            }
+            ApiError::InvalidContractTransition => {
+                "This action is not valid for the contract's current status."
+            }
+            ApiError::InvalidContractParties(_) => "The contract's tenant list is invalid.",
         }
     }
 
@@ -114,12 +195,14 @@ impl ApiError {
     /// key) for every other variant, so most error bodies stay minimal.
     fn details(&self) -> Option<serde_json::Value> {
         match self {
-            ApiError::ValidationFailed(errors) => Some(json!({
-                "fields": errors
-                    .iter()
-                    .map(|e| json!({ "field": e.field, "code": e.code, "message": e.message }))
-                    .collect::<Vec<_>>(),
-            })),
+            ApiError::ValidationFailed(errors) | ApiError::InvalidContractParties(errors) => {
+                Some(json!({
+                    "fields": errors
+                        .iter()
+                        .map(|e| json!({ "field": e.field, "code": e.code, "message": e.message }))
+                        .collect::<Vec<_>>(),
+                }))
+            }
             ApiError::PropertyHasActiveUnits { active_unit_count } => Some(json!({
                 "activeUnitCount": active_unit_count,
             })),
@@ -249,6 +332,20 @@ mod tests {
             ApiError::PropertyHasActiveUnits {
                 active_unit_count: 3,
             },
+            ApiError::PersonNotFound,
+            ApiError::PersonArchived,
+            ApiError::ContractNotFound,
+            ApiError::UnitArchived,
+            ApiError::PropertyArchived,
+            ApiError::ContractPeriodConflict,
+            ApiError::UnitHasCurrentOrFutureContract,
+            ApiError::PropertyHasCurrentOrFutureContract,
+            ApiError::InvalidContractTransition,
+            ApiError::InvalidContractParties(vec![FieldError::new(
+                "parties",
+                "required",
+                "At least one tenant is required.",
+            )]),
         ] {
             let message = err.message();
             for forbidden in ["sqlx", "SELECT", "panic", "/home", "postgres://"] {
@@ -265,6 +362,8 @@ mod tests {
         for (err, expected_code) in [
             (ApiError::PropertyNotFound, "property_not_found"),
             (ApiError::UnitNotFound, "unit_not_found"),
+            (ApiError::PersonNotFound, "person_not_found"),
+            (ApiError::ContractNotFound, "contract_not_found"),
         ] {
             let response = err.into_response();
             assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -285,6 +384,52 @@ mod tests {
             let response = err.into_response();
             assert_eq!(response.status(), StatusCode::CONFLICT);
         }
+    }
+
+    #[tokio::test]
+    async fn contract_and_archive_state_conflicts_map_to_409_with_stable_codes() {
+        for (err, expected_code) in [
+            (ApiError::PersonArchived, "person_archived"),
+            (ApiError::UnitArchived, "unit_archived"),
+            (ApiError::PropertyArchived, "property_archived"),
+            (ApiError::ContractPeriodConflict, "contract_period_conflict"),
+            (
+                ApiError::UnitHasCurrentOrFutureContract,
+                "unit_has_current_or_future_contract",
+            ),
+            (
+                ApiError::PropertyHasCurrentOrFutureContract,
+                "property_has_current_or_future_contract",
+            ),
+            (
+                ApiError::InvalidContractTransition,
+                "invalid_contract_transition",
+            ),
+        ] {
+            let response = err.into_response();
+            assert_eq!(response.status(), StatusCode::CONFLICT);
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(json["error"]["code"], expected_code);
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_contract_parties_maps_to_400_with_field_details() {
+        let response = ApiError::InvalidContractParties(vec![FieldError::new(
+            "parties",
+            "multiple_primary_contacts",
+            "Only one party may be marked as the primary contact.",
+        )])
+        .into_response();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["error"]["code"], "invalid_contract_parties");
+        assert_eq!(
+            json["error"]["details"]["fields"][0]["code"],
+            "multiple_primary_contacts"
+        );
     }
 
     #[tokio::test]

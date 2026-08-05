@@ -1,0 +1,1399 @@
+//! Rental contract persistence.
+//!
+//! Every contract and contract-party row belongs to exactly one workspace.
+//! Every function here takes `workspace_id` explicitly and constrains
+//! every query on it — see `.agents/architecture.md`'s workspace-isolation
+//! rule. There is no function here that loads, updates, cancels, or
+//! terminates a contract using only its `id`.
+//!
+//! [`create_with_parties`] is the atomic entry point for the
+//! rental-contract wizard's final submission: it validates and locks the
+//! unit/property, inserts any brand-new inline people, inserts the
+//! contract, and inserts every party row, all inside one transaction —
+//! either the whole structure is persisted, or none of it is (see that
+//! function's doc comment for the full sequence).
+
+use chrono::{DateTime, NaiveDate, Utc};
+use domain::person::ValidatedPerson;
+use domain::rental_contract::ValidatedRentalContract;
+use sqlx::FromRow;
+use uuid::Uuid;
+
+use crate::people;
+use crate::PgPool;
+
+#[derive(Debug, Clone, FromRow)]
+pub struct RentalContract {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub unit_id: Uuid,
+    pub contract_number: Option<String>,
+    pub status: String,
+    pub starts_on: NaiveDate,
+    pub ends_on: Option<NaiveDate>,
+    pub terminated_on: Option<NaiveDate>,
+    pub monthly_rent_amount_minor: i64,
+    pub currency_code: String,
+    pub payment_due_day: i32,
+    pub required_deposit_amount_minor: i64,
+    pub note: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// A contract row together with its unit and property names — what every
+/// list/detail response needs, computed via a join rather than a separate
+/// round trip per contract.
+#[derive(Debug, Clone, FromRow)]
+pub struct ContractWithLocation {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub unit_id: Uuid,
+    pub property_id: Uuid,
+    pub property_name: String,
+    pub unit_name: String,
+    pub contract_number: Option<String>,
+    pub status: String,
+    pub starts_on: NaiveDate,
+    pub ends_on: Option<NaiveDate>,
+    pub terminated_on: Option<NaiveDate>,
+    pub monthly_rent_amount_minor: i64,
+    pub currency_code: String,
+    pub payment_due_day: i32,
+    pub required_deposit_amount_minor: i64,
+    pub note: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// A contract party joined with the person it refers to — the shape
+/// list/detail responses need to show tenant names and the primary
+/// contact without a separate query per contract (see
+/// [`list_parties_with_person_for_contracts`]).
+#[derive(Debug, Clone, FromRow)]
+pub struct PartyWithPerson {
+    pub contract_id: Uuid,
+    pub person_id: Uuid,
+    pub first_name: String,
+    pub last_name: String,
+    pub person_status: String,
+    pub role: String,
+    pub is_primary_contact: bool,
+}
+
+const CONTRACT_COLUMNS: &str = "id, workspace_id, unit_id, contract_number, status, starts_on, \
+     ends_on, terminated_on, monthly_rent_amount_minor, currency_code, payment_due_day, \
+     required_deposit_amount_minor, note, created_at, updated_at";
+
+const CONTRACT_WITH_LOCATION_SELECT: &str =
+    "rc.id, rc.workspace_id, rc.unit_id, pr.id AS property_id, \
+     pr.name AS property_name, u.name AS unit_name, rc.contract_number, rc.status, rc.starts_on, \
+     rc.ends_on, rc.terminated_on, rc.monthly_rent_amount_minor, rc.currency_code, \
+     rc.payment_due_day, rc.required_deposit_amount_minor, rc.note, rc.created_at, rc.updated_at
+     FROM rental_contracts rc
+     JOIN units u ON u.id = rc.unit_id AND u.workspace_id = rc.workspace_id
+     JOIN properties pr ON pr.id = u.property_id AND pr.workspace_id = u.workspace_id";
+
+// ---------------------------------------------------------------------
+// Contract creation
+// ---------------------------------------------------------------------
+
+/// One contract party as given by the wizard's final submission: either an
+/// existing person by id, or a brand-new person to insert alongside the
+/// contract. Nothing here is persisted until [`create_with_parties`]
+/// commits.
+#[derive(Debug, Clone)]
+pub enum PartyPersonInput {
+    Existing(Uuid),
+    New(Box<ValidatedPerson>),
+}
+
+#[derive(Debug, Clone)]
+pub struct PartyInput {
+    pub person: PartyPersonInput,
+    pub is_primary_contact: bool,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CreateContractError {
+    #[error("unit not found in workspace")]
+    UnitNotFound,
+    #[error("unit is archived")]
+    UnitArchived,
+    #[error("parent property is archived")]
+    PropertyArchived,
+    /// An `Existing` party at this index in the request's `parties` array
+    /// does not resolve to an active person in this workspace — either it
+    /// does not exist at all (unknown id, or belongs to another
+    /// workspace) or it does but is archived. The two are deliberately
+    /// distinguished so the API can return `person_not_found` vs.
+    /// `person_archived`.
+    #[error("referenced person not found in workspace")]
+    PersonNotFound { party_index: usize },
+    #[error("referenced person is archived")]
+    PersonArchived { party_index: usize },
+    #[error("contract period conflicts with another contract on this unit")]
+    PeriodConflict,
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+}
+
+const PERIOD_CONFLICT_CONSTRAINT: &str = "rental_contracts_no_overlapping_occupancy";
+
+fn is_period_conflict(err: &sqlx::Error) -> bool {
+    matches!(
+        err,
+        sqlx::Error::Database(db_err) if db_err.constraint() == Some(PERIOD_CONFLICT_CONSTRAINT)
+    )
+}
+
+/// Create a rental contract and every one of its parties atomically:
+///
+/// 1. Lock and verify the unit (must exist and be active in this
+///    workspace) and its parent property (must be active).
+/// 2. Verify every `Existing` party resolves to an active person in this
+///    workspace.
+/// 3. Insert every `New` party's person row.
+/// 4. Insert the contract row.
+/// 5. Insert every party row (existing and newly-created people alike).
+///
+/// Any failure at any step rolls back the whole transaction — no partial
+/// contract, no orphaned inline people. The unit is locked `FOR SHARE` for
+/// the duration of the transaction, so this cannot race a concurrent
+/// `units::archive`/`properties::archive` (which locks the same row(s)
+/// `FOR UPDATE`) into creating a contract under a unit that archives out
+/// from under it; see `units::archive`'s doc comment for the other half of
+/// this pairing. Overlap with another contract on the same unit is
+/// enforced by the database's exclusion constraint and surfaces as
+/// [`CreateContractError::PeriodConflict`], not a pre-check here (a
+/// pre-check could never fully close that race by itself).
+pub async fn create_with_parties(
+    pool: &PgPool,
+    workspace_id: Uuid,
+    contract: &ValidatedRentalContract,
+    parties: &[PartyInput],
+) -> Result<(RentalContract, Vec<PartyWithPerson>), CreateContractError> {
+    let mut tx = pool.begin().await?;
+
+    let unit_row: Option<(bool, bool)> = sqlx::query_as(
+        "SELECT u.status = 'active', p.status = 'active'
+         FROM units u
+         JOIN properties p ON p.id = u.property_id AND p.workspace_id = u.workspace_id
+         WHERE u.id = $1 AND u.workspace_id = $2
+         FOR SHARE",
+    )
+    .bind(contract.unit_id)
+    .bind(workspace_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some((unit_active, property_active)) = unit_row else {
+        return Err(CreateContractError::UnitNotFound);
+    };
+    if !property_active {
+        return Err(CreateContractError::PropertyArchived);
+    }
+    if !unit_active {
+        return Err(CreateContractError::UnitArchived);
+    }
+
+    let existing_ids: Vec<Uuid> = parties
+        .iter()
+        .filter_map(|party| match party.person {
+            PartyPersonInput::Existing(id) => Some(id),
+            PartyPersonInput::New(_) => None,
+        })
+        .collect();
+
+    let active_existing: std::collections::HashSet<Uuid> = if existing_ids.is_empty() {
+        std::collections::HashSet::new()
+    } else {
+        sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM persons WHERE workspace_id = $1 AND id = ANY($2) AND status = 'active' FOR SHARE",
+        )
+        .bind(workspace_id)
+        .bind(&existing_ids)
+        .fetch_all(&mut *tx)
+        .await?
+        .into_iter()
+        .collect()
+    };
+
+    for (index, party) in parties.iter().enumerate() {
+        if let PartyPersonInput::Existing(id) = party.person {
+            if !active_existing.contains(&id) {
+                let exists_at_all: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM persons WHERE workspace_id = $1 AND id = $2)",
+                )
+                .bind(workspace_id)
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?;
+                return Err(if exists_at_all {
+                    CreateContractError::PersonArchived { party_index: index }
+                } else {
+                    CreateContractError::PersonNotFound { party_index: index }
+                });
+            }
+        }
+    }
+
+    let mut resolved_person_ids: Vec<Uuid> = Vec::with_capacity(parties.len());
+    for party in parties {
+        let person_id = match &party.person {
+            PartyPersonInput::Existing(id) => *id,
+            PartyPersonInput::New(new_person) => {
+                people::insert(&mut *tx, workspace_id, new_person).await?.id
+            }
+        };
+        resolved_person_ids.push(person_id);
+    }
+
+    let created_contract = sqlx::query_as::<_, RentalContract>(&format!(
+        "INSERT INTO rental_contracts
+             (workspace_id, unit_id, contract_number, starts_on, ends_on,
+              monthly_rent_amount_minor, currency_code, payment_due_day,
+              required_deposit_amount_minor, note)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         RETURNING {CONTRACT_COLUMNS}"
+    ))
+    .bind(workspace_id)
+    .bind(contract.unit_id)
+    .bind(&contract.contract_number)
+    .bind(contract.starts_on)
+    .bind(contract.ends_on)
+    .bind(contract.monthly_rent_amount_minor)
+    .bind(&contract.currency_code)
+    .bind(contract.payment_due_day)
+    .bind(contract.required_deposit_amount_minor)
+    .bind(&contract.note)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|err| {
+        if is_period_conflict(&err) {
+            CreateContractError::PeriodConflict
+        } else {
+            CreateContractError::Database(err)
+        }
+    })?;
+
+    let mut created_parties = Vec::with_capacity(parties.len());
+    for (party, person_id) in parties.iter().zip(resolved_person_ids.iter()) {
+        let row = sqlx::query_as::<_, PartyWithPerson>(
+            "INSERT INTO rental_contract_parties (workspace_id, contract_id, person_id, is_primary_contact)
+             VALUES ($1, $2, $3, $4)
+             RETURNING
+                 contract_id, person_id,
+                 (SELECT first_name FROM persons WHERE id = person_id) AS first_name,
+                 (SELECT last_name FROM persons WHERE id = person_id) AS last_name,
+                 (SELECT status FROM persons WHERE id = person_id) AS person_status,
+                 role, is_primary_contact",
+        )
+        .bind(workspace_id)
+        .bind(created_contract.id)
+        .bind(person_id)
+        .bind(party.is_primary_contact)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(CreateContractError::Database)?;
+        created_parties.push(row);
+    }
+
+    tx.commit().await?;
+    Ok((created_contract, created_parties))
+}
+
+// ---------------------------------------------------------------------
+// Reads
+// ---------------------------------------------------------------------
+
+/// Which contracts [`list_for_workspace`] returns — the temporal filters
+/// are computed in SQL against `CURRENT_DATE` so they scale with the
+/// database rather than requiring every row to be loaded into the
+/// application first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContractListFilter {
+    All,
+    Current,
+    Upcoming,
+    Historical,
+    Cancelled,
+}
+
+fn filter_clause(filter: ContractListFilter) -> &'static str {
+    match filter {
+        ContractListFilter::All => "",
+        ContractListFilter::Current => {
+            "AND rc.status = 'confirmed' AND rc.starts_on <= CURRENT_DATE \
+             AND (rc.ends_on IS NULL OR rc.ends_on >= CURRENT_DATE)"
+        }
+        ContractListFilter::Upcoming => "AND rc.status = 'confirmed' AND rc.starts_on > CURRENT_DATE",
+        ContractListFilter::Historical => {
+            "AND ((rc.status = 'confirmed' AND rc.ends_on IS NOT NULL AND rc.ends_on < CURRENT_DATE) \
+             OR rc.status = 'terminated')"
+        }
+        ContractListFilter::Cancelled => "AND rc.status = 'cancelled'",
+    }
+}
+
+pub async fn list_for_workspace(
+    pool: &PgPool,
+    workspace_id: Uuid,
+    filter: ContractListFilter,
+) -> Result<Vec<ContractWithLocation>, sqlx::Error> {
+    sqlx::query_as::<_, ContractWithLocation>(&format!(
+        "SELECT {CONTRACT_WITH_LOCATION_SELECT}
+         WHERE rc.workspace_id = $1 {}
+         ORDER BY rc.starts_on DESC",
+        filter_clause(filter)
+    ))
+    .bind(workspace_id)
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn list_for_unit(
+    pool: &PgPool,
+    unit_id: Uuid,
+    workspace_id: Uuid,
+) -> Result<Vec<ContractWithLocation>, sqlx::Error> {
+    sqlx::query_as::<_, ContractWithLocation>(&format!(
+        "SELECT {CONTRACT_WITH_LOCATION_SELECT}
+         WHERE rc.unit_id = $1 AND rc.workspace_id = $2
+         ORDER BY rc.starts_on DESC"
+    ))
+    .bind(unit_id)
+    .bind(workspace_id)
+    .fetch_all(pool)
+    .await
+}
+
+/// Every contract a person is (or was) a party on — used by the person
+/// detail page's current/historical contract summaries.
+pub async fn list_for_person(
+    pool: &PgPool,
+    person_id: Uuid,
+    workspace_id: Uuid,
+) -> Result<Vec<ContractWithLocation>, sqlx::Error> {
+    sqlx::query_as::<_, ContractWithLocation>(&format!(
+        "SELECT {CONTRACT_WITH_LOCATION_SELECT}
+         WHERE rc.workspace_id = $1
+           AND EXISTS (
+               SELECT 1 FROM rental_contract_parties rcp
+               WHERE rcp.contract_id = rc.id AND rcp.workspace_id = rc.workspace_id
+                 AND rcp.person_id = $2
+           )
+         ORDER BY rc.starts_on DESC"
+    ))
+    .bind(workspace_id)
+    .bind(person_id)
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn find_by_id_and_workspace(
+    pool: &PgPool,
+    id: Uuid,
+    workspace_id: Uuid,
+) -> Result<Option<ContractWithLocation>, sqlx::Error> {
+    sqlx::query_as::<_, ContractWithLocation>(&format!(
+        "SELECT {CONTRACT_WITH_LOCATION_SELECT}
+         WHERE rc.id = $1 AND rc.workspace_id = $2"
+    ))
+    .bind(id)
+    .bind(workspace_id)
+    .fetch_optional(pool)
+    .await
+}
+
+/// All parties (with their person's name/status) for every contract id in
+/// `contract_ids`, in one query — the batch companion to
+/// [`list_for_workspace`]/[`list_for_unit`]/[`list_for_person`] that keeps
+/// building a list of contract summaries at one query per list, not one
+/// query per contract.
+pub async fn list_parties_with_person_for_contracts(
+    pool: &PgPool,
+    contract_ids: &[Uuid],
+    workspace_id: Uuid,
+) -> Result<Vec<PartyWithPerson>, sqlx::Error> {
+    if contract_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_as::<_, PartyWithPerson>(
+        "SELECT rcp.contract_id, rcp.person_id, p.first_name, p.last_name, p.status AS person_status,
+                rcp.role, rcp.is_primary_contact
+         FROM rental_contract_parties rcp
+         JOIN persons p ON p.id = rcp.person_id AND p.workspace_id = rcp.workspace_id
+         WHERE rcp.workspace_id = $1 AND rcp.contract_id = ANY($2)
+         ORDER BY rcp.is_primary_contact DESC, p.last_name, p.first_name",
+    )
+    .bind(workspace_id)
+    .bind(contract_ids)
+    .fetch_all(pool)
+    .await
+}
+
+// ---------------------------------------------------------------------
+// Update
+// ---------------------------------------------------------------------
+
+#[derive(Debug, thiserror::Error)]
+pub enum UpdateContractError {
+    /// The contract is not `confirmed` (cancelled/terminated contracts are
+    /// closed history and cannot be edited).
+    #[error("contract is not in a state that can be updated")]
+    InvalidTransition,
+    #[error("contract period conflicts with another contract on this unit")]
+    PeriodConflict,
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+}
+
+/// Updates a confirmed contract's own metadata and financial terms
+/// (contract number, dates, rent, currency, due day, deposit, note) —
+/// never `workspace_id`, `unit_id`, `id`, `status`, or timestamps.
+/// Reassigning parties is out of scope for this first implementation (see
+/// `CLAUDE.md`); cancel/terminate are the only supported status changes,
+/// via [`cancel`]/[`terminate`]. Returns `Ok(None)` if the contract does
+/// not exist in this workspace. Any date change is re-checked against the
+/// same overlap-prevention exclusion constraint as creation.
+pub async fn update(
+    pool: &PgPool,
+    id: Uuid,
+    workspace_id: Uuid,
+    contract: &ValidatedRentalContract,
+) -> Result<Option<RentalContract>, UpdateContractError> {
+    let mut tx = pool.begin().await?;
+
+    let current_status: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM rental_contracts WHERE id = $1 AND workspace_id = $2 FOR UPDATE",
+    )
+    .bind(id)
+    .bind(workspace_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some(current_status) = current_status else {
+        return Ok(None);
+    };
+    if current_status != "confirmed" {
+        return Err(UpdateContractError::InvalidTransition);
+    }
+
+    let updated = sqlx::query_as::<_, RentalContract>(&format!(
+        "UPDATE rental_contracts
+         SET contract_number = $1, starts_on = $2, ends_on = $3,
+             monthly_rent_amount_minor = $4, currency_code = $5, payment_due_day = $6,
+             required_deposit_amount_minor = $7, note = $8, updated_at = now()
+         WHERE id = $9 AND workspace_id = $10
+         RETURNING {CONTRACT_COLUMNS}"
+    ))
+    .bind(&contract.contract_number)
+    .bind(contract.starts_on)
+    .bind(contract.ends_on)
+    .bind(contract.monthly_rent_amount_minor)
+    .bind(&contract.currency_code)
+    .bind(contract.payment_due_day)
+    .bind(contract.required_deposit_amount_minor)
+    .bind(&contract.note)
+    .bind(id)
+    .bind(workspace_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|err| {
+        if is_period_conflict(&err) {
+            UpdateContractError::PeriodConflict
+        } else {
+            UpdateContractError::Database(err)
+        }
+    })?;
+
+    tx.commit().await?;
+    Ok(Some(updated))
+}
+
+// ---------------------------------------------------------------------
+// Lifecycle: cancel, terminate
+// ---------------------------------------------------------------------
+
+#[derive(Debug, thiserror::Error)]
+pub enum CancelContractError {
+    /// Cancelling an already-terminated contract makes no sense — a
+    /// terminated contract is closed history.
+    #[error("a terminated contract cannot be cancelled")]
+    InvalidTransition,
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+}
+
+/// Cancels a contract: it stops occupying its unit and is marked
+/// `cancelled`, but the row and its parties are preserved. Idempotent:
+/// cancelling an already-cancelled contract is a successful no-op.
+/// Terminated contracts cannot be cancelled (see
+/// [`CancelContractError::InvalidTransition`]).
+pub async fn cancel(
+    pool: &PgPool,
+    id: Uuid,
+    workspace_id: Uuid,
+) -> Result<Option<RentalContract>, CancelContractError> {
+    let mut tx = pool.begin().await?;
+
+    let existing = sqlx::query_as::<_, RentalContract>(&format!(
+        "SELECT {CONTRACT_COLUMNS} FROM rental_contracts WHERE id = $1 AND workspace_id = $2 FOR UPDATE"
+    ))
+    .bind(id)
+    .bind(workspace_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some(existing) = existing else {
+        return Ok(None);
+    };
+    if existing.status == "cancelled" {
+        tx.commit().await?;
+        return Ok(Some(existing));
+    }
+    if existing.status == "terminated" {
+        return Err(CancelContractError::InvalidTransition);
+    }
+
+    let cancelled = sqlx::query_as::<_, RentalContract>(&format!(
+        "UPDATE rental_contracts SET status = 'cancelled', updated_at = now()
+         WHERE id = $1 AND workspace_id = $2
+         RETURNING {CONTRACT_COLUMNS}"
+    ))
+    .bind(id)
+    .bind(workspace_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(Some(cancelled))
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum TerminateContractError {
+    /// Only a `confirmed` contract can be terminated (an already-terminated
+    /// or a cancelled contract cannot be re-terminated).
+    #[error("contract is not in a state that can be terminated")]
+    InvalidTransition,
+    #[error("terminatedOn is invalid for this contract's dates")]
+    Validation(Vec<domain::validation::FieldError>),
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+}
+
+/// Terminates a confirmed contract as of `terminated_on`: the row's
+/// `status` becomes `terminated`, the originally planned `ends_on` is
+/// preserved for history, and the exclusion constraint's effective range
+/// shortens to `starts_on..=terminated_on` on commit. `terminated_on` is
+/// validated against the contract's own `starts_on`/`ends_on` (see
+/// `domain::rental_contract::validate_termination`) using the row locked
+/// inside this same transaction, so a concurrent update cannot race this
+/// check.
+pub async fn terminate(
+    pool: &PgPool,
+    id: Uuid,
+    workspace_id: Uuid,
+    terminated_on: NaiveDate,
+) -> Result<Option<RentalContract>, TerminateContractError> {
+    let mut tx = pool.begin().await?;
+
+    let existing = sqlx::query_as::<_, RentalContract>(&format!(
+        "SELECT {CONTRACT_COLUMNS} FROM rental_contracts WHERE id = $1 AND workspace_id = $2 FOR UPDATE"
+    ))
+    .bind(id)
+    .bind(workspace_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some(existing) = existing else {
+        return Ok(None);
+    };
+    if existing.status != "confirmed" {
+        return Err(TerminateContractError::InvalidTransition);
+    }
+
+    domain::rental_contract::validate_termination(
+        existing.starts_on,
+        existing.ends_on,
+        terminated_on,
+    )
+    .map_err(TerminateContractError::Validation)?;
+
+    let terminated = sqlx::query_as::<_, RentalContract>(&format!(
+        "UPDATE rental_contracts SET status = 'terminated', terminated_on = $1, updated_at = now()
+         WHERE id = $2 AND workspace_id = $3
+         RETURNING {CONTRACT_COLUMNS}"
+    ))
+    .bind(terminated_on)
+    .bind(id)
+    .bind(workspace_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(Some(terminated))
+}
+
+// ---------------------------------------------------------------------
+// Archive-interaction helpers, shared with `units`/`properties`
+// ---------------------------------------------------------------------
+
+/// Whether a unit currently has a confirmed contract that occupies it now
+/// or will in the future (i.e. hasn't ended yet) — used by
+/// `units::archive` to block archiving. Generic over `PgExecutor` so it
+/// can run inside that function's own transaction, sharing its row locks.
+pub async fn unit_has_current_or_future_confirmed_contract<'e, E: sqlx::PgExecutor<'e>>(
+    executor: E,
+    unit_id: Uuid,
+    workspace_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM rental_contracts
+             WHERE unit_id = $1 AND workspace_id = $2 AND status = 'confirmed'
+               AND (ends_on IS NULL OR ends_on >= CURRENT_DATE)
+         )",
+    )
+    .bind(unit_id)
+    .bind(workspace_id)
+    .fetch_one(executor)
+    .await
+}
+
+/// Whether any unit belonging to a property currently has a confirmed
+/// contract that occupies it now or will in the future — used by
+/// `properties::archive` to block archiving (even with a cascade
+/// confirmation) the moment any contained unit has such a contract.
+pub async fn property_has_current_or_future_confirmed_contract<'e, E: sqlx::PgExecutor<'e>>(
+    executor: E,
+    property_id: Uuid,
+    workspace_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM rental_contracts rc
+             JOIN units u ON u.id = rc.unit_id AND u.workspace_id = rc.workspace_id
+             WHERE u.property_id = $1 AND u.workspace_id = $2 AND rc.status = 'confirmed'
+               AND (rc.ends_on IS NULL OR rc.ends_on >= CURRENT_DATE)
+         )",
+    )
+    .bind(property_id)
+    .bind(workspace_id)
+    .fetch_one(executor)
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::test_pool;
+    use domain::person::{validate_new_person, NewPerson};
+    use domain::property::{validate_new_property, NewProperty};
+    use domain::rental_contract::{validate_new_rental_contract, NewRentalContract};
+    use domain::unit::{validate_new_unit, NewUnit};
+
+    async fn create_workspace(pool: &PgPool) -> Uuid {
+        crate::workspaces::create(pool, &format!("Ws {}", Uuid::new_v4()))
+            .await
+            .unwrap()
+            .id
+    }
+
+    async fn create_unit(pool: &PgPool, workspace_id: Uuid) -> Uuid {
+        let property = validate_new_property(NewProperty {
+            name: format!("Prop {}", Uuid::new_v4()),
+            street: "Testovaci".to_string(),
+            house_number: "1".to_string(),
+            address_line_2: None,
+            city: "Praha".to_string(),
+            postal_code: "10000".to_string(),
+            country_code: "CZ".to_string(),
+            note: None,
+        })
+        .unwrap();
+        let unit = validate_new_unit(NewUnit {
+            name: "Byt 1".to_string(),
+            unit_number: None,
+            unit_type: "apartment".to_string(),
+            floor_number: Some(0),
+            floor_label: None,
+            disposition: None,
+            area_m2: None,
+            note: None,
+        })
+        .unwrap();
+        let (_property, units) =
+            crate::properties::create_with_units(pool, workspace_id, &property, &[unit])
+                .await
+                .unwrap();
+        units[0].id
+    }
+
+    fn sample_person(first_name: &str) -> domain::person::ValidatedPerson {
+        validate_new_person(NewPerson {
+            first_name: first_name.to_string(),
+            last_name: "Novak".to_string(),
+            email: Some(format!("{first_name}-{}@example.test", Uuid::new_v4())),
+            phone: None,
+            date_of_birth: None,
+            address: None,
+            note: None,
+        })
+        .unwrap()
+    }
+
+    fn sample_contract(
+        unit_id: Uuid,
+        starts_on: NaiveDate,
+        ends_on: Option<NaiveDate>,
+    ) -> ValidatedRentalContract {
+        validate_new_rental_contract(NewRentalContract {
+            unit_id,
+            contract_number: None,
+            starts_on,
+            ends_on,
+            monthly_rent_amount_minor: 1_450_000,
+            currency_code: "CZK".to_string(),
+            payment_due_day: 15,
+            required_deposit_amount_minor: 2_900_000,
+            note: None,
+        })
+        .unwrap()
+    }
+
+    fn one_new_tenant_party() -> Vec<PartyInput> {
+        vec![PartyInput {
+            person: PartyPersonInput::New(Box::new(sample_person("Jan"))),
+            is_primary_contact: true,
+        }]
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn creates_a_contract_with_a_brand_new_inline_person() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let unit_id = create_unit(&pool, workspace_id).await;
+        let contract = sample_contract(
+            unit_id,
+            NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+            Some(NaiveDate::from_ymd_opt(2027, 12, 31).unwrap()),
+        );
+
+        let (created, parties) =
+            create_with_parties(&pool, workspace_id, &contract, &one_new_tenant_party())
+                .await
+                .unwrap();
+
+        assert_eq!(created.workspace_id, workspace_id);
+        assert_eq!(created.status, "confirmed");
+        assert_eq!(parties.len(), 1);
+        assert!(parties[0].is_primary_contact);
+        assert_eq!(parties[0].first_name, "Jan");
+
+        // The inline person must actually have been persisted as a real,
+        // active person — not just referenced ephemerally.
+        let person =
+            crate::people::find_by_id_and_workspace(&pool, parties[0].person_id, workspace_id)
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(person.status, "active");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn creates_a_contract_with_an_existing_person() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let unit_id = create_unit(&pool, workspace_id).await;
+        let existing = crate::people::create(&pool, workspace_id, &sample_person("Eva"))
+            .await
+            .unwrap();
+        let contract = sample_contract(unit_id, NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(), None);
+        let parties = vec![PartyInput {
+            person: PartyPersonInput::Existing(existing.id),
+            is_primary_contact: true,
+        }];
+
+        let (_created, party_rows) = create_with_parties(&pool, workspace_id, &contract, &parties)
+            .await
+            .unwrap();
+        assert_eq!(party_rows.len(), 1);
+        assert_eq!(party_rows[0].person_id, existing.id);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn creates_a_contract_with_multiple_tenants_and_exactly_one_primary_contact() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let unit_id = create_unit(&pool, workspace_id).await;
+        let existing = crate::people::create(&pool, workspace_id, &sample_person("Existing"))
+            .await
+            .unwrap();
+        let contract = sample_contract(unit_id, NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(), None);
+        let parties = vec![
+            PartyInput {
+                person: PartyPersonInput::New(Box::new(sample_person("New"))),
+                is_primary_contact: true,
+            },
+            PartyInput {
+                person: PartyPersonInput::Existing(existing.id),
+                is_primary_contact: false,
+            },
+        ];
+
+        let (created, party_rows) = create_with_parties(&pool, workspace_id, &contract, &parties)
+            .await
+            .unwrap();
+        assert_eq!(party_rows.len(), 2);
+        let primary_count = party_rows.iter().filter(|p| p.is_primary_contact).count();
+        assert_eq!(primary_count, 1);
+
+        let parties_in_db =
+            list_parties_with_person_for_contracts(&pool, &[created.id], workspace_id)
+                .await
+                .unwrap();
+        assert_eq!(parties_in_db.len(), 2);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn rolls_back_everything_when_an_existing_person_is_invalid() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let unit_id = create_unit(&pool, workspace_id).await;
+        let contract = sample_contract(unit_id, NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(), None);
+        let parties = vec![
+            PartyInput {
+                person: PartyPersonInput::New(Box::new(sample_person("New"))),
+                is_primary_contact: true,
+            },
+            PartyInput {
+                person: PartyPersonInput::Existing(Uuid::new_v4()),
+                is_primary_contact: false,
+            },
+        ];
+
+        let result = create_with_parties(&pool, workspace_id, &contract, &parties).await;
+        assert!(matches!(
+            result,
+            Err(CreateContractError::PersonNotFound { party_index: 1 })
+        ));
+
+        // Nothing must have been persisted: neither the contract nor the
+        // inline "New" person from earlier in the same request.
+        let contracts = list_for_unit(&pool, unit_id, workspace_id).await.unwrap();
+        assert!(contracts.is_empty());
+        let people = crate::people::list_for_workspace(
+            &pool,
+            workspace_id,
+            crate::people::PersonStatusFilter::All,
+        )
+        .await
+        .unwrap();
+        assert!(people.is_empty());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn rejects_an_archived_existing_person() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let unit_id = create_unit(&pool, workspace_id).await;
+        let archived = crate::people::create(&pool, workspace_id, &sample_person("Archived"))
+            .await
+            .unwrap();
+        crate::people::archive(&pool, archived.id, workspace_id)
+            .await
+            .unwrap();
+
+        let contract = sample_contract(unit_id, NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(), None);
+        let parties = vec![PartyInput {
+            person: PartyPersonInput::Existing(archived.id),
+            is_primary_contact: true,
+        }];
+
+        let result = create_with_parties(&pool, workspace_id, &contract, &parties).await;
+        assert!(matches!(
+            result,
+            Err(CreateContractError::PersonArchived { party_index: 0 })
+        ));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn rolls_back_the_whole_contract_when_the_contract_insert_fails_on_overlap() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let unit_id = create_unit(&pool, workspace_id).await;
+
+        let first = sample_contract(
+            unit_id,
+            NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+            Some(NaiveDate::from_ymd_opt(2027, 12, 31).unwrap()),
+        );
+        create_with_parties(&pool, workspace_id, &first, &one_new_tenant_party())
+            .await
+            .unwrap();
+
+        let overlapping = sample_contract(
+            unit_id,
+            NaiveDate::from_ymd_opt(2027, 6, 1).unwrap(),
+            Some(NaiveDate::from_ymd_opt(2028, 6, 1).unwrap()),
+        );
+        let result =
+            create_with_parties(&pool, workspace_id, &overlapping, &one_new_tenant_party()).await;
+        assert!(matches!(result, Err(CreateContractError::PeriodConflict)));
+
+        // The second attempt's inline person must not have been persisted
+        // either — the whole transaction rolled back.
+        let people = crate::people::list_for_workspace(
+            &pool,
+            workspace_id,
+            crate::people::PersonStatusFilter::All,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            people.len(),
+            1,
+            "only the first contract's tenant must exist"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn adjacent_contracts_are_accepted_but_overlapping_ones_are_not() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let unit_id = create_unit(&pool, workspace_id).await;
+
+        let first = sample_contract(
+            unit_id,
+            NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+            Some(NaiveDate::from_ymd_opt(2027, 12, 31).unwrap()),
+        );
+        create_with_parties(&pool, workspace_id, &first, &one_new_tenant_party())
+            .await
+            .unwrap();
+
+        let adjacent = sample_contract(unit_id, NaiveDate::from_ymd_opt(2028, 1, 1).unwrap(), None);
+        let adjacent_result =
+            create_with_parties(&pool, workspace_id, &adjacent, &one_new_tenant_party()).await;
+        assert!(
+            adjacent_result.is_ok(),
+            "adjacent contracts must not conflict"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn an_indefinite_contract_blocks_any_later_overlapping_contract() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let unit_id = create_unit(&pool, workspace_id).await;
+
+        let indefinite =
+            sample_contract(unit_id, NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(), None);
+        create_with_parties(&pool, workspace_id, &indefinite, &one_new_tenant_party())
+            .await
+            .unwrap();
+
+        let far_future =
+            sample_contract(unit_id, NaiveDate::from_ymd_opt(2099, 1, 1).unwrap(), None);
+        let result =
+            create_with_parties(&pool, workspace_id, &far_future, &one_new_tenant_party()).await;
+        assert!(matches!(result, Err(CreateContractError::PeriodConflict)));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn a_cancelled_contract_does_not_block_a_new_overlapping_contract() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let unit_id = create_unit(&pool, workspace_id).await;
+
+        let contract = sample_contract(
+            unit_id,
+            NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+            Some(NaiveDate::from_ymd_opt(2027, 12, 31).unwrap()),
+        );
+        let (created, _) =
+            create_with_parties(&pool, workspace_id, &contract, &one_new_tenant_party())
+                .await
+                .unwrap();
+        cancel(&pool, created.id, workspace_id).await.unwrap();
+
+        let overlapping = sample_contract(
+            unit_id,
+            NaiveDate::from_ymd_opt(2027, 6, 1).unwrap(),
+            Some(NaiveDate::from_ymd_opt(2027, 12, 31).unwrap()),
+        );
+        let result =
+            create_with_parties(&pool, workspace_id, &overlapping, &one_new_tenant_party()).await;
+        assert!(
+            result.is_ok(),
+            "a cancelled contract must not block occupancy"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn a_terminated_contract_blocks_only_its_historical_interval() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let unit_id = create_unit(&pool, workspace_id).await;
+
+        let contract = sample_contract(
+            unit_id,
+            NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+            Some(NaiveDate::from_ymd_opt(2027, 12, 31).unwrap()),
+        );
+        let (created, _) =
+            create_with_parties(&pool, workspace_id, &contract, &one_new_tenant_party())
+                .await
+                .unwrap();
+        terminate(
+            &pool,
+            created.id,
+            workspace_id,
+            NaiveDate::from_ymd_opt(2027, 6, 30).unwrap(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        // Starting right after the termination date succeeds...
+        let after = sample_contract(
+            unit_id,
+            NaiveDate::from_ymd_opt(2027, 7, 1).unwrap(),
+            Some(NaiveDate::from_ymd_opt(2027, 12, 31).unwrap()),
+        );
+        assert!(
+            create_with_parties(&pool, workspace_id, &after, &one_new_tenant_party())
+                .await
+                .is_ok()
+        );
+
+        // ...but one overlapping the terminated contract's historical
+        // interval does not.
+        let overlapping_history = sample_contract(
+            unit_id,
+            NaiveDate::from_ymd_opt(2027, 6, 15).unwrap(),
+            Some(NaiveDate::from_ymd_opt(2027, 6, 20).unwrap()),
+        );
+        let result = create_with_parties(
+            &pool,
+            workspace_id,
+            &overlapping_history,
+            &one_new_tenant_party(),
+        )
+        .await;
+        assert!(matches!(result, Err(CreateContractError::PeriodConflict)));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn concurrent_overlapping_contract_creation_allows_only_one_success() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let unit_id = create_unit(&pool, workspace_id).await;
+
+        let starts_on = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+        let ends_on = Some(NaiveDate::from_ymd_opt(2027, 12, 31).unwrap());
+
+        let pool_a = pool.clone();
+        let contract_a = sample_contract(unit_id, starts_on, ends_on);
+        let parties_a = one_new_tenant_party();
+        let task_a = tokio::spawn(async move {
+            create_with_parties(&pool_a, workspace_id, &contract_a, &parties_a).await
+        });
+
+        let pool_b = pool.clone();
+        let contract_b = sample_contract(unit_id, starts_on, ends_on);
+        let parties_b = one_new_tenant_party();
+        let task_b = tokio::spawn(async move {
+            create_with_parties(&pool_b, workspace_id, &contract_b, &parties_b).await
+        });
+
+        let (result_a, result_b) = tokio::join!(task_a, task_b);
+        let successes = [result_a.unwrap(), result_b.unwrap()]
+            .into_iter()
+            .filter(|r| r.is_ok())
+            .count();
+        assert_eq!(
+            successes, 1,
+            "exactly one of two concurrent overlapping creations must succeed"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn cancel_is_idempotent_and_preserves_history() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let unit_id = create_unit(&pool, workspace_id).await;
+        let contract = sample_contract(unit_id, NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(), None);
+        let (created, _) =
+            create_with_parties(&pool, workspace_id, &contract, &one_new_tenant_party())
+                .await
+                .unwrap();
+
+        let first = cancel(&pool, created.id, workspace_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let second = cancel(&pool, created.id, workspace_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.status, "cancelled");
+        assert_eq!(second.status, "cancelled");
+
+        let parties = list_parties_with_person_for_contracts(&pool, &[created.id], workspace_id)
+            .await
+            .unwrap();
+        assert_eq!(parties.len(), 1, "cancelling must preserve party rows");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn a_terminated_contract_cannot_be_cancelled() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let unit_id = create_unit(&pool, workspace_id).await;
+        let contract = sample_contract(
+            unit_id,
+            NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+            Some(NaiveDate::from_ymd_opt(2027, 12, 31).unwrap()),
+        );
+        let (created, _) =
+            create_with_parties(&pool, workspace_id, &contract, &one_new_tenant_party())
+                .await
+                .unwrap();
+        terminate(
+            &pool,
+            created.id,
+            workspace_id,
+            NaiveDate::from_ymd_opt(2027, 6, 30).unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let result = cancel(&pool, created.id, workspace_id).await;
+        assert!(matches!(
+            result,
+            Err(CancelContractError::InvalidTransition)
+        ));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn terminate_rejects_a_date_before_the_contracts_start() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let unit_id = create_unit(&pool, workspace_id).await;
+        let contract = sample_contract(unit_id, NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(), None);
+        let (created, _) =
+            create_with_parties(&pool, workspace_id, &contract, &one_new_tenant_party())
+                .await
+                .unwrap();
+
+        let result = terminate(
+            &pool,
+            created.id,
+            workspace_id,
+            NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+        )
+        .await;
+        assert!(matches!(result, Err(TerminateContractError::Validation(_))));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn terminate_and_cancel_are_isolated_by_workspace() {
+        let pool = test_pool().await;
+        let workspace_a = create_workspace(&pool).await;
+        let workspace_b = create_workspace(&pool).await;
+        let unit_id = create_unit(&pool, workspace_a).await;
+        let contract = sample_contract(unit_id, NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(), None);
+        let (created, _) =
+            create_with_parties(&pool, workspace_a, &contract, &one_new_tenant_party())
+                .await
+                .unwrap();
+
+        assert!(cancel(&pool, created.id, workspace_b)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(terminate(
+            &pool,
+            created.id,
+            workspace_b,
+            NaiveDate::from_ymd_opt(2027, 6, 1).unwrap()
+        )
+        .await
+        .unwrap()
+        .is_none());
+
+        let still_confirmed = find_by_id_and_workspace(&pool, created.id, workspace_a)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(still_confirmed.status, "confirmed");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn update_re_checks_overlap_and_rejects_updating_a_non_confirmed_contract() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let unit_id = create_unit(&pool, workspace_id).await;
+
+        let first = sample_contract(
+            unit_id,
+            NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+            Some(NaiveDate::from_ymd_opt(2027, 6, 30).unwrap()),
+        );
+        let (first_created, _) =
+            create_with_parties(&pool, workspace_id, &first, &one_new_tenant_party())
+                .await
+                .unwrap();
+
+        let second = sample_contract(
+            unit_id,
+            NaiveDate::from_ymd_opt(2027, 7, 1).unwrap(),
+            Some(NaiveDate::from_ymd_opt(2027, 12, 31).unwrap()),
+        );
+        let (second_created, _) =
+            create_with_parties(&pool, workspace_id, &second, &one_new_tenant_party())
+                .await
+                .unwrap();
+
+        // Extending the first contract's end date to overlap the second's
+        // period must be rejected by the same exclusion constraint.
+        let mut extended = sample_contract(
+            unit_id,
+            NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+            Some(NaiveDate::from_ymd_opt(2027, 8, 1).unwrap()),
+        );
+        extended.contract_number = None;
+        let result = update(&pool, first_created.id, workspace_id, &extended).await;
+        assert!(matches!(result, Err(UpdateContractError::PeriodConflict)));
+
+        cancel(&pool, second_created.id, workspace_id)
+            .await
+            .unwrap();
+        let cancelled_update = update(&pool, second_created.id, workspace_id, &second).await;
+        assert!(matches!(
+            cancelled_update,
+            Err(UpdateContractError::InvalidTransition)
+        ));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn list_and_find_are_isolated_by_workspace() {
+        let pool = test_pool().await;
+        let workspace_a = create_workspace(&pool).await;
+        let workspace_b = create_workspace(&pool).await;
+        let unit_id = create_unit(&pool, workspace_a).await;
+        let contract = sample_contract(unit_id, NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(), None);
+        let (created, _) =
+            create_with_parties(&pool, workspace_a, &contract, &one_new_tenant_party())
+                .await
+                .unwrap();
+
+        assert!(find_by_id_and_workspace(&pool, created.id, workspace_b)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(
+            list_for_workspace(&pool, workspace_b, ContractListFilter::All)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn contract_creation_rejects_an_archived_unit_and_property() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let unit_id = create_unit(&pool, workspace_id).await;
+        crate::units::archive(&pool, unit_id, workspace_id)
+            .await
+            .unwrap();
+
+        let contract = sample_contract(unit_id, NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(), None);
+        let result =
+            create_with_parties(&pool, workspace_id, &contract, &one_new_tenant_party()).await;
+        assert!(matches!(result, Err(CreateContractError::UnitArchived)));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn active_and_future_confirmed_contracts_block_unit_and_property_archival() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let unit_id = create_unit(&pool, workspace_id).await;
+        let unit = crate::units::find_by_id_and_workspace(&pool, unit_id, workspace_id)
+            .await
+            .unwrap()
+            .unwrap();
+
+        // A future contract already blocks archival.
+        let future = sample_contract(unit_id, NaiveDate::from_ymd_opt(2099, 1, 1).unwrap(), None);
+        create_with_parties(&pool, workspace_id, &future, &one_new_tenant_party())
+            .await
+            .unwrap();
+
+        let unit_archive_result = crate::units::archive(&pool, unit_id, workspace_id).await;
+        assert!(matches!(
+            unit_archive_result,
+            Err(crate::units::ArchiveUnitError::HasCurrentOrFutureContract)
+        ));
+
+        let property_archive_result =
+            crate::properties::archive(&pool, unit.property_id, workspace_id, true).await;
+        assert!(matches!(
+            property_archive_result,
+            Err(crate::properties::ArchivePropertyError::HasCurrentOrFutureContract)
+        ));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn historical_contracts_do_not_block_unit_or_property_archival() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let unit_id = create_unit(&pool, workspace_id).await;
+        let unit = crate::units::find_by_id_and_workspace(&pool, unit_id, workspace_id)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let ended = sample_contract(
+            unit_id,
+            NaiveDate::from_ymd_opt(2020, 1, 1).unwrap(),
+            Some(NaiveDate::from_ymd_opt(2020, 12, 31).unwrap()),
+        );
+        create_with_parties(&pool, workspace_id, &ended, &one_new_tenant_party())
+            .await
+            .unwrap();
+
+        assert!(crate::units::archive(&pool, unit_id, workspace_id)
+            .await
+            .is_ok());
+        assert!(
+            crate::properties::archive(&pool, unit.property_id, workspace_id, false)
+                .await
+                .is_ok()
+        );
+    }
+}
