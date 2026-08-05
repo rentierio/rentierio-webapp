@@ -125,7 +125,7 @@ pub async fn list_active_for_workspace(
                 p.postal_code, p.country_code, p.status,
                 COUNT(u.id) FILTER (WHERE u.status = 'active') AS active_unit_count
          FROM properties p
-         LEFT JOIN units u ON u.property_id = p.id
+         LEFT JOIN units u ON u.property_id = p.id AND u.workspace_id = p.workspace_id
          WHERE p.workspace_id = $1 AND p.status = 'active'
          GROUP BY p.id
          ORDER BY p.created_at DESC",
@@ -151,7 +151,9 @@ pub async fn find_by_id_and_workspace(
 
 /// Partial update of a property's own fields — never `workspace_id`, `id`,
 /// timestamps, or `status` (status changes only go through [`archive`]).
-/// Returns `Ok(None)` if the property does not exist in this workspace.
+/// Returns `Ok(None)` if the property does not exist in this workspace, or
+/// if it is archived — archived properties are read-only history and
+/// cannot be edited back to life.
 pub async fn update(
     pool: &PgPool,
     id: Uuid,
@@ -163,7 +165,7 @@ pub async fn update(
          SET name = $1, street = $2, house_number = $3, address_line_2 = $4,
              city = $5, postal_code = $6, country_code = $7, note = $8,
              updated_at = now()
-         WHERE id = $9 AND workspace_id = $10
+         WHERE id = $9 AND workspace_id = $10 AND status = 'active'
          RETURNING {PROPERTY_COLUMNS}"
     ))
     .bind(&property.name)
@@ -220,16 +222,19 @@ pub async fn archive(
     if cascade_archive_units {
         sqlx::query(
             "UPDATE units SET status = 'archived', updated_at = now()
-             WHERE property_id = $1 AND status = 'active'",
+             WHERE property_id = $1 AND workspace_id = $2 AND status = 'active'",
         )
         .bind(existing.id)
+        .bind(workspace_id)
         .execute(&mut *tx)
         .await?;
     } else {
         let active_unit_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM units WHERE property_id = $1 AND status = 'active'",
+            "SELECT COUNT(*) FROM units
+             WHERE property_id = $1 AND workspace_id = $2 AND status = 'active'",
         )
         .bind(existing.id)
+        .bind(workspace_id)
         .fetch_one(&mut *tx)
         .await?;
 
@@ -479,6 +484,35 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_ne!(still_original.name, "Renamed by wrong workspace");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn update_rejects_an_archived_property() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let (property, _) = create_with_units(&pool, workspace_id, &sample_property(), &[])
+            .await
+            .unwrap();
+        archive(&pool, property.id, workspace_id, false)
+            .await
+            .unwrap();
+
+        let mut renamed = sample_property();
+        renamed.name = "Renamed after archival".to_string();
+        let result = update(&pool, property.id, workspace_id, &renamed)
+            .await
+            .unwrap();
+        assert!(
+            result.is_none(),
+            "an archived property is read-only history and must not be editable"
+        );
+
+        let still_original = find_by_id_and_workspace(&pool, property.id, workspace_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(still_original.name, "Renamed after archival");
     }
 
     #[tokio::test]

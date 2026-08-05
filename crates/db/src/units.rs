@@ -94,21 +94,44 @@ pub(crate) fn map_insert_error(err: sqlx::Error) -> CreateUnitError {
     }
 }
 
-/// Create a single unit under an existing property. The caller must have
-/// already resolved `property_id` through a workspace-scoped property
-/// lookup (e.g. `properties::find_by_id_and_workspace`) so that a
-/// cross-workspace attempt is rejected as "not found" before ever reaching
-/// this function — the composite foreign key on `units` is the database's
-/// own backstop if that lookup is ever skipped.
+/// Create a single unit under an existing, still-active property in this
+/// workspace. Returns `Ok(None)` if no such property exists (wrong
+/// workspace, unknown id, or the property is archived — archived
+/// properties are read-only and never gain new units).
+///
+/// The property lookup and the insert run in one transaction, with the
+/// property row locked `FOR SHARE`. `properties::archive` locks the same
+/// row `FOR UPDATE`, so the two block each other rather than racing:
+/// either this insert commits first (and a concurrent archive then sees
+/// the new unit in its active-unit count), or the archive commits first
+/// (and this insert then sees a non-active property and returns `None`).
+/// Without this lock, a unit could otherwise be created under a property
+/// that a concurrent request archives at the same moment.
 pub async fn create(
     pool: &PgPool,
     workspace_id: Uuid,
     property_id: Uuid,
     unit: &ValidatedUnit,
-) -> Result<Unit, CreateUnitError> {
-    insert(pool, workspace_id, property_id, unit)
+) -> Result<Option<Unit>, CreateUnitError> {
+    let mut tx = pool.begin().await?;
+
+    let is_active_property: Option<bool> = sqlx::query_scalar(
+        "SELECT status = 'active' FROM properties WHERE id = $1 AND workspace_id = $2 FOR SHARE",
+    )
+    .bind(property_id)
+    .bind(workspace_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    if is_active_property != Some(true) {
+        return Ok(None);
+    }
+
+    let created = insert(&mut *tx, workspace_id, property_id, unit)
         .await
-        .map_err(map_insert_error)
+        .map_err(map_insert_error)?;
+    tx.commit().await?;
+    Ok(Some(created))
 }
 
 /// Active units for a property, ordered by floor and then name — the order
@@ -145,26 +168,17 @@ pub async fn find_by_id_and_workspace(
     .await
 }
 
-pub async fn count_active_for_property(
-    pool: &PgPool,
-    property_id: Uuid,
-) -> Result<i64, sqlx::Error> {
-    sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM units WHERE property_id = $1 AND status = 'active'",
-    )
-    .bind(property_id)
-    .fetch_one(pool)
-    .await
-}
-
 pub async fn count_archived_for_property(
     pool: &PgPool,
     property_id: Uuid,
+    workspace_id: Uuid,
 ) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM units WHERE property_id = $1 AND status = 'archived'",
+        "SELECT COUNT(*) FROM units
+         WHERE property_id = $1 AND workspace_id = $2 AND status = 'archived'",
     )
     .bind(property_id)
+    .bind(workspace_id)
     .fetch_one(pool)
     .await
 }
@@ -172,7 +186,8 @@ pub async fn count_archived_for_property(
 /// Partial update of a unit's own fields — never `workspace_id`,
 /// `property_id`, `id`, timestamps, or `status` (status changes only go
 /// through [`archive`]). Returns `Ok(None)` if the unit does not exist in
-/// this workspace.
+/// this workspace, or if it is archived — archived units are read-only
+/// history and cannot be edited back to life.
 pub async fn update(
     pool: &PgPool,
     id: Uuid,
@@ -184,7 +199,7 @@ pub async fn update(
          SET name = $1, unit_number = $2, unit_type = $3, floor_number = $4,
              floor_label = $5, disposition = $6, area_m2 = $7, note = $8,
              updated_at = now()
-         WHERE id = $9 AND workspace_id = $10
+         WHERE id = $9 AND workspace_id = $10 AND status = 'active'
          RETURNING {UNIT_COLUMNS}"
     ))
     .bind(&unit.name)
@@ -276,15 +291,28 @@ mod tests {
         (workspace.id, property)
     }
 
+    /// Thin wrapper around [`create`] for tests that always expect the
+    /// target property to be active — fails loudly (rather than silently
+    /// matching `None`) if that assumption is ever violated.
+    async fn create_ok(
+        pool: &PgPool,
+        workspace_id: Uuid,
+        property_id: Uuid,
+        unit: &ValidatedUnit,
+    ) -> Unit {
+        create(pool, workspace_id, property_id, unit)
+            .await
+            .unwrap()
+            .expect("property must exist and be active for this test's setup")
+    }
+
     #[tokio::test]
     #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
     async fn create_and_find_round_trip() {
         let pool = test_pool().await;
         let (workspace_id, property) = create_test_property(&pool).await;
 
-        let unit = create(&pool, workspace_id, property.id, &sample_unit("Byt 1"))
-            .await
-            .unwrap();
+        let unit = create_ok(&pool, workspace_id, property.id, &sample_unit("Byt 1")).await;
         assert_eq!(unit.name, "Byt 1");
         assert_eq!(unit.status, "active");
 
@@ -301,9 +329,7 @@ mod tests {
         let pool = test_pool().await;
         let (workspace_id, property) = create_test_property(&pool).await;
 
-        create(&pool, workspace_id, property.id, &sample_unit("Byt 1"))
-            .await
-            .unwrap();
+        create_ok(&pool, workspace_id, property.id, &sample_unit("Byt 1")).await;
         let result = create(&pool, workspace_id, property.id, &sample_unit("byt 1")).await;
         assert!(matches!(result, Err(CreateUnitError::DuplicateName)));
     }
@@ -319,9 +345,7 @@ mod tests {
                 .unwrap()
                 .0;
 
-        create(&pool, workspace_id, property_a.id, &sample_unit("Byt 1"))
-            .await
-            .unwrap();
+        create_ok(&pool, workspace_id, property_a.id, &sample_unit("Byt 1")).await;
         let in_other_property =
             create(&pool, workspace_id, property_b.id, &sample_unit("Byt 1")).await;
         assert!(in_other_property.is_ok());
@@ -333,9 +357,7 @@ mod tests {
         let pool = test_pool().await;
         let (workspace_id, property) = create_test_property(&pool).await;
 
-        let unit = create(&pool, workspace_id, property.id, &sample_unit("Byt 1"))
-            .await
-            .unwrap();
+        let unit = create_ok(&pool, workspace_id, property.id, &sample_unit("Byt 1")).await;
         archive(&pool, unit.id, workspace_id).await.unwrap();
 
         let recreated = create(&pool, workspace_id, property.id, &sample_unit("Byt 1")).await;
@@ -344,12 +366,45 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn create_rejects_a_unit_under_an_archived_property() {
+        let pool = test_pool().await;
+        let (workspace_id, property) = create_test_property(&pool).await;
+        properties::archive(&pool, property.id, workspace_id, false)
+            .await
+            .unwrap();
+
+        let result = create(&pool, workspace_id, property.id, &sample_unit("Byt 1"))
+            .await
+            .unwrap();
+        assert!(
+            result.is_none(),
+            "an archived property must never gain new units"
+        );
+
+        let units = list_active_for_property(&pool, property.id, workspace_id)
+            .await
+            .unwrap();
+        assert!(units.is_empty());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn create_returns_none_for_an_unknown_property() {
+        let pool = test_pool().await;
+        let (workspace_id, _property) = create_test_property(&pool).await;
+
+        let result = create(&pool, workspace_id, Uuid::new_v4(), &sample_unit("Byt 1"))
+            .await
+            .unwrap();
+        assert!(result.is_none());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
     async fn update_is_isolated_by_workspace() {
         let pool = test_pool().await;
         let (workspace_id, property) = create_test_property(&pool).await;
-        let unit = create(&pool, workspace_id, property.id, &sample_unit("Byt 1"))
-            .await
-            .unwrap();
+        let unit = create_ok(&pool, workspace_id, property.id, &sample_unit("Byt 1")).await;
 
         let other_workspace = crate::workspaces::create(&pool, &format!("Ws {}", Uuid::new_v4()))
             .await
@@ -372,12 +427,33 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn update_rejects_an_archived_unit() {
+        let pool = test_pool().await;
+        let (workspace_id, property) = create_test_property(&pool).await;
+        let unit = create_ok(&pool, workspace_id, property.id, &sample_unit("Byt 1")).await;
+        archive(&pool, unit.id, workspace_id).await.unwrap();
+
+        let result = update(&pool, unit.id, workspace_id, &sample_unit("Renamed"))
+            .await
+            .unwrap();
+        assert!(
+            result.is_none(),
+            "an archived unit is read-only history and must not be editable"
+        );
+
+        let still_named = find_by_id_and_workspace(&pool, unit.id, workspace_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(still_named.name, "Byt 1");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
     async fn archive_is_isolated_by_workspace() {
         let pool = test_pool().await;
         let (workspace_id, property) = create_test_property(&pool).await;
-        let unit = create(&pool, workspace_id, property.id, &sample_unit("Byt 1"))
-            .await
-            .unwrap();
+        let unit = create_ok(&pool, workspace_id, property.id, &sample_unit("Byt 1")).await;
 
         let other_workspace = crate::workspaces::create(&pool, &format!("Ws {}", Uuid::new_v4()))
             .await
@@ -401,9 +477,7 @@ mod tests {
     async fn archive_is_idempotent() {
         let pool = test_pool().await;
         let (workspace_id, property) = create_test_property(&pool).await;
-        let unit = create(&pool, workspace_id, property.id, &sample_unit("Byt 1"))
-            .await
-            .unwrap();
+        let unit = create_ok(&pool, workspace_id, property.id, &sample_unit("Byt 1")).await;
 
         let first = archive(&pool, unit.id, workspace_id)
             .await
@@ -432,18 +506,10 @@ mod tests {
         let mut archived_unit = sample_unit("Sklep");
         archived_unit.floor_number = Some(-1);
 
-        create(&pool, workspace_id, property.id, &first_floor)
-            .await
-            .unwrap();
-        create(&pool, workspace_id, property.id, &ground_floor_a)
-            .await
-            .unwrap();
-        create(&pool, workspace_id, property.id, &ground_floor_b)
-            .await
-            .unwrap();
-        let to_archive = create(&pool, workspace_id, property.id, &archived_unit)
-            .await
-            .unwrap();
+        create_ok(&pool, workspace_id, property.id, &first_floor).await;
+        create_ok(&pool, workspace_id, property.id, &ground_floor_a).await;
+        create_ok(&pool, workspace_id, property.id, &ground_floor_b).await;
+        let to_archive = create_ok(&pool, workspace_id, property.id, &archived_unit).await;
         archive(&pool, to_archive.id, workspace_id).await.unwrap();
 
         let active = list_active_for_property(&pool, property.id, workspace_id)

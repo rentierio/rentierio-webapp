@@ -694,3 +694,173 @@ async fn a_malformed_property_id_in_the_path_returns_a_stable_400() {
     let body = json_body(response).await;
     assert_eq!(body["error"]["code"], "invalid_request");
 }
+
+// ---------------------------------------------------------------------
+// Archived records are read-only
+// ---------------------------------------------------------------------
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn archiving_a_property_with_no_request_body_defaults_to_no_cascade() {
+    let (app, state) = test_app().await;
+    let (_workspace_id, token) = provision_workspace(&state, "archive-no-body").await;
+
+    let created = create_property(
+        &app,
+        &token,
+        sample_property_payload("Dům Křižíkova"),
+        json!([]),
+    )
+    .await;
+    let property_id = json_body(created).await["id"].as_str().unwrap().to_string();
+
+    // No body and no Content-Type at all — every field must default.
+    let response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            &format!("/properties/{property_id}/archive"),
+            &token,
+            None,
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["status"], "archived");
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn an_archived_property_cannot_be_updated_or_gain_new_units() {
+    let (app, state) = test_app().await;
+    let (_workspace_id, token) = provision_workspace(&state, "archived-immutable-property").await;
+
+    let created = create_property(
+        &app,
+        &token,
+        sample_property_payload("Dům Křižíkova"),
+        json!([]),
+    )
+    .await;
+    let property_id = json_body(created).await["id"].as_str().unwrap().to_string();
+
+    let archive_response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            &format!("/properties/{property_id}/archive"),
+            &token,
+            Some(json!({ "cascadeArchiveUnits": false })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(archive_response.status(), StatusCode::OK);
+
+    let update_response = app
+        .clone()
+        .oneshot(request(
+            "PATCH",
+            &format!("/properties/{property_id}"),
+            &token,
+            Some(sample_property_payload("Renamed after archival")),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(update_response.status(), StatusCode::NOT_FOUND);
+    let update_body = json_body(update_response).await;
+    assert_eq!(update_body["error"]["code"], "property_not_found");
+
+    let create_unit_response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            &format!("/properties/{property_id}/units"),
+            &token,
+            Some(sample_unit_payload("Byt 1", 0)),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(create_unit_response.status(), StatusCode::NOT_FOUND);
+    let create_unit_body = json_body(create_unit_response).await;
+    assert_eq!(create_unit_body["error"]["code"], "property_not_found");
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn an_archived_unit_cannot_be_updated() {
+    let (app, state) = test_app().await;
+    let (_workspace_id, token) = provision_workspace(&state, "archived-immutable-unit").await;
+
+    let created = create_property(
+        &app,
+        &token,
+        sample_property_payload("Dům Křižíkova"),
+        json!([sample_unit_payload("Byt 1", 0)]),
+    )
+    .await;
+    let created_body = json_body(created).await;
+    let unit_id = created_body["units"][0]["id"].as_str().unwrap().to_string();
+
+    let archive_response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            &format!("/units/{unit_id}/archive"),
+            &token,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(archive_response.status(), StatusCode::OK);
+
+    let update_response = app
+        .clone()
+        .oneshot(request(
+            "PATCH",
+            &format!("/units/{unit_id}"),
+            &token,
+            Some(sample_unit_payload("Renamed", 0)),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(update_response.status(), StatusCode::NOT_FOUND);
+    let update_body = json_body(update_response).await;
+    assert_eq!(update_body["error"]["code"], "unit_not_found");
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn updating_a_unit_to_a_duplicate_name_via_http_returns_409() {
+    let (app, state) = test_app().await;
+    let (_workspace_id, token) = provision_workspace(&state, "update-duplicate-unit-http").await;
+
+    let created = create_property(
+        &app,
+        &token,
+        sample_property_payload("Dům Křižíkova"),
+        json!([
+            sample_unit_payload("Byt 1", 0),
+            sample_unit_payload("Byt 2", 1)
+        ]),
+    )
+    .await;
+    let created_body = json_body(created).await;
+    let second_unit_id = created_body["units"][1]["id"].as_str().unwrap().to_string();
+
+    let response = app
+        .clone()
+        .oneshot(request(
+            "PATCH",
+            &format!("/units/{second_unit_id}"),
+            &token,
+            Some(sample_unit_payload("byt 1", 1)),
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let body = json_body(response).await;
+    assert_eq!(body["error"]["code"], "duplicate_unit_name");
+}

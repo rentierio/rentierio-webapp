@@ -243,9 +243,10 @@ async fn load_units_for_detail(
     let units = db::units::list_active_for_property(&state.db_pool, property_id, workspace_id)
         .await
         .map_err(|err| map_db_error("listing active units for property", err))?;
-    let archived_unit_count = db::units::count_archived_for_property(&state.db_pool, property_id)
-        .await
-        .map_err(|err| map_db_error("counting archived units for property", err))?;
+    let archived_unit_count =
+        db::units::count_archived_for_property(&state.db_pool, property_id, workspace_id)
+            .await
+            .map_err(|err| map_db_error("counting archived units for property", err))?;
     Ok((units, archived_unit_count))
 }
 
@@ -426,13 +427,21 @@ pub async fn archive_property(
     State(state): State<AppState>,
     ctx: AuthContext,
     AppPath(property_id): AppPath<Uuid>,
-    AppJson(body): AppJson<ArchivePropertyRequest>,
+    // Every field defaults, so a client that sends no body at all (or an
+    // empty one) is treated the same as an explicit `{"cascadeArchiveUnits":
+    // false}` — only a malformed non-empty body should be rejected, not a
+    // merely absent one.
+    body: Option<AppJson<ArchivePropertyRequest>>,
 ) -> Result<Json<PropertyDetailResponse>, ApiError> {
+    let cascade_archive_units = body
+        .map(|AppJson(b)| b.cascade_archive_units)
+        .unwrap_or_default();
+
     let property = db::properties::archive(
         &state.db_pool,
         property_id,
         ctx.workspace_id,
-        body.cascade_archive_units,
+        cascade_archive_units,
     )
     .await
     .map_err(|err| match err {
@@ -485,24 +494,26 @@ pub async fn list_units(
 // POST /properties/:property_id/units
 // ---------------------------------------------------------------------
 
+/// The property lookup, its active-status check, and the unit insert all
+/// happen inside `db::units::create`'s own transaction (with the property
+/// row locked) — see that function's doc comment for why: it closes a race
+/// against a concurrent archive that a separate pre-check here could not.
+/// A property that doesn't exist in this workspace or is archived both
+/// surface the same `PropertyNotFound` — archived properties are read-only
+/// and never gain new units.
 pub async fn create_unit(
     State(state): State<AppState>,
     ctx: AuthContext,
     AppPath(property_id): AppPath<Uuid>,
     AppJson(body): AppJson<UnitInput>,
 ) -> Result<(StatusCode, Json<UnitSummary>), ApiError> {
-    let property =
-        db::properties::find_by_id_and_workspace(&state.db_pool, property_id, ctx.workspace_id)
-            .await
-            .map_err(|err| map_db_error("loading property for unit creation", err))?
-            .ok_or(ApiError::PropertyNotFound)?;
-
     let validated =
         domain::unit::validate_new_unit(body.into()).map_err(ApiError::ValidationFailed)?;
 
-    let unit = db::units::create(&state.db_pool, ctx.workspace_id, property.id, &validated)
+    let unit = db::units::create(&state.db_pool, ctx.workspace_id, property_id, &validated)
         .await
-        .map_err(|err| map_create_unit_error("creating unit", err))?;
+        .map_err(|err| map_create_unit_error("creating unit", err))?
+        .ok_or(ApiError::PropertyNotFound)?;
 
     Ok((StatusCode::CREATED, Json(UnitSummary::from(unit))))
 }

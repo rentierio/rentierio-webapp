@@ -244,8 +244,14 @@ fn push_area_m2(errors: &mut Vec<FieldError>, raw: Option<f64>) -> Option<Option
 }
 
 /// Normalize a unit name for duplicate comparison: trimmed and
-/// lowercased. Must match the database's
-/// `lower(btrim(name))` unique index expression exactly.
+/// lowercased. Intended to approximate the database's
+/// `lower(btrim(name))` unique index expression closely enough to catch
+/// the vast majority of duplicates before a database round trip. The two
+/// are not byte-for-byte identical for exotic inputs (`str::trim` strips
+/// all Unicode whitespace where `btrim`'s default strips only spaces;
+/// `to_lowercase` is full Unicode case folding where `lower()`'s behavior
+/// is collation-dependent) — the database's unique index is the
+/// authoritative check and rejects anything this pre-check misses.
 pub fn normalize_unit_name_for_comparison(name: &str) -> String {
     name.trim().to_lowercase()
 }
