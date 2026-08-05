@@ -1,9 +1,10 @@
 //! Rental contract domain types and validation.
 //!
-//! A rental contract links a [`crate::unit`] to one or more
-//! [`crate::person::Person`]s through contract-party rows — never a direct
-//! reference from the unit to a person. See `CLAUDE.md`'s "Core domain
-//! principle": `Person -> ContractParty -> RentalContract -> Unit`.
+//! A rental contract links a [`crate::unit`] to one or more people (see
+//! [`crate::person`]) through contract-party rows (see
+//! [`NewContractParty`]) — never a direct reference from the unit to a
+//! person, per `CLAUDE.md`'s "Properties and units" section: `Person ->
+//! contract party -> RentalContract -> Unit`.
 //!
 //! ## Lifecycle vs. temporal state
 //!
@@ -44,7 +45,7 @@ pub const MAX_PAYMENT_DUE_DAY: i32 = 31;
 pub const MAX_AMOUNT_MINOR: i64 = 10_000_000_000;
 
 /// Currency codes this PR's validation accepts. Only `CZK` is exposed in
-/// the frontend for now (see `CLAUDE.md`'s "Money representation"
+/// the frontend for now (see `CLAUDE.md`'s money-in-minor-units rule
 /// section), but the backend representation (a three-letter code plus
 /// integer minor units) is currency-agnostic and ready for more —
 /// extending this list is the only change a future currency would need

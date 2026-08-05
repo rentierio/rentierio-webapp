@@ -5,7 +5,7 @@
 //! contract party (see [`crate::rental_contract::NewContractParty`]):
 //! `Person -> contract party -> RentalContract -> Unit`. This module
 //! deliberately does not define a `Tenant` entity — see `CLAUDE.md`'s
-//! "Core domain principle" section.
+//! "Properties and units" section.
 
 use chrono::{Datelike, NaiveDate, Utc};
 
