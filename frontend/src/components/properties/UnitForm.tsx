@@ -42,7 +42,7 @@ export function UnitForm({
     <form onSubmit={(event) => void handleSubmit(onSubmit)(event)} noValidate className="flex flex-col gap-6">
       {submitError ? <Alert tone="warning">{submitError}</Alert> : null}
 
-      <fieldset className="contents">
+      <fieldset className="flex flex-col gap-6">
         <legend className="sr-only">Údaje jednotky</legend>
         <UnitFields
           bind={(field) => register(field)}
