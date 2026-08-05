@@ -433,6 +433,41 @@ pub async fn list_parties_with_person_for_contracts(
     .await
 }
 
+/// The current (active-today) unit a person occupies, if any — one row
+/// per person who currently has an active confirmed contract, in a single
+/// query keyed by `person_ids` rather than one query per person. Used by
+/// the people list's "current unit" summary column.
+#[derive(Debug, Clone, FromRow)]
+pub struct CurrentUnitForPerson {
+    pub person_id: Uuid,
+    pub property_name: String,
+    pub unit_name: String,
+}
+
+pub async fn list_current_units_for_persons(
+    pool: &PgPool,
+    person_ids: &[Uuid],
+    workspace_id: Uuid,
+) -> Result<Vec<CurrentUnitForPerson>, sqlx::Error> {
+    if person_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_as::<_, CurrentUnitForPerson>(
+        "SELECT rcp.person_id, pr.name AS property_name, u.name AS unit_name
+         FROM rental_contract_parties rcp
+         JOIN rental_contracts rc ON rc.id = rcp.contract_id AND rc.workspace_id = rcp.workspace_id
+         JOIN units u ON u.id = rc.unit_id AND u.workspace_id = rc.workspace_id
+         JOIN properties pr ON pr.id = u.property_id AND pr.workspace_id = u.workspace_id
+         WHERE rcp.workspace_id = $1 AND rcp.person_id = ANY($2)
+           AND rc.status = 'confirmed' AND rc.starts_on <= CURRENT_DATE
+           AND (rc.ends_on IS NULL OR rc.ends_on >= CURRENT_DATE)",
+    )
+    .bind(workspace_id)
+    .bind(person_ids)
+    .fetch_all(pool)
+    .await
+}
+
 // ---------------------------------------------------------------------
 // Update
 // ---------------------------------------------------------------------

@@ -7,8 +7,10 @@
 pub mod auth;
 pub mod config;
 pub mod error;
+pub mod people;
 pub mod properties;
 pub mod rate_limit;
+pub mod rental_contracts;
 pub mod routes;
 pub mod secret;
 pub mod state;
@@ -25,8 +27,10 @@ use tower_http::trace::{DefaultOnFailure, DefaultOnResponse, TraceLayer};
 use tracing::Level;
 
 use auth::routes as auth_routes;
+use people::routes as people_routes;
 use properties::routes as properties_routes;
 use rate_limit::AuthGovernorConfig;
+use rental_contracts::routes as rental_contracts_routes;
 use state::AppState;
 
 const REQUEST_ID_HEADER: &str = "x-request-id";
@@ -89,6 +93,47 @@ pub fn build_router(state: AppState, auth_governor_config: Arc<AuthGovernorConfi
         .route(
             "/units/:unit_id/archive",
             post(properties_routes::archive_unit),
+        )
+        .route(
+            "/units/:unit_id/rental-contracts",
+            get(rental_contracts_routes::list_contracts_for_unit),
+        );
+
+    // People and rental contracts (Phase 1b) — see `people`'s and
+    // `rental_contracts`'s module doc comments for the same
+    // workspace-isolation guarantee as `properties_router` above.
+    let people_router = Router::new()
+        .route(
+            "/people",
+            get(people_routes::list_people).post(people_routes::create_person),
+        )
+        .route(
+            "/people/:person_id",
+            get(people_routes::get_person).patch(people_routes::update_person),
+        )
+        .route(
+            "/people/:person_id/archive",
+            post(people_routes::archive_person),
+        );
+
+    let rental_contracts_router = Router::new()
+        .route(
+            "/rental-contracts",
+            get(rental_contracts_routes::list_contracts)
+                .post(rental_contracts_routes::create_contract),
+        )
+        .route(
+            "/rental-contracts/:contract_id",
+            get(rental_contracts_routes::get_contract)
+                .patch(rental_contracts_routes::update_contract),
+        )
+        .route(
+            "/rental-contracts/:contract_id/cancel",
+            post(rental_contracts_routes::cancel_contract),
+        )
+        .route(
+            "/rental-contracts/:contract_id/terminate",
+            post(rental_contracts_routes::terminate_contract),
         );
 
     Router::new()
@@ -96,6 +141,8 @@ pub fn build_router(state: AppState, auth_governor_config: Arc<AuthGovernorConfi
         .route("/ready", get(routes::ready))
         .merge(auth_router)
         .merge(properties_router)
+        .merge(people_router)
+        .merge(rental_contracts_router)
         .fallback(routes::not_found)
         .with_state(state)
         // Layers are applied outermost-last: `SetRequestIdLayer` must see
