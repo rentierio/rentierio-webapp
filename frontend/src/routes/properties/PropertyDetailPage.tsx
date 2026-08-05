@@ -129,7 +129,13 @@ export function PropertyDetailPage() {
                       db::units::list_active_for_property) — so there is
                       no per-unit status to show; the property-level badge
                       above already covers the property's own status. */}
-                  <p className="font-semibold text-slate-900">{unit.name}</p>
+                  <Link
+                    to="/app/units/$unitId"
+                    params={{ unitId: unit.id }}
+                    className="font-semibold text-slate-900 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600"
+                  >
+                    {unit.name}
+                  </Link>
                   <p className="text-sm text-slate-600">
                     {formatUnitType(unit.unitType)}
                     {floor ? ` · ${floor}` : ""}
