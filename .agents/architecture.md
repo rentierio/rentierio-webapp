@@ -37,17 +37,19 @@ concerns:
 - **`domain`** defines entities and the business rules that operate on
   them, with no dependency beyond general-purpose crates (`serde`,
   `chrono`, `uuid`, `thiserror`) — no `axum`, no `sqlx`. `Property` and
-  `Unit` (`property.rs`, `unit.rs`) are implemented (status/type enums,
-  address/floor/area validation); `Tenant`, `RentalContract`, `Payment`,
-  `MeterReading`, `Settlement`, and `Document` are still just the
-  planned vocabulary in `.agents/domain-overview.md`.
+  `Unit` (`property.rs`, `unit.rs`) and `Person`/`RentalContract`/
+  `ContractParty` (`person.rs`, `rental_contract.rs`) are implemented
+  (status/type enums, address/floor/area validation, contract
+  lifecycle-vs-temporal-state derivation, party-list validation);
+  `Payment`, `MeterReading`, `Settlement`, and `Document` are still just
+  the planned vocabulary in `.agents/domain-overview.md`.
 - **`db`** implements persistence for `domain` types: the connection
   pool, a readiness check, and repository implementations as they're
-  added (`properties.rs`, `units.rs`, alongside the auth-related
-  repositories). Schema changes are SQL migration files applied via
-  `sqlx-cli` (see `task db:migrate`/`db:revert`/`db:new`), not code in
-  this crate. It depends on `domain` and `sqlx`, and is the only crate
-  that knows SQL exists.
+  added (`properties.rs`, `units.rs`, `people.rs`, `rental_contracts.rs`,
+  alongside the auth-related repositories). Schema changes are SQL
+  migration files applied via `sqlx-cli` (see `task db:migrate`/
+  `db:revert`/`db:new`), not code in this crate. It depends on `domain`
+  and `sqlx`, and is the only crate that knows SQL exists.
 - **`api`** is the executable: HTTP routing (`axum`), request
   extraction/validation, response serialization, and wiring `db`
   repositories into handlers. It depends on `domain` and `db`. Its
@@ -57,9 +59,11 @@ concerns:
   inside `api` rather than a separate crate since it's fundamentally an
   HTTP-layer concern (issuing tokens, setting cookies) even though it
   calls into `db` repositories. Property/unit routes live under
-  `crates/api/src/properties/`. The crate also builds a second binary,
-  `provision_user` (`crates/api/src/bin/provision_user.rs`), the only way
-  to create an approved user — see "Authentication" below.
+  `crates/api/src/properties/`; people and rental-contract routes live
+  under `crates/api/src/people/` and `crates/api/src/rental_contracts/`.
+  The crate also builds a second binary, `provision_user`
+  (`crates/api/src/bin/provision_user.rs`), the only way to create an
+  approved user — see "Authentication" below.
 
 Dependencies flow one way: `api` → `db` → `domain`. `domain` never
 depends on the layers above it.
@@ -233,6 +237,62 @@ Points worth knowing when touching this code:
   creation are generic over `PgExecutor` so the same code runs against
   either a pool or an open transaction without duplicating logic; the
   public repository functions all take `&PgPool` directly.
+
+## People and rental contracts
+
+The second tenant-management domain slice — see the root `README.md`'s
+"People and rental contracts" section for the user-facing flow, and
+`crates/domain/src/person.rs`/`rental_contract.rs`,
+`crates/db/src/people.rs`/`rental_contracts.rs`, and
+`crates/api/src/people/`/`rental_contracts/` for the implementation.
+Points worth knowing when touching this code:
+
+- **Never a `Tenant` entity.** A person only becomes a tenant through a
+  `ContractParty` row linking them to a `RentalContract`, which in turn
+  belongs to exactly one `Unit` — a unit or a person row never
+  references the other directly. A unit's "current tenant" (and a
+  person's "current unit") is always computed on read, never stored.
+- **Stored lifecycle vs. derived temporal state.** `rental_contracts.status`
+  (`confirmed`/`cancelled`/`terminated`) is the only status column and is
+  only ever changed by an explicit cancel/terminate action. Whether a
+  confirmed contract is upcoming/active/ended is computed fresh on every
+  read from `status`/`starts_on`/`ends_on`/`terminated_on` and "today"
+  (`domain::rental_contract::derive_temporal_state`) — there is no
+  scheduled job keeping a stored status in sync with the calendar.
+- **Non-overlapping occupancy is a database constraint, not just an
+  application check.** `rental_contracts_no_overlapping_occupancy` is a
+  PostgreSQL exclusion constraint (`btree_gist`) over
+  `daterange(starts_on, ends_on, '[]')` per unit — an inclusive `ends_on`
+  is canonicalized to an exclusive upper bound internally, so a contract
+  ending `2027-12-31` and one starting `2028-01-01` are correctly treated
+  as adjacent, not overlapping.
+- **Archiving is blocked, and locking closes the race, both ways.** A
+  unit/property with a current-or-future rental contract cannot be
+  archived (`unit_has_current_or_future_contract`/
+  `property_has_current_or_future_contract` — this deliberately includes
+  a contract terminated before it started, since that still represents
+  future occupancy). Creating or updating a contract and archiving its
+  unit/property are concurrent transactions that both touch the same
+  rows, so every path that needs both a property and a unit lock
+  acquires them in a single fixed order (property, then unit) — see
+  `db::rental_contracts::lock_and_check_unit_and_property` — to avoid a
+  deadlock between e.g. `properties::archive` and
+  `rental_contracts::create_with_parties` locking in opposite orders.
+- **Contract creation is one atomic transaction.** `create_with_parties`
+  validates and persists the contract, every brand-new inline person,
+  and every party row together — nothing is written if any part of the
+  request is invalid (an unknown/archived unit or person, an invalid
+  party list, a period conflict). The request body's parties are a
+  tagged union (`{"type": "existing", "personId": ...}` or `{"type":
+  "new", "person": {...}}`); a `#[serde(rename_all = "camelCase")]` on
+  the enum only renames the `type` tag values, not each variant's
+  fields — every variant needs its own `rename_all`, or camelCase field
+  names silently fail to deserialize.
+- **Money is always an integer count of minor units** (`i64`, e.g.
+  haléře for CZK) — never a float, in the domain, the database, or the
+  frontend (`frontend/src/lib/money.ts`'s `parseMoneyToMinor`/
+  `formatMinorAsMoney` are the only place the frontend converts between
+  that integer and a typed/displayed decimal string).
 
 ## What not to build yet
 

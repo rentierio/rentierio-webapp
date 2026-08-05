@@ -91,16 +91,33 @@ priorities shift — a stale roadmap misleads more than no roadmap.
   person — see Phase 1b below and the "A rentable unit must never
   directly reference a current tenant" rule in `CLAUDE.md`.
 
-### Phase 1b — Tenants and rental contracts (not started)
+### Phase 1b — People and rental contracts (done)
 
-- Nail down the open questions in `domain-overview.md` with the user.
-- Model `Tenant` and `RentalContract` in `domain`, linking a person to a
-  unit through a contract — never a direct unit → tenant reference —
-  with their invariants (e.g. non-overlapping contracts per unit).
-- Design and write the PostgreSQL schema/migrations for these entities;
-  repository CRUD in `db`.
-- Minimal `api`/UI to create/list/view tenants and contracts — enough to
-  exercise the model end-to-end.
+- `Person` (never a `Tenant` entity) and `RentalContract`/`ContractParty`
+  domain types in `domain`: a person becomes a tenant only through
+  `Person → ContractParty → RentalContract → Unit`, never a direct unit
+  → tenant reference. Stored lifecycle status (`confirmed`/`cancelled`/
+  `terminated`) is deliberately separate from the derived temporal state
+  (`upcoming`/`active`/`ended`/`terminated`/`cancelled`), which is always
+  computed from dates + "today", never stored.
+- PostgreSQL schema/migrations for `persons`, `rental_contracts`, and
+  `rental_contract_parties`, workspace-scoped via composite foreign
+  keys, with a GiST exclusion constraint preventing two contracts from
+  overlapping occupancy on the same unit. Money is stored as integer
+  minor units, never floats.
+- Archive interaction: a unit or property with a current-or-future
+  rental contract cannot be archived; archiving a person never touches
+  its contract history.
+- REST endpoints for `/people` and `/rental-contracts` (full CRUD plus
+  cancel/terminate lifecycle actions), with atomic transactional
+  contract creation covering brand-new and existing people in one
+  request.
+- A React rental-contract wizard (unit → tenants → period → financial
+  terms → review), people list/detail/add/edit pages, a unit detail
+  page with derived occupancy, and contracts list/detail/edit pages
+  with cancel/terminate dialogs, wired into `/app`.
+- Still no `Payment`, deposit tracking, utility meters, or settlements —
+  see Phase 2 onward.
 
 ## Phase 2 — Payments and arrears
 

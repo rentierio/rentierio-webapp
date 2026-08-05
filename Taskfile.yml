@@ -341,6 +341,46 @@ tasks:
       - dir: frontend
         cmd: pnpm run e2e:properties
 
+  contracts:test:
+    desc: >
+      Run people/rental-contract backend tests: fast domain unit tests
+      (person validation, contract lifecycle/temporal-state derivation),
+      the db crate's #[ignore]-gated repository tests, and the api crate's
+      contracts_flow HTTP integration suite (covers both /people and
+      /rental-contracts, since they landed together as one slice). The
+      latter two require PostgreSQL (task dev:up; see task
+      test:integration).
+    cmds:
+      - cargo test -p domain person
+      - cargo test -p domain rental_contract
+      - cargo test -p db people -- --ignored
+      - cargo test -p db rental_contracts -- --ignored
+      - cargo test -p api --test contracts_flow -- --ignored
+
+  contracts:e2e:
+    desc: >
+      Run the Playwright people/rental-contract end-to-end suite (the
+      5-step wizard with new and existing tenants, derived unit/person
+      occupancy, cancel/terminate, overlap rejection and adjacency,
+      archived-person exclusion from the tenant selector, mobile
+      usability, and an unauthenticated-redirect check) against real
+      PostgreSQL, Mailpit, the Rust API, and the Vite dev server.
+      Development-only: starts/verifies dev infrastructure and migrations
+      first, then Playwright starts the API and frontend itself (see
+      frontend/playwright.config.ts).
+    deps: [_dev-only]
+    cmds:
+      - task: dev:up
+      - task: db:migrate
+      - task: frontend:install
+      # Warms the build before Playwright's parallel workers start calling
+      # `cargo run -p api --bin provision_user` per test — otherwise the
+      # first few tests race each other for cargo's build lock on a cold
+      # target/ directory, eating into their own timeouts.
+      - cargo build -p api --bins
+      - dir: frontend
+        cmd: pnpm run e2e:contracts
+
   frontend:install:
     desc: >
       Install frontend dependencies with pnpm, using the committed lockfile
@@ -392,12 +432,12 @@ tasks:
 
   frontend:screenshots:
     desc: >
-      Generate the PR screenshots under docs/screenshots/pr-5/ with
-      Playwright, against the real Rust API and frontend (same webServer
-      setup as frontend:e2e). The authenticated-dashboard screenshots
-      provision a real user and log in via Mailpit, so this additionally
-      requires PostgreSQL and Mailpit running (task dev:up) with
-      migrations applied (task db:migrate).
+      Generate the PR screenshots under docs/screenshots/pr-5/ and
+      docs/screenshots/pr-6/ with Playwright, against the real Rust API
+      and frontend (same webServer setup as frontend:e2e). Every
+      authenticated screenshot provisions a real user and logs in via
+      Mailpit, so this additionally requires PostgreSQL and Mailpit
+      running (task dev:up) with migrations applied (task db:migrate).
     dir: frontend
     cmds:
       - pnpm run screenshots

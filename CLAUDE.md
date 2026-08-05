@@ -64,15 +64,16 @@ project intent, architecture, domain model, and roadmap docs.
 ## Properties and units
 
 The first tenant-management domain slice (`.agents/roadmap.md`'s Phase
-1a) — see `.agents/domain-overview.md` for the full entity model. Two
-rules from this slice apply to all future work in this area, not just
-its initial implementation:
+1a) — see `.agents/domain-overview.md` for the full entity model. Rules
+from this slice apply to all future work in this area, not just its
+initial implementation:
 
 - A rentable unit must never directly reference a current tenant. A
-  person connects to a unit through Person → Rental Contract → Unit, not
-  a foreign key on the unit itself — this stays true once `Tenant` and
-  `RentalContract` land in Phase 1b. A unit's "current tenant" is always
-  derived by querying active contracts, never stored on the unit.
+  person connects to a unit through Person → Contract Party → Rental
+  Contract → Unit, not a foreign key on the unit itself — this stays
+  true now that `Person` and `RentalContract` have landed (Phase 1b). A
+  unit's "current tenant" is always derived by querying active
+  contracts, never stored on the unit.
 - Every property and unit query must constrain the authenticated
   workspace ID explicitly in the SQL (never `WHERE id = $1` alone).
   Cross-workspace access must return 404, never 403 — matching the
@@ -81,6 +82,51 @@ its initial implementation:
 - Properties and units are archived, never physically deleted. Statuses
   and unit types are string-backed enums with stable English identifiers
   in backend/DB; Czech labels exist only in the frontend.
+- A unit or property with a current-or-future rental contract cannot be
+  archived (see "People and rental contracts" below) — the archive
+  handlers must keep checking this, not just at the moment that check
+  was added.
+
+## People and rental contracts
+
+The second tenant-management domain slice (`.agents/roadmap.md`'s Phase
+1b) — see `.agents/domain-overview.md` for the full entity model. Rules
+from this slice apply to all future work in this area, not just its
+initial implementation:
+
+- There is no `Tenant` entity, ever. A `Person` is a standalone
+  workspace contact; it becomes a tenant only by being a `ContractParty`
+  on a `RentalContract` for a unit. Do not add a `Tenant` type, table, or
+  API resource — extend `Person`/`ContractParty` instead.
+- A rental contract's stored lifecycle (`confirmed`/`cancelled`/
+  `terminated`) and its user-facing temporal state
+  (`upcoming`/`active`/`ended`/`terminated`/`cancelled`) are different
+  things. Only the lifecycle is ever stored or changed by an explicit
+  action; the temporal state is always derived from the lifecycle plus
+  dates and "today" on every read (see
+  `domain::rental_contract::derive_temporal_state`) — never add a
+  scheduled job or trigger to keep a stored "current state" in sync with
+  the calendar.
+- Two rental contracts must never overlap on the same unit. This is
+  enforced by a PostgreSQL exclusion constraint
+  (`rental_contracts_no_overlapping_occupancy`), not only application
+  code — do not remove or weaken it when touching contract creation/
+  update.
+- Money (rent, deposit, any future monetary amount) is always an integer
+  count of minor units (`i64`/`BIGINT`), never a floating-point type, in
+  the domain, the database, or the frontend. The frontend's only
+  conversion points are `frontend/src/lib/money.ts`'s
+  `parseMoneyToMinor`/`formatMinorAsMoney` — do not add a second
+  ad-hoc conversion elsewhere.
+- Archiving a person never touches its rental-contract history —
+  archiving only removes it from the active new-contract selector, the
+  same "archived, never deleted" rule as properties/units.
+- Out of scope for this slice, do not build speculatively: rent
+  prescriptions/indexation, service advances, tracking whether a deposit
+  was actually received or returned, contract PDFs/amendments/
+  signatures, key handover, tenant self-service invitations/accounts,
+  reminders, and audit-log infrastructure. These land in later, focused
+  PRs — see `.agents/roadmap.md`.
 
 ## Testing and validation
 
@@ -123,20 +169,21 @@ its initial implementation:
   `README.md`'s "Authentication" section and `.agents/architecture.md`.
   Do not reimplement or bypass it (e.g. no new unauthenticated way to
   reach `/app`, no client-side persistence of the access token).
-- Do not fabricate business data (tenant/contract/payment counts, or any
-  property/unit data beyond what the API actually returned) or imply a
+- Do not fabricate business data (payment counts, or any property/unit/
+  person/contract data beyond what the API actually returned) or imply a
   capability that isn't actually implemented yet; use neutral
   placeholders instead (e.g. "Zatím bez dat").
 
 ## Boundaries for this stage of the project
 
-- Authentication and property/rentable-unit management exist (see
-  "Properties and units" above), but no `Tenant`, `RentalContract`,
-  `Payment`, utility meter, settlement, or document data/tables yet —
-  those land in later, focused PRs (`.agents/roadmap.md`'s Phase 1b
-  onward). There is still no public self-registration; `/register`
-  remains a presentation-only placeholder, and every user is created via
-  the `provision_user` administrative binary.
+- Authentication, property/rentable-unit management, and people/rental
+  contracts exist (see "Properties and units" and "People and rental
+  contracts" above), but no `Payment`, utility meter, settlement, or
+  document data/tables yet — those land in later, focused PRs
+  (`.agents/roadmap.md`'s Phase 2 onward). There is still no public
+  self-registration; `/register` remains a presentation-only
+  placeholder, and every user is created via the `provision_user`
+  administrative binary.
 - No staging/production deployment configuration and no Caddy
   configuration in this repository; that belongs to a separate
   infrastructure repository. This includes serving the frontend's
