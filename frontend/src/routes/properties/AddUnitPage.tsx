@@ -44,19 +44,31 @@ export function AddUnitPage() {
     );
   }
 
+  if (propertyQuery.data.status !== "active") {
+    return (
+      <Alert tone="warning" title="Archivovaná nemovitost nemůže získat nové jednotky.">
+        <Link
+          to="/app/properties/$propertyId"
+          params={{ propertyId }}
+          className="font-medium underline"
+        >
+          Zpět na detail nemovitosti
+        </Link>
+      </Alert>
+    );
+  }
+
   async function handleSubmit(values: UnitDraft) {
     setSubmitError(null);
     try {
       await createUnit.mutateAsync(toUnitInput(values));
       void navigate({ to: "/app/properties/$propertyId", params: { propertyId } });
     } catch (error) {
-      if (error instanceof ApiRequestError) {
-        setSubmitError(
-          error.code === "duplicate_unit_name"
-            ? "Název jednotky se v této nemovitosti již používá."
-            : "Jednotku se nepodařilo uložit.",
-        );
-      }
+      setSubmitError(
+        error instanceof ApiRequestError && error.code === "duplicate_unit_name"
+          ? "Název jednotky se v této nemovitosti již používá."
+          : "Jednotku se nepodařilo uložit.",
+      );
     }
   }
 

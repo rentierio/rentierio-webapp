@@ -75,14 +75,12 @@ function PropertyEditForm({ property }: { property: PropertyDetail }) {
       });
       void navigate({ to: "/app/properties/$propertyId", params: { propertyId: property.id } });
     } catch (error) {
-      if (error instanceof ApiRequestError) {
-        setError("root", {
-          message:
-            error.code === "property_not_found"
-              ? "Tato nemovitost nebyla nalezena."
-              : "Změny se nepodařilo uložit.",
-        });
-      }
+      setError("root", {
+        message:
+          error instanceof ApiRequestError && error.code === "property_not_found"
+            ? "Tato nemovitost nebyla nalezena."
+            : "Změny se nepodařilo uložit.",
+      });
     }
   }
 

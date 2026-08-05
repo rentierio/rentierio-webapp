@@ -51,7 +51,25 @@ export function formatArea(areaM2: number | null): string | null {
   return areaM2 !== null ? `${areaM2} m²` : null;
 }
 
-export const STATUS_LABELS = {
-  active: "Aktivní",
-  archived: "Archivováno",
-} as const;
+/** "N aktivní jednotka/jednotky/jednotek", as a standalone noun phrase
+ * (nominative case) — for a label like the properties list's unit count. */
+export function activeUnitCountPhrase(count: number): string {
+  if (count === 1) {
+    return "aktivní jednotka";
+  }
+  if (count >= 2 && count <= 4) {
+    return "aktivní jednotky";
+  }
+  return "aktivních jednotek";
+}
+
+/** Same as `activeUnitCountPhrase`, but in the accusative case needed as
+ * the object of a verb — e.g. "nemovitost má {phrase}." The singular form
+ * differs from the nominative ("jednotku", not "jednotka"); 2-4 and 5+
+ * happen to share the same word either way. */
+export function activeUnitCountPhraseAccusative(count: number): string {
+  if (count === 1) {
+    return "aktivní jednotku";
+  }
+  return activeUnitCountPhrase(count);
+}

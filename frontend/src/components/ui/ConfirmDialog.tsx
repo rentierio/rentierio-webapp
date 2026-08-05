@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 
+import { Alert } from "@/components/ui/Alert";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
 
@@ -11,6 +12,10 @@ export interface ConfirmDialogProps {
   confirmingLabel: string;
   cancelLabel?: string;
   isConfirming: boolean;
+  /** Shown inside the dialog (instead of silently doing nothing) when a
+   * previous confirm attempt failed — the dialog stays open so the user
+   * can retry without re-opening it. */
+  errorMessage?: string | null;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -27,12 +32,18 @@ export function ConfirmDialog({
   confirmingLabel,
   cancelLabel = "Zrušit",
   isConfirming,
+  errorMessage,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
   return (
     <Dialog open={open} onClose={onCancel} title={title}>
       {children}
+      {errorMessage ? (
+        <div className="mt-3">
+          <Alert tone="warning">{errorMessage}</Alert>
+        </div>
+      ) : null}
       <div className="mt-6 flex justify-end gap-3">
         <Button type="button" variant="secondary" onClick={onCancel} disabled={isConfirming}>
           {cancelLabel}

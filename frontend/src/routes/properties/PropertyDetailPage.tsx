@@ -24,6 +24,8 @@ export function PropertyDetailPage() {
 
   const [showArchiveProperty, setShowArchiveProperty] = useState(false);
   const [unitPendingArchive, setUnitPendingArchive] = useState<string | null>(null);
+  const [archivePropertyError, setArchivePropertyError] = useState<string | null>(null);
+  const [archiveUnitError, setArchiveUnitError] = useState<string | null>(null);
 
   if (propertyQuery.isPending) {
     return <p className="text-sm text-slate-500">Načítáme nemovitost…</p>;
@@ -122,12 +124,12 @@ export function PropertyDetailPage() {
             return (
               <li key={unit.id}>
                 <Card className="flex h-full flex-col gap-2">
-                  <div className="flex items-start justify-between gap-2">
-                    <p className="font-semibold text-slate-900">{unit.name}</p>
-                    <StatusBadge tone={unit.status === "active" ? "positive" : "neutral"}>
-                      {unit.status === "active" ? "Aktivní" : "Archivováno"}
-                    </StatusBadge>
-                  </div>
+                  {/* Every unit here is active by construction — this
+                      endpoint only ever returns active units (see
+                      db::units::list_active_for_property) — so there is
+                      no per-unit status to show; the property-level badge
+                      above already covers the property's own status. */}
+                  <p className="font-semibold text-slate-900">{unit.name}</p>
                   <p className="text-sm text-slate-600">
                     {formatUnitType(unit.unitType)}
                     {floor ? ` · ${floor}` : ""}
@@ -167,10 +169,16 @@ export function PropertyDetailPage() {
         open={showArchiveProperty}
         activeUnitCount={property.units.length}
         isArchiving={archiveProperty.isPending}
-        onCancel={() => setShowArchiveProperty(false)}
+        errorMessage={archivePropertyError}
+        onCancel={() => {
+          setShowArchiveProperty(false);
+          setArchivePropertyError(null);
+        }}
         onConfirm={(cascadeArchiveUnits) => {
+          setArchivePropertyError(null);
           archiveProperty.mutate(cascadeArchiveUnits, {
             onSuccess: () => setShowArchiveProperty(false),
+            onError: () => setArchivePropertyError("Nemovitost se nepodařilo archivovat."),
           });
         }}
       />
@@ -181,11 +189,17 @@ export function PropertyDetailPage() {
         confirmLabel="Archivovat"
         confirmingLabel="Archivujeme…"
         isConfirming={archiveUnit.isPending}
-        onCancel={() => setUnitPendingArchive(null)}
+        errorMessage={archiveUnitError}
+        onCancel={() => {
+          setUnitPendingArchive(null);
+          setArchiveUnitError(null);
+        }}
         onConfirm={() => {
           if (unitPendingArchive) {
+            setArchiveUnitError(null);
             archiveUnit.mutate(unitPendingArchive, {
               onSuccess: () => setUnitPendingArchive(null),
+              onError: () => setArchiveUnitError("Jednotku se nepodařilo archivovat."),
             });
           }
         }}

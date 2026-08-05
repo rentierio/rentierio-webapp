@@ -7,6 +7,7 @@ import { Card } from "@/components/ui/Card";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { PageHeading } from "@/components/ui/PageHeading";
 import { StatusBadge } from "@/components/ui/StatusBadge";
+import { activeUnitCountPhrase } from "@/components/properties/unitOptions";
 
 export function PropertiesListPage() {
   const propertiesQuery = useProperties();
@@ -68,7 +69,7 @@ export function PropertiesListPage() {
                   <p className="mt-auto text-sm text-slate-500">
                     {property.activeUnitCount === 0
                       ? "Zatím bez jednotek"
-                      : `${property.activeUnitCount} ${unitCountWord(property.activeUnitCount)}`}
+                      : `${property.activeUnitCount} ${activeUnitCountPhrase(property.activeUnitCount)}`}
                   </p>
                 </Card>
               </Link>
@@ -78,14 +79,4 @@ export function PropertiesListPage() {
       )}
     </div>
   );
-}
-
-function unitCountWord(count: number): string {
-  if (count === 1) {
-    return "aktivní jednotka";
-  }
-  if (count >= 2 && count <= 4) {
-    return "aktivní jednotky";
-  }
-  return "aktivních jednotek";
 }

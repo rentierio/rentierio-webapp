@@ -248,9 +248,10 @@ describe("PropertyWizardPage", () => {
     await user.click(screen.getByRole("button", { name: "Uložit nemovitost" }));
 
     // The wizard must jump back to the step that owns the invalid field,
-    // and the entered name/address values must still be there (nothing
-    // was reset).
+    // show why, and the entered name/address values must still be there
+    // (nothing was reset).
     await screen.findByRole("heading", { name: "Jednotky" });
+    expect(screen.getByText("Uložení se nezdařilo")).toBeInTheDocument();
     expect((document.querySelector('input[name="units.0.name"]') as HTMLInputElement).value).toBe(
       "Byt 1",
     );
@@ -260,6 +261,33 @@ describe("PropertyWizardPage", () => {
     await user.click(screen.getByRole("button", { name: "Zpět" }));
     await screen.findByRole("heading", { name: "Adresa" });
     expect(screen.getByLabelText("Ulice")).toHaveValue("Ukázková");
+  });
+
+  it("keeps the unit-count step in sync after adding a unit directly on the units step", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      [`${API_BASE_PATH}/auth/refresh`]: { POST: authenticatedSessionHandlers()[`${API_BASE_PATH}/auth/refresh`] },
+      [`${API_BASE_PATH}/auth/me`]: { GET: authenticatedSessionHandlers()[`${API_BASE_PATH}/auth/me`] },
+    });
+    const user = userEvent.setup();
+    renderApp("/app/properties/new");
+
+    await fillBasicInfoStep(user);
+    await fillAddressStep(user);
+
+    await screen.findByRole("heading", { name: "Počet jednotek" });
+    await user.click(screen.getByLabelText("Jednotky doplním později"));
+    await user.click(screen.getByRole("button", { name: "Pokračovat" }));
+
+    await screen.findByRole("heading", { name: "Jednotky" });
+    await user.click(screen.getByRole("button", { name: "Přidat jednotku" }));
+    await user.click(screen.getByRole("button", { name: "Zpět" }));
+
+    // The count step must reflect the unit added on the units step, not
+    // the "later" choice made before it — otherwise submitting this step
+    // unchanged would silently drop that unit.
+    await screen.findByRole("heading", { name: "Počet jednotek" });
+    expect(screen.getByLabelText("Zadat počet jednotek")).toBeChecked();
+    expect(screen.getByRole("spinbutton", { name: "Počet jednotek" })).toHaveValue(1);
   });
 
   it("warns before leaving the wizard once data has been entered, and lets the user stay", async () => {

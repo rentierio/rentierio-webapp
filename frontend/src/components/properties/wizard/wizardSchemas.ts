@@ -1,7 +1,5 @@
 import { z } from "zod";
 
-import { MAX_WIZARD_UNIT_COUNT } from "@/components/properties/wizard/wizardModel";
-
 // Frontend validation improves usability (immediate feedback, no round
 // trip) but never replaces the backend's authoritative validation in
 // crates/domain/src/property.rs and unit.rs — lengths/ranges here are a
@@ -15,7 +13,6 @@ export const basicInfoSchema = z.object({
     .max(200, "Název může mít nejvýše 200 znaků."),
   note: z.string().max(2000, "Poznámka může mít nejvýše 2000 znaků."),
 });
-export type BasicInfoFormValues = z.infer<typeof basicInfoSchema>;
 
 export const addressSchema = z.object({
   street: z.string().trim().min(1, "Zadejte ulici.").max(200, "Ulice může mít nejvýše 200 znaků."),
@@ -33,35 +30,30 @@ export const addressSchema = z.object({
     .length(2, "Kód země musí mít přesně dvě písmena.")
     .regex(/^[A-Za-z]{2}$/, "Kód země musí obsahovat pouze písmena."),
 });
-export type AddressFormValues = z.infer<typeof addressSchema>;
 
-export const unitCountSchema = z.object({
-  mode: z.enum(["count", "later"]),
-  count: z
-    .number()
-    .int("Zadejte celé číslo.")
-    .min(0, "Počet jednotek nemůže být záporný.")
-    .max(MAX_WIZARD_UNIT_COUNT, `Zadejte nejvýše ${MAX_WIZARD_UNIT_COUNT} jednotek.`),
-});
-export type UnitCountFormValues = z.infer<typeof unitCountSchema>;
+// Integer only — a decimal like "2,5" must be rejected here rather than
+// silently truncated by parseInt() later (see wizardModel.ts's
+// toUnitInput), which would otherwise save a different floor than typed.
+const optionalIntegerString = (message: string) =>
+  z.string().refine((value) => value.trim() === "" || /^-?\d+$/.test(value.trim()), message);
 
-const optionalNumberString = (message: string) =>
+// Positive decimal only — no leading minus sign, unlike floor number.
+const optionalPositiveDecimalString = (message: string) =>
   z
     .string()
-    .refine((value) => value.trim() === "" || /^-?\d+([.,]\d+)?$/.test(value.trim()), message);
+    .refine((value) => value.trim() === "" || /^\d+([.,]\d+)?$/.test(value.trim()), message);
 
 export const unitDraftSchema = z.object({
   name: z.string().trim().min(1, "Zadejte název jednotky.").max(150, "Název může mít nejvýše 150 znaků."),
   unitNumber: z.string().max(20, "Označení může mít nejvýše 20 znaků."),
   unitType: z.enum(["apartment", "house", "room", "garage", "commercial", "other"]),
-  floorNumber: optionalNumberString("Zadejte celé číslo."),
+  floorNumber: optionalIntegerString("Zadejte celé číslo."),
   floorLabel: z.string().max(100, "Popis patra může mít nejvýše 100 znaků."),
   disposition: z.string().max(50, "Dispozice může mít nejvýše 50 znaků."),
-  areaM2: optionalNumberString("Zadejte kladné číslo."),
+  areaM2: optionalPositiveDecimalString("Zadejte kladné číslo."),
   note: z.string().max(2000, "Poznámka může mít nejvýše 2000 znaků."),
 });
 
 export const unitsStepSchema = z.object({
   units: z.array(unitDraftSchema),
 });
-export type UnitsStepFormValues = z.infer<typeof unitsStepSchema>;

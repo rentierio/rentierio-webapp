@@ -4,6 +4,7 @@ import { useNavigate } from "@tanstack/react-router";
 
 import { ApiRequestError } from "@/api/properties";
 import { useCreateProperty } from "@/api/useCreateProperty";
+import { Alert } from "@/components/ui/Alert";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { PageHeading } from "@/components/ui/PageHeading";
 import { Stepper } from "@/components/ui/Stepper";
@@ -137,13 +138,28 @@ export function PropertyWizardPage() {
     applyUnitCountChange(values, newCount);
   }
 
+  // Step 3 can change how many units there are (add/remove), independent
+  // of step 2's count control — keep unitCount in sync with the real
+  // array so re-visiting step 2 shows the actual count instead of a stale
+  // one, which would otherwise silently drop newly-added units (or
+  // trigger a baffling "decrease" confirmation) the next time the count
+  // step is submitted unchanged.
+  function syncUnitCountToUnits(currentUnits: UnitDraft[]) {
+    setUnitCount({
+      mode: currentUnits.length > 0 ? "count" : "later",
+      count: currentUnits.length,
+    });
+  }
+
   function handleUnitsBack(values: UnitDraft[]) {
     setUnits(values);
+    syncUnitCountToUnits(values);
     setStep(2);
   }
 
   function handleUnitsNext(values: UnitDraft[]) {
     setUnits(values);
+    syncUnitCountToUnits(values);
     setStep(4);
   }
 
@@ -166,6 +182,10 @@ export function PropertyWizardPage() {
           const targetStep = Math.min(...error.fields.map((field) => stepForField(field.field)));
           setStep(targetStep as WizardStepIndex);
         }
+      } else {
+        setSubmitError(
+          new ApiRequestError("unknown_error", "Nemovitost se nepodařilo uložit.", 0),
+        );
       }
     }
   }
@@ -177,6 +197,12 @@ export function PropertyWizardPage() {
         description="Průvodce vás provede vytvořením nemovitosti a jejích jednotek."
       />
       <Stepper steps={[...WIZARD_STEP_LABELS]} currentStepIndex={step} />
+
+      {submitError && step !== 4 ? (
+        <Alert tone="warning" title="Uložení se nezdařilo">
+          {describeSubmitError(submitError)}
+        </Alert>
+      ) : null}
 
       {step === 0 ? (
         <StepBasicInfo
@@ -219,7 +245,7 @@ export function PropertyWizardPage() {
         open={pendingCountChange !== null}
         title="Snížit počet jednotek?"
         confirmLabel="Ano, snížit počet"
-        confirmingLabel="Ukládáme…"
+        confirmingLabel="Upravujeme…"
         isConfirming={false}
         onConfirm={() => {
           if (pendingCountChange) {

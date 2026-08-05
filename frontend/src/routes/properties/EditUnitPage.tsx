@@ -47,13 +47,11 @@ function EditUnitForm({ unit }: { unit: UnitSummary }) {
         params: { propertyId: unit.propertyId },
       });
     } catch (error) {
-      if (error instanceof ApiRequestError) {
-        setSubmitError(
-          error.code === "duplicate_unit_name"
-            ? "Název jednotky se v této nemovitosti již používá."
-            : "Změny se nepodařilo uložit.",
-        );
-      }
+      setSubmitError(
+        error instanceof ApiRequestError && error.code === "duplicate_unit_name"
+          ? "Název jednotky se v této nemovitosti již používá."
+          : "Změny se nepodařilo uložit.",
+      );
     }
   }
 

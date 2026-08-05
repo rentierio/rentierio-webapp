@@ -161,4 +161,46 @@ describe("PropertyDetailPage", () => {
       expect(screen.queryByRole("dialog", { name: "Archivovat nemovitost?" })).not.toBeInTheDocument(),
     );
   });
+
+  it("uses correct Czech plural grammar for 2-4 active units in the cascade dialog", async () => {
+    const secondUnit = { ...propertyDetail().units[0], id: "aaaaaaaa-1111-4111-8111-111111111111", name: "Byt 2" };
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/properties/${PROPERTY_ID}`]: {
+        GET: () => jsonResponse(propertyDetail({ units: [propertyDetail().units[0], secondUnit] })),
+      },
+    });
+    const user = userEvent.setup();
+
+    renderApp(`/app/properties/${PROPERTY_ID}`);
+    await screen.findByText("Byt 1");
+
+    await user.click(screen.getByRole("button", { name: "Archivovat nemovitost Dům Křižíkova" }));
+    const dialog = await screen.findByRole("dialog", { name: "Archivovat nemovitost?" });
+    expect(within(dialog).getByText(/2 aktivní jednotky/)).toBeInTheDocument();
+  });
+
+  it("keeps the dialog open and shows an error message when archiving a unit fails", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/properties/${PROPERTY_ID}`]: { GET: () => jsonResponse(propertyDetail()) },
+      [`${API_BASE_PATH}/units/${UNIT_ID}/archive`]: {
+        POST: () =>
+          jsonResponse({ error: { code: "service_unavailable", message: "down" } }, 503),
+      },
+    });
+    const user = userEvent.setup();
+
+    renderApp(`/app/properties/${PROPERTY_ID}`);
+    await screen.findByText("Byt 1");
+
+    await user.click(screen.getByRole("button", { name: "Archivovat jednotku Byt 1" }));
+    const dialog = await screen.findByRole("dialog", { name: "Archivovat jednotku?" });
+    await user.click(within(dialog).getByRole("button", { name: "Archivovat" }));
+
+    expect(
+      await within(dialog).findByText("Jednotku se nepodařilo archivovat."),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Archivovat jednotku?" })).toBeInTheDocument();
+  });
 });
