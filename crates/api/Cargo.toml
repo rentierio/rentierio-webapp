@@ -10,6 +10,7 @@ domain.workspace = true
 db.workspace = true
 tokio.workspace = true
 axum.workspace = true
+axum-extra.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
@@ -19,6 +20,20 @@ dotenvy.workspace = true
 url.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
+jsonwebtoken.workspace = true
+rand.workspace = true
+sha2.workspace = true
+base64.workspace = true
+lettre.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+time.workspace = true
+tower_governor.workspace = true
+governor.workspace = true
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
+# Only the auth_flow.rs integration test needs this, to set up/inspect
+# rows directly — application code refers to db::Error, never sqlx
+# itself, so db remains the only non-test crate that knows SQL exists.
+sqlx.workspace = true

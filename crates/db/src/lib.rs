@@ -1,14 +1,28 @@
 //! Persistence layer for the tenant management application.
 //!
-//! This crate holds the PostgreSQL connection pool and the readiness check
-//! used by the API's `/ready` endpoint. Repositories will be added as the
-//! domain model is built out.
+//! This crate holds the PostgreSQL connection pool, the readiness check
+//! used by the API's `/ready` endpoint, and repositories for the
+//! authentication/workspace schema. Repositories use plain (non-macro)
+//! `sqlx::query`/`query_as` rather than `query!`/`query_as!`, so building
+//! this crate never requires a live, migrated PostgreSQL instance —
+//! CI's lint/build steps run before any migration step.
+//!
+//! Business (property/tenant/contract/...) repositories will be added as
+//! the domain model is built out in later PRs.
 
 use std::time::Duration;
 
 use sqlx::postgres::PgPoolOptions;
 
-pub use sqlx::PgPool;
+pub use sqlx::{Error, PgPool};
+
+pub mod magic_links;
+pub mod memberships;
+pub mod sessions;
+#[cfg(test)]
+mod test_support;
+pub mod users;
+pub mod workspaces;
 
 /// Create a PostgreSQL connection pool without connecting immediately.
 ///

@@ -8,9 +8,13 @@
   before there is a real reason for them.
 - **Domain logic stays free of framework code.** Business rules should be
   testable without an HTTP server or a database connection.
-- **Compile-time checks over runtime surprises.** Prefer Rust's type
-  system and `sqlx`'s compile-time-checked queries over stringly-typed or
-  reflection-heavy patterns.
+- **Compile-time checks over runtime surprises, where the cost is worth
+  it.** Prefer Rust's type system over stringly-typed or reflection-heavy
+  patterns. `sqlx` queries are the one deliberate exception: they're
+  runtime-checked (`sqlx::query`/`query_as`), not the compile-time
+  `query!`/`query_as!` macros, specifically so `cargo build` never needs
+  a live, migrated database — see the "Planned technology stack" and
+  `coding-guidelines.md` for why.
 
 ## Workspace layout
 
@@ -20,7 +24,8 @@ A Cargo workspace with one crate per layer:
 crates/
   domain/   framework-free business types and rules (no I/O)
   db/       PostgreSQL access: connection pool, readiness check, repositories
-  api/      HTTP layer: config, routing, request/response types, wiring
+  api/      HTTP layer: config, routing, request/response types, wiring;
+            also builds a small administrative CLI binary (provision_user)
 migrations/ SQL migration files (applied via sqlx-cli/Taskfile, never
             automatically by the application)
 ```
@@ -44,10 +49,22 @@ concerns:
   exists.
 - **`api`** is the executable: HTTP routing (`axum`), request
   extraction/validation, response serialization, and wiring `db`
-  repositories into handlers. It depends on `domain` and `db`.
+  repositories into handlers. It depends on `domain` and `db`. Its
+  authentication code lives under `crates/api/src/auth/` (JWT
+  issuing/validation, magic-link/refresh token generation and hashing,
+  email delivery, the `AuthContext` extractor, cookie handling) — kept
+  inside `api` rather than a separate crate since it's fundamentally an
+  HTTP-layer concern (issuing tokens, setting cookies) even though it
+  calls into `db` repositories. The crate also builds a second binary,
+  `provision_user` (`crates/api/src/bin/provision_user.rs`), the only way
+  to create an approved user — see "Authentication" below.
 
 Dependencies flow one way: `api` → `db` → `domain`. `domain` never
 depends on the layers above it.
+
+With two binaries in `api` (`api` and `provision_user`), `cargo run -p
+api` alone is ambiguous — always pass `cargo run -p api --bin api` (the
+Taskfile and `frontend/playwright.config.ts` already do this).
 
 As the domain grows, prefer splitting `domain` and `db` into internal
 modules (`domain::contracts`, `domain::payments`, ...) over splitting
@@ -60,8 +77,10 @@ second binary).
 - **Language**: Rust (stable toolchain).
 - **Async runtime**: `tokio`.
 - **HTTP framework**: `axum`.
-- **Database**: PostgreSQL, accessed via `sqlx` (compile-time-checked
-  queries, async, no ORM abstraction layer to fight).
+- **Database**: PostgreSQL, accessed via `sqlx` (async, no ORM abstraction
+  layer to fight). Queries are runtime-checked (`sqlx::query`/
+  `query_as::<_, T>`), not the compile-time `query!`/`query_as!` macros —
+  see `coding-guidelines.md` for why.
 - **Migrations**: `sqlx-cli` / `sqlx::migrate!`, SQL files in
   `migrations/`.
 - **Serialization**: `serde` / `serde_json`.
@@ -71,6 +90,12 @@ second binary).
 - **Logging/tracing**: `tracing` + `tracing-subscriber`.
 - **Testing**: built-in `cargo test`, `sqlx`'s test fixtures for
   repository tests against a real (test) Postgres instance.
+- **Authentication**: `jsonwebtoken` (short-lived HS256 access tokens,
+  fixed algorithm allowlist), `lettre` (async SMTP for magic-link email —
+  Mailpit in development), `rand`/`sha2`/`base64` (token generation and
+  hashing — plaintext magic-link/refresh tokens are never stored, only
+  their SHA-256 hash), `axum-extra` (typed cookie jar for the HttpOnly
+  refresh cookie).
 
 ## Frontend
 
@@ -83,11 +108,17 @@ JavaScript monorepo, and it depends on nothing in `crates/` — the two
 sides only meet at the HTTP boundary.
 
 - **Public site vs. application shell**: a pathless public layout route
-  wraps the landing page and the login/registration placeholders; `/app`
-  is a separate top-level layout route (sidebar, mobile nav, header) so a
-  future authentication PR can wrap that one route with a protection
-  check and cover every current and future `/app/*` page without
-  reorganizing the public routes.
+  wraps the landing page and the login/check-email/verify pages; `/app`
+  is a separate top-level layout route (sidebar, mobile nav, header) that
+  wraps every current and future `/app/*` page with a single protection
+  check — see "Authentication" below.
+- **Auth state**: a React Context (`AuthContext`), not Redux/Zustand —
+  deliberately, per `CLAUDE.md`'s rule against adding global client state
+  before a concrete need justifies it, and one small piece of session
+  state (status, current user/workspace, an access-token ref) doesn't
+  justify a dependency. The access token itself is kept only in a
+  `useRef`, never in React state, `localStorage`, or `sessionStorage` —
+  it must not persist across a reload or trigger a state-diff render.
 - **Talking to the API**: the frontend only ever calls same-origin
   `/api/*`. In development, Vite's dev server proxies that to the real
   Rust API (`http://127.0.0.1:8080`), stripping the `/api` prefix. In
@@ -114,11 +145,49 @@ follows.
   `ENV`/`APP_ENV` model and the `.env.*.example` files for the full
   variable contract. Environment-specific decisions stay centralized in
   that module — no `if production` checks elsewhere in the codebase.
-- Single deployable binary (`api`) plus a PostgreSQL instance, built via
-  the root `Dockerfile`. Staging/production Compose and reverse-proxy
-  (Caddy) configuration — for both the API and, eventually, the frontend's
-  static build — live in a separate infrastructure repository, not here;
-  this repository only builds the API's image.
+- The deployable `api` binary plus a PostgreSQL instance, built via the
+  root `Dockerfile`. (The `provision_user` binary is an operator CLI tool,
+  never part of the running service's own image entrypoint.)
+  Staging/production Compose and reverse-proxy (Caddy) configuration —
+  for both the API and, eventually, the frontend's static build — live in
+  a separate infrastructure repository, not here; this repository only
+  builds the API's image.
+
+## Authentication
+
+Passwordless magic-link login, manually-provisioned users only (no
+public registration) — see the root `README.md`'s "Authentication"
+section for the full request/verify/refresh/logout flow, local dev
+workflow, and current limitations, and `crates/api/src/auth/` for the
+implementation. Points worth knowing when touching this code:
+
+- **Workspace isolation from day one**: every user belongs to at least
+  one `workspace` (via `workspace_memberships`), even though no
+  business/property data exists yet — so future business tables can be
+  scoped to a workspace from the start instead of retrofitting isolation
+  later. `provision_user` currently gives each new user exactly one
+  workspace; multi-workspace membership is schema-ready but not yet a
+  supported product flow.
+- **Tokens are never stored in plaintext.** Magic-link and refresh tokens
+  are generated with `OsRng`, and only their SHA-256 hash is persisted
+  (`magic_link_tokens.token_hash`, `sessions.refresh_token_hash`); comparisons
+  use a hand-rolled constant-time equality check, not `==`.
+- **No account enumeration**: the magic-link request endpoint always
+  returns the same generic response and takes a similar amount of time
+  whether the email is unknown, known-but-inactive, or known-and-active
+  — the actual token creation/send happens in a spawned task, and its
+  errors are logged but never surfaced to the caller.
+- **Short-lived access JWT, long-lived revocable refresh session.** The
+  access token (HS256, fixed algorithm allowlist) lives only in the
+  frontend's memory and is never persisted; the refresh token lives in an
+  HttpOnly, SameSite=Lax cookie scoped to `/api/auth`, rotates on every
+  use, and a reused (already-rotated) refresh token revokes the session
+  it belongs to (replay detection).
+- **Access tokens remain technically valid after logout** until they
+  expire naturally (their short TTL is the mitigation, not revocation) —
+  logout only revokes the refresh session, since the access token itself
+  is stateless and was never designed to be revocable mid-flight. Don't
+  assume logout invalidates an already-issued access token.
 
 ## What not to build yet
 

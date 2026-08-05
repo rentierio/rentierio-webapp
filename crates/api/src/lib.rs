@@ -4,31 +4,65 @@
 //! startup sequence, so it can be exercised directly in tests without
 //! binding a real TCP listener.
 
+pub mod auth;
 pub mod config;
 pub mod error;
+pub mod rate_limit;
 pub mod routes;
+pub mod secret;
 pub mod state;
 pub mod telemetry;
 
+use std::sync::Arc;
+
 use axum::http::HeaderName;
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::Router;
+use tower_governor::GovernorLayer;
 use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
 use tower_http::trace::{DefaultOnFailure, DefaultOnResponse, TraceLayer};
 use tracing::Level;
 
+use auth::routes as auth_routes;
+use rate_limit::AuthGovernorConfig;
 use state::AppState;
 
 const REQUEST_ID_HEADER: &str = "x-request-id";
 
 /// Build the application router: routes, state, and cross-cutting HTTP
 /// middleware (request ID generation/propagation, request tracing).
-pub fn build_router(state: AppState) -> Router {
+///
+/// `auth_governor_config` is accepted rather than built internally so a
+/// caller that also wants to run the rate limiter's periodic cleanup task
+/// (see `rate_limit::auth_governor_config`'s doc comment) can share the
+/// exact same instance with it — `main.rs` does; tests that don't care
+/// about cleanup just build a fresh one per call.
+pub fn build_router(state: AppState, auth_governor_config: Arc<AuthGovernorConfig>) -> Router {
     let request_id_header = HeaderName::from_static(REQUEST_ID_HEADER);
+
+    // Rate limiting is scoped to /auth/* specifically (not /health or
+    // /ready, which orchestrators poll frequently and aren't
+    // credential-stuffing/token-guessing targets).
+    let auth_router = Router::new()
+        .route(
+            "/auth/magic-link/request",
+            post(auth_routes::request_magic_link),
+        )
+        .route(
+            "/auth/magic-link/verify",
+            post(auth_routes::verify_magic_link),
+        )
+        .route("/auth/refresh", post(auth_routes::refresh))
+        .route("/auth/logout", post(auth_routes::logout))
+        .route("/auth/me", get(auth_routes::me))
+        .layer(GovernorLayer {
+            config: auth_governor_config,
+        });
 
     Router::new()
         .route("/health", get(routes::health))
         .route("/ready", get(routes::ready))
+        .merge(auth_router)
         .fallback(routes::not_found)
         .with_state(state)
         // Layers are applied outermost-last: `SetRequestIdLayer` must see
