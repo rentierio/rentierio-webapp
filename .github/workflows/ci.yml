@@ -297,6 +297,106 @@ jobs:
         working-directory: frontend
         run: pnpm run e2e:auth
 
+  properties-e2e:
+    runs-on: ubuntu-latest
+    # See the "integration" job: cargo install sqlx-cli plus building both
+    # API binaries and installing Playwright's browser adds up on a cold
+    # cache.
+    timeout-minutes: 25
+
+    env:
+      DATABASE_URL: postgres://tenant_dev:tenant_dev_password@localhost:5432/tenant_dev
+      APP_ENV: development
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: tenant_dev
+          POSTGRES_PASSWORD: tenant_dev_password
+          POSTGRES_DB: tenant_dev
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U tenant_dev -d tenant_dev"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+      mailpit:
+        image: axllent/mailpit:latest
+        ports:
+          - 1025:1025
+          - 8025:8025
+        options: >-
+          --health-cmd "/mailpit readyz"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "10.33.0"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install Task
+        uses: arduino/setup-task@v2
+        with:
+          version: "3.x"
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      # Not covered by Swatinem/rust-cache (that only caches the build
+      # graph, not the global `cargo install` bin directory) — without
+      # this, both jobs that need sqlx-cli compile it from scratch on every
+      # run. Keyed on the pinned version above, not the commit/lockfile, so
+      # it stays a hit across runs until that version changes.
+      - name: Cache sqlx-cli binary
+        id: cache-sqlx-cli
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/sqlx
+            ~/.cargo/.crates.toml
+            ~/.cargo/.crates2.json
+          key: sqlx-cli-${{ runner.os }}-${{ env.SQLX_CLI_VERSION }}
+
+      - name: Install sqlx-cli
+        if: steps.cache-sqlx-cli.outputs.cache-hit != 'true'
+        run: cargo install sqlx-cli@=${{ env.SQLX_CLI_VERSION }} --no-default-features --features postgres --locked
+
+      - name: Apply migrations
+        run: sqlx migrate run --source migrations
+
+      - name: Install frontend dependencies
+        run: task frontend:install
+
+      - name: Install Playwright Chromium
+        working-directory: frontend
+        run: pnpm exec playwright install --with-deps chromium
+
+      # Pre-build both binaries: the webServer's `cargo run -p api` and
+      # every test's `cargo run -p api --bin provision_user` (see
+      # frontend/e2e/helpers/provisionUser.ts) must only relink and start,
+      # not race each other for cargo's build lock on a cold target/.
+      - name: Pre-build API binaries
+        run: cargo build -p api --bins
+
+      - name: Run Playwright properties e2e suite
+        working-directory: frontend
+        run: pnpm run e2e:properties
+
   docker:
     runs-on: ubuntu-latest
     timeout-minutes: 15
