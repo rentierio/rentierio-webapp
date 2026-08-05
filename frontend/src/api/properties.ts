@@ -86,19 +86,31 @@ export interface ApiFieldError {
  * `crates/api/src/error.rs`) — callers should switch on it rather than
  * pattern-match `message`, which is English and meant for logs, not
  * end users (Czech user-facing text is chosen by the caller from `code`). */
+function isApiFieldError(value: unknown): value is ApiFieldError {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as { field: unknown }).field === "string"
+  );
+}
+
 export class ApiRequestError extends Error {
   code: string;
+  /** The response's HTTP status, so a caller can tell apart e.g. a genuine
+   * 404 from an "unknown_error" produced by a non-JSON 502/503 body. */
+  status: number;
   fields?: ApiFieldError[];
   activeUnitCount?: number;
 
-  constructor(code: string, message: string, details?: unknown) {
+  constructor(code: string, message: string, status: number, details?: unknown) {
     super(message);
     this.name = "ApiRequestError";
     this.code = code;
+    this.status = status;
     if (details && typeof details === "object") {
       const record = details as Record<string, unknown>;
-      if (Array.isArray(record.fields)) {
-        this.fields = record.fields as ApiFieldError[];
+      if (Array.isArray(record.fields) && record.fields.every(isApiFieldError)) {
+        this.fields = record.fields;
       }
       if (typeof record.activeUnitCount === "number") {
         this.activeUnitCount = record.activeUnitCount;
@@ -115,10 +127,11 @@ async function toApiRequestError(response: Response): Promise<ApiRequestError> {
     return new ApiRequestError(
       body.error?.code ?? "unknown_error",
       body.error?.message ?? "Request failed.",
+      response.status,
       body.error?.details,
     );
   } catch {
-    return new ApiRequestError("unknown_error", "Request failed.");
+    return new ApiRequestError("unknown_error", "Request failed.", response.status);
   }
 }
 
