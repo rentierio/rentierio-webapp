@@ -30,6 +30,20 @@ export function EditUnitPage() {
     );
   }
 
+  if (unitQuery.data.status !== "active") {
+    return (
+      <Alert tone="warning" title="Archivovanou jednotku nelze upravovat.">
+        <Link
+          to="/app/properties/$propertyId"
+          params={{ propertyId: unitQuery.data.propertyId }}
+          className="font-medium underline"
+        >
+          Zpět na detail nemovitosti
+        </Link>
+      </Alert>
+    );
+  }
+
   return <EditUnitForm unit={unitQuery.data} />;
 }
 

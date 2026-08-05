@@ -35,6 +35,20 @@ export function PropertyEditPage() {
     );
   }
 
+  if (propertyQuery.data.status !== "active") {
+    return (
+      <Alert tone="warning" title="Archivovanou nemovitost nelze upravovat.">
+        <Link
+          to="/app/properties/$propertyId"
+          params={{ propertyId }}
+          className="font-medium underline"
+        >
+          Zpět na detail nemovitosti
+        </Link>
+      </Alert>
+    );
+  }
+
   return <PropertyEditForm property={propertyQuery.data} />;
 }
 
