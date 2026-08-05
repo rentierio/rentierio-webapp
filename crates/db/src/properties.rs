@@ -245,10 +245,11 @@ pub async fn archive(
 
     let archived = sqlx::query_as::<_, Property>(&format!(
         "UPDATE properties SET status = 'archived', updated_at = now()
-         WHERE id = $1
+         WHERE id = $1 AND workspace_id = $2
          RETURNING {PROPERTY_COLUMNS}"
     ))
     .bind(existing.id)
+    .bind(workspace_id)
     .fetch_one(&mut *tx)
     .await?;
 

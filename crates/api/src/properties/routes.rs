@@ -393,9 +393,11 @@ pub async fn get_property(
 // PATCH /properties/:property_id
 // ---------------------------------------------------------------------
 
-/// Partial update of a property's own editable fields (name, address,
-/// note). Workspace, id, timestamps, and status are never accepted here —
-/// status changes only go through `POST /properties/:property_id/archive`.
+/// Replaces a property's own editable fields (name, address, note) —
+/// every field is required in the body, same as `POST /properties`; there
+/// is no field-level partial update despite the HTTP method. Workspace,
+/// id, timestamps, and status are never accepted here — status changes
+/// only go through `POST /properties/:property_id/archive`.
 pub async fn update_property(
     State(state): State<AppState>,
     ctx: AuthContext,
