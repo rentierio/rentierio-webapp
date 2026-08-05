@@ -6,10 +6,12 @@
 //! are logged instead, with `tracing`, for correlation with the request
 //! that triggered them.
 
-use axum::extract::{FromRequest, Request};
+use axum::extract::{FromRequest, FromRequestParts, Path, Request};
+use axum::http::request::Parts;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use domain::validation::FieldError;
 use serde::de::DeserializeOwned;
 use serde_json::json;
 
@@ -33,17 +35,41 @@ pub enum ApiError {
     /// required fields) — distinct from authentication failures, since it
     /// carries no information about account existence.
     InvalidRequest,
+    /// One or more request fields failed domain validation. Carries
+    /// field-level detail so the frontend can map an error back to the
+    /// input (and wizard step) that produced it.
+    ValidationFailed(Vec<FieldError>),
+    /// No property with the requested id exists in the authenticated
+    /// workspace — including a property that exists in a *different*
+    /// workspace, which must be indistinguishable from "does not exist at
+    /// all" (see `.agents/architecture.md`'s workspace-isolation rule).
+    PropertyNotFound,
+    /// No unit with the requested id exists in the authenticated
+    /// workspace — same cross-workspace-safe semantics as
+    /// [`ApiError::PropertyNotFound`].
+    UnitNotFound,
+    /// An active unit with a matching (trimmed, case-insensitive) name
+    /// already exists in the same property.
+    DuplicateUnitName,
+    /// Archiving a property was requested without the cascade flag while
+    /// it still has active units.
+    PropertyHasActiveUnits { active_unit_count: i64 },
 }
 
 impl ApiError {
     fn status(&self) -> StatusCode {
         match self {
             ApiError::ServiceUnavailable => StatusCode::SERVICE_UNAVAILABLE,
-            ApiError::NotFound => StatusCode::NOT_FOUND,
+            ApiError::NotFound | ApiError::PropertyNotFound | ApiError::UnitNotFound => {
+                StatusCode::NOT_FOUND
+            }
             ApiError::InvalidCredentials
             | ApiError::AuthenticationRequired
             | ApiError::SessionExpired => StatusCode::UNAUTHORIZED,
-            ApiError::InvalidRequest => StatusCode::BAD_REQUEST,
+            ApiError::InvalidRequest | ApiError::ValidationFailed(_) => StatusCode::BAD_REQUEST,
+            ApiError::DuplicateUnitName | ApiError::PropertyHasActiveUnits { .. } => {
+                StatusCode::CONFLICT
+            }
         }
     }
 
@@ -55,6 +81,11 @@ impl ApiError {
             ApiError::AuthenticationRequired => "authentication_required",
             ApiError::SessionExpired => "session_expired",
             ApiError::InvalidRequest => "invalid_request",
+            ApiError::ValidationFailed(_) => "validation_failed",
+            ApiError::PropertyNotFound => "property_not_found",
+            ApiError::UnitNotFound => "unit_not_found",
+            ApiError::DuplicateUnitName => "duplicate_unit_name",
+            ApiError::PropertyHasActiveUnits { .. } => "property_has_active_units",
         }
     }
 
@@ -66,19 +97,53 @@ impl ApiError {
             ApiError::AuthenticationRequired => "Authentication is required.",
             ApiError::SessionExpired => "The session is no longer valid.",
             ApiError::InvalidRequest => "The request is invalid.",
+            ApiError::ValidationFailed(_) => "The request contains invalid fields.",
+            ApiError::PropertyNotFound => "The requested property was not found.",
+            ApiError::UnitNotFound => "The requested unit was not found.",
+            ApiError::DuplicateUnitName => {
+                "A unit with this name already exists in this property."
+            }
+            ApiError::PropertyHasActiveUnits { .. } => {
+                "The property has active units and cannot be archived without confirming the cascade."
+            }
+        }
+    }
+
+    /// Extra machine-readable detail for a handful of error variants that
+    /// need more than a flat code/message — omitted entirely (no `details`
+    /// key) for every other variant, so most error bodies stay minimal.
+    fn details(&self) -> Option<serde_json::Value> {
+        match self {
+            ApiError::ValidationFailed(errors) => Some(json!({
+                "fields": errors
+                    .iter()
+                    .map(|e| json!({ "field": e.field, "code": e.code, "message": e.message }))
+                    .collect::<Vec<_>>(),
+            })),
+            ApiError::PropertyHasActiveUnits { active_unit_count } => Some(json!({
+                "activeUnitCount": active_unit_count,
+            })),
+            _ => None,
         }
     }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let body = Json(json!({
-            "error": {
-                "code": self.code(),
-                "message": self.message(),
-            }
-        }));
-        (self.status(), body).into_response()
+        let status = self.status();
+        let code = self.code();
+        let message = self.message();
+        let details = self.details();
+
+        let body = Json(match details {
+            Some(details) => json!({
+                "error": { "code": code, "message": message, "details": details }
+            }),
+            None => json!({
+                "error": { "code": code, "message": message }
+            }),
+        });
+        (status, body).into_response()
     }
 }
 
@@ -102,6 +167,29 @@ where
             .await
             .map_err(|_| ApiError::InvalidRequest)?;
         Ok(AppJson(value))
+    }
+}
+
+/// A drop-in replacement for `axum::extract::Path` whose rejection is this
+/// crate's stable `{"error":{...}}` shape (`ApiError::InvalidRequest`) —
+/// same rationale as [`AppJson`], for the other place a request can be
+/// structurally invalid (a malformed id in the URL, e.g. a non-UUID
+/// `propertyId`).
+pub struct AppPath<T>(pub T);
+
+#[axum::async_trait]
+impl<T, S> FromRequestParts<S> for AppPath<T>
+where
+    T: DeserializeOwned + Send,
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let Path(value) = Path::<T>::from_request_parts(parts, state)
+            .await
+            .map_err(|_| ApiError::InvalidRequest)?;
+        Ok(AppPath(value))
     }
 }
 
@@ -150,6 +238,17 @@ mod tests {
             ApiError::AuthenticationRequired,
             ApiError::SessionExpired,
             ApiError::InvalidRequest,
+            ApiError::ValidationFailed(vec![FieldError::new(
+                "name",
+                "required",
+                "name is required.",
+            )]),
+            ApiError::PropertyNotFound,
+            ApiError::UnitNotFound,
+            ApiError::DuplicateUnitName,
+            ApiError::PropertyHasActiveUnits {
+                active_unit_count: 3,
+            },
         ] {
             let message = err.message();
             for forbidden in ["sqlx", "SELECT", "panic", "/home", "postgres://"] {
@@ -159,6 +258,75 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn property_and_unit_not_found_map_to_404_with_stable_codes() {
+        for (err, expected_code) in [
+            (ApiError::PropertyNotFound, "property_not_found"),
+            (ApiError::UnitNotFound, "unit_not_found"),
+        ] {
+            let response = err.into_response();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(json["error"]["code"], expected_code);
+        }
+    }
+
+    #[tokio::test]
+    async fn duplicate_unit_name_and_active_units_map_to_409() {
+        for err in [
+            ApiError::DuplicateUnitName,
+            ApiError::PropertyHasActiveUnits {
+                active_unit_count: 2,
+            },
+        ] {
+            let response = err.into_response();
+            assert_eq!(response.status(), StatusCode::CONFLICT);
+        }
+    }
+
+    #[tokio::test]
+    async fn validation_failed_carries_field_details() {
+        let response = ApiError::ValidationFailed(vec![FieldError::new(
+            "countryCode",
+            "invalid_format",
+            "countryCode must be exactly two ASCII letters.",
+        )])
+        .into_response();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["error"]["code"], "validation_failed");
+        assert_eq!(
+            json["error"]["details"]["fields"][0]["field"],
+            "countryCode"
+        );
+        assert_eq!(
+            json["error"]["details"]["fields"][0]["code"],
+            "invalid_format"
+        );
+    }
+
+    #[tokio::test]
+    async fn property_has_active_units_carries_the_count_in_details() {
+        let response = ApiError::PropertyHasActiveUnits {
+            active_unit_count: 5,
+        }
+        .into_response();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["error"]["details"]["activeUnitCount"], 5);
+    }
+
+    #[tokio::test]
+    async fn errors_without_details_omit_the_details_key() {
+        let response = ApiError::NotFound.into_response();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(json["error"].get("details").is_none());
     }
 
     #[tokio::test]
@@ -213,6 +381,35 @@ mod tests {
                     .uri("/echo")
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from("not valid json"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["error"]["code"], "invalid_request");
+    }
+
+    #[tokio::test]
+    async fn app_path_rejects_a_malformed_id_with_the_stable_error_shape() {
+        use axum::body::Body;
+        use axum::routing::get;
+        use axum::Router;
+        use tower::ServiceExt;
+        use uuid::Uuid;
+
+        async fn handler(AppPath(_id): AppPath<Uuid>) -> StatusCode {
+            StatusCode::OK
+        }
+
+        let app = Router::new().route("/things/:id", get(handler));
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/things/not-a-uuid")
+                    .body(Body::empty())
                     .unwrap(),
             )
             .await

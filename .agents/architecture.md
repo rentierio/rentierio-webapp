@@ -34,19 +34,20 @@ This is intentionally similar to a classic "ports and adapters" /
 hexagonal layout, kept as flat as it can be while still separating
 concerns:
 
-- **`domain`** defines entities (e.g. `Property`, `Apartment`, `Tenant`,
-  `Contract`, `Payment`, `MeterReading`, `Settlement`, `Document`) and the
-  business rules that operate on them (e.g. "a contract's end date must
-  not precede its start date", "an annual settlement nets advance
-  payments against actual utility costs"). It depends on nothing beyond
-  general-purpose crates (`serde`, `chrono`, `uuid`, `thiserror`) — no
-  `axum`, no `sqlx`.
+- **`domain`** defines entities and the business rules that operate on
+  them, with no dependency beyond general-purpose crates (`serde`,
+  `chrono`, `uuid`, `thiserror`) — no `axum`, no `sqlx`. `Property` and
+  `Unit` (`property.rs`, `unit.rs`) are implemented (status/type enums,
+  address/floor/area validation); `Tenant`, `RentalContract`, `Payment`,
+  `MeterReading`, `Settlement`, and `Document` are still just the
+  planned vocabulary in `.agents/domain-overview.md`.
 - **`db`** implements persistence for `domain` types: the connection
   pool, a readiness check, and repository implementations as they're
-  added. Schema changes are SQL migration files applied via `sqlx-cli`
-  (see `task db:migrate`/`db:revert`/`db:new`), not code in this crate.
-  It depends on `domain` and `sqlx`, and is the only crate that knows SQL
-  exists.
+  added (`properties.rs`, `units.rs`, alongside the auth-related
+  repositories). Schema changes are SQL migration files applied via
+  `sqlx-cli` (see `task db:migrate`/`db:revert`/`db:new`), not code in
+  this crate. It depends on `domain` and `sqlx`, and is the only crate
+  that knows SQL exists.
 - **`api`** is the executable: HTTP routing (`axum`), request
   extraction/validation, response serialization, and wiring `db`
   repositories into handlers. It depends on `domain` and `db`. Its
@@ -55,7 +56,8 @@ concerns:
   email delivery, the `AuthContext` extractor, cookie handling) — kept
   inside `api` rather than a separate crate since it's fundamentally an
   HTTP-layer concern (issuing tokens, setting cookies) even though it
-  calls into `db` repositories. The crate also builds a second binary,
+  calls into `db` repositories. Property/unit routes live under
+  `crates/api/src/properties/`. The crate also builds a second binary,
   `provision_user` (`crates/api/src/bin/provision_user.rs`), the only way
   to create an approved user — see "Authentication" below.
 
@@ -188,6 +190,49 @@ implementation. Points worth knowing when touching this code:
   logout only revokes the refresh session, since the access token itself
   is stateless and was never designed to be revocable mid-flight. Don't
   assume logout invalidates an already-issued access token.
+
+## Properties and units
+
+The first tenant-management domain slice — see the root `README.md`'s
+"Properties and units" section for the user-facing flow, and
+`crates/domain/src/property.rs`/`unit.rs`, `crates/db/src/properties.rs`/
+`units.rs`, and `crates/api/src/properties/` for the implementation.
+Points worth knowing when touching this code:
+
+- **Workspace isolation is enforced twice.** The `AuthContext` extractor
+  carries `workspace_id` from the JWT (no extra DB round-trip), and every
+  `db::properties`/`db::units` function takes it as an explicit
+  parameter, folded into the `WHERE` clause — never `WHERE id = $1`
+  alone. The database backs this up independently: `units` has a
+  composite foreign key `(property_id, workspace_id) → properties(id,
+  workspace_id)`, so a unit can never point at a property in a different
+  workspace even if application-level scoping were ever missed. A
+  cross-workspace lookup returns `404 Not Found`, never `403 Forbidden`
+  — the API must not reveal that a resource exists in a workspace the
+  caller can't see.
+- **Property creation (with any initial units) is one transaction.**
+  `db::properties::create_with_units` either persists the property and
+  all its units or persists nothing — a partial batch is never visible.
+  Duplicate active unit names within the same property are rejected both
+  in that batch (case/whitespace-insensitive comparison) and by a
+  partial unique index (`WHERE status = 'active'`) for later single-unit
+  creates.
+- **Archival, not deletion.** Both `properties` and `units` are
+  soft-lifecycle (`active`/`archived`) with no generic soft-delete
+  framework — archiving is its own explicit operation with its own
+  route, not a status field silently set by a generic update. Archiving
+  a property with active units requires an explicit cascade
+  confirmation from the caller; archiving a unit or an already-archived
+  record is idempotent.
+- **Row locking prevents TOCTOU races.** Creating a unit under a property
+  takes a `FOR SHARE` lock on the property row inside the same
+  transaction that checks it's still active; archiving a property takes
+  `FOR UPDATE`. This closes the window where a property could be
+  archived concurrently with a unit being added to it.
+- The crate-private insert helpers backing `create_with_units` and unit
+  creation are generic over `PgExecutor` so the same code runs against
+  either a pool or an open transaction without duplicating logic; the
+  public repository functions all take `&PgPool` directly.
 
 ## What not to build yet
 

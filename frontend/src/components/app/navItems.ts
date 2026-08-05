@@ -4,12 +4,12 @@ import { NavItem } from "@/components/ui/NavItem";
 
 type NavItemData = ComponentProps<typeof NavItem>;
 
-// Only "Přehled" (/app) is a real route in this PR. The rest are named here
-// so future phases can wire them up one at a time without redesigning the
+// "Přehled" and "Nemovitosti" are real routes. The rest are named here so
+// future phases can wire them up one at a time without redesigning the
 // navigation — see CLAUDE.md/roadmap.md for the planned build-out order.
 export const APP_NAV_ITEMS: NavItemData[] = [
   { label: "Přehled", to: "/app" },
-  { label: "Nemovitosti", planned: true },
+  { label: "Nemovitosti", to: "/app/properties" },
   { label: "Nájemníci", planned: true },
   { label: "Smlouvy", planned: true },
   { label: "Platby", planned: true },

@@ -7,6 +7,7 @@
 pub mod auth;
 pub mod config;
 pub mod error;
+pub mod properties;
 pub mod rate_limit;
 pub mod routes;
 pub mod secret;
@@ -24,6 +25,7 @@ use tower_http::trace::{DefaultOnFailure, DefaultOnResponse, TraceLayer};
 use tracing::Level;
 
 use auth::routes as auth_routes;
+use properties::routes as properties_routes;
 use rate_limit::AuthGovernorConfig;
 use state::AppState;
 
@@ -59,10 +61,41 @@ pub fn build_router(state: AppState, auth_governor_config: Arc<AuthGovernorConfi
             config: auth_governor_config,
         });
 
+    // Workspace-scoped business routes. Every handler takes `AuthContext`
+    // and constrains its `db` calls to `ctx.workspace_id` — see
+    // `properties`'s module doc comment. Not behind the auth rate limiter:
+    // that's scoped to credential/token-guessing surfaces specifically.
+    let properties_router = Router::new()
+        .route(
+            "/properties",
+            get(properties_routes::list_properties).post(properties_routes::create_property),
+        )
+        .route(
+            "/properties/:property_id",
+            get(properties_routes::get_property).patch(properties_routes::update_property),
+        )
+        .route(
+            "/properties/:property_id/archive",
+            post(properties_routes::archive_property),
+        )
+        .route(
+            "/properties/:property_id/units",
+            get(properties_routes::list_units).post(properties_routes::create_unit),
+        )
+        .route(
+            "/units/:unit_id",
+            get(properties_routes::get_unit).patch(properties_routes::update_unit),
+        )
+        .route(
+            "/units/:unit_id/archive",
+            post(properties_routes::archive_unit),
+        );
+
     Router::new()
         .route("/health", get(routes::health))
         .route("/ready", get(routes::ready))
         .merge(auth_router)
+        .merge(properties_router)
         .fallback(routes::not_found)
         .with_state(state)
         // Layers are applied outermost-last: `SetRequestIdLayer` must see

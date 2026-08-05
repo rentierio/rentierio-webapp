@@ -7,8 +7,9 @@
 //! this crate never requires a live, migrated PostgreSQL instance —
 //! CI's lint/build steps run before any migration step.
 //!
-//! Business (property/tenant/contract/...) repositories will be added as
-//! the domain model is built out in later PRs.
+//! `properties` and `units` are the first business repositories. Further
+//! business (tenant/contract/...) repositories will be added as the domain
+//! model is built out in later PRs.
 
 use std::time::Duration;
 
@@ -18,9 +19,11 @@ pub use sqlx::{Error, PgPool};
 
 pub mod magic_links;
 pub mod memberships;
+pub mod properties;
 pub mod sessions;
 #[cfg(test)]
 mod test_support;
+pub mod units;
 pub mod users;
 pub mod workspaces;
 

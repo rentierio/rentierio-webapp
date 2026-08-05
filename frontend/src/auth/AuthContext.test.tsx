@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
@@ -44,11 +45,17 @@ function AuthProbe() {
 }
 
 function renderAuthProbe() {
-  return render(
-    <AuthProvider>
-      <AuthProbe />
-    </AuthProvider>,
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const utils = render(
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider>
+        <AuthProbe />
+      </AuthProvider>
+    </QueryClientProvider>,
   );
+  return { ...utils, queryClient };
 }
 
 describe("AuthContext", () => {
@@ -123,6 +130,40 @@ describe("AuthContext", () => {
       expect(screen.getByTestId("status")).toHaveTextContent("unauthenticated"),
     );
     expect(logoutCallCount).toBe(1);
+  });
+
+  it("clears the query cache on logout, so a different user on the same tab never sees stale workspace data", async () => {
+    fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === `${API_BASE_PATH}/auth/refresh`) {
+        return jsonResponse({ accessToken: "tok-1" });
+      }
+      if (url === `${API_BASE_PATH}/auth/me`) {
+        return jsonResponse({ user: TEST_USER, workspace: TEST_WORKSPACE });
+      }
+      if (url === `${API_BASE_PATH}/auth/logout`) {
+        return jsonResponse({});
+      }
+      throw new Error(`unexpected fetch to ${url}`);
+    });
+
+    const user = userEvent.setup();
+    const { queryClient } = renderAuthProbe();
+    await waitFor(() => expect(screen.getByTestId("status")).toHaveTextContent("authenticated"));
+
+    // Simulate a previous workspace's data already sitting in the cache
+    // (e.g. from a properties list query) — query keys carry no workspace
+    // identity, so nothing but an explicit clear on session change stops
+    // this from being served to whoever logs in next on this tab.
+    queryClient.setQueryData(["properties"], [{ id: "prop-1", name: "Previous workspace's house" }]);
+    expect(queryClient.getQueryData(["properties"])).toBeDefined();
+
+    await user.click(screen.getByRole("button", { name: "logout" }));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("status")).toHaveTextContent("unauthenticated"),
+    );
+    expect(queryClient.getQueryData(["properties"])).toBeUndefined();
   });
 
   it("does not let a slow, failed mount-time refresh clobber a session established by a concurrent magic-link login", async () => {

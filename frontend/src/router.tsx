@@ -11,6 +11,12 @@ import { LoginPage } from "@/routes/LoginPage";
 import { RegisterPage } from "@/routes/RegisterPage";
 import { RootNotFound } from "@/routes/NotFoundPage";
 import { VerifyPage } from "@/routes/VerifyPage";
+import { AddUnitPage } from "@/routes/properties/AddUnitPage";
+import { EditUnitPage } from "@/routes/properties/EditUnitPage";
+import { PropertiesListPage } from "@/routes/properties/PropertiesListPage";
+import { PropertyDetailPage } from "@/routes/properties/PropertyDetailPage";
+import { PropertyEditPage } from "@/routes/properties/PropertyEditPage";
+import { PropertyWizardPage } from "@/routes/properties/PropertyWizardPage";
 
 // Makes the live `AuthContextValue` available to every route's
 // `beforeLoad`/`loader` as `context.auth`, not just to components via the
@@ -96,6 +102,49 @@ const appIndexRoute = createRoute({
   component: DashboardPage,
 });
 
+const propertiesListRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/properties",
+  component: PropertiesListPage,
+});
+
+const propertiesNewRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/properties/new",
+  component: PropertyWizardPage,
+});
+
+const propertyDetailRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/properties/$propertyId",
+  // Only `created` is ever read (a one-shot success message after the
+  // wizard's final submit) — everything else in `search` is ignored
+  // rather than rejected, so an unrelated query param on this URL never
+  // breaks navigation.
+  validateSearch: (search: Record<string, unknown>): { created?: boolean } => ({
+    created: search.created === true ? true : undefined,
+  }),
+  component: PropertyDetailPage,
+});
+
+const propertyEditRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/properties/$propertyId/edit",
+  component: PropertyEditPage,
+});
+
+const addUnitRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/properties/$propertyId/units/new",
+  component: AddUnitPage,
+});
+
+const editUnitRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/units/$unitId/edit",
+  component: EditUnitPage,
+});
+
 const routeTree = rootRoute.addChildren([
   publicLayoutRoute.addChildren([
     indexRoute,
@@ -104,7 +153,15 @@ const routeTree = rootRoute.addChildren([
     checkEmailRoute,
     verifyRoute,
   ]),
-  appRoute.addChildren([appIndexRoute]),
+  appRoute.addChildren([
+    appIndexRoute,
+    propertiesListRoute,
+    propertiesNewRoute,
+    propertyDetailRoute,
+    propertyEditRoute,
+    addUnitRoute,
+    editUnitRoute,
+  ]),
 ]);
 
 // A factory, not just a singleton: tests build their own router instance
