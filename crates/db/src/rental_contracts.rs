@@ -513,17 +513,22 @@ pub async fn list_parties_with_person_for_contracts(
 /// query keyed by `person_ids` rather than one query per person. Used by
 /// the people list's "current unit" summary column.
 ///
-/// "Occupies today" intentionally matches
-/// [`unit_has_current_or_future_contract`]'s notion of occupancy, not
-/// just `domain::rental_contract::ContractTemporalState::Active`: a
-/// `terminated` contract whose `terminated_on` is still in the future
-/// (the tenant gave notice but hasn't moved out yet) counts here too, for
-/// the same reason it still blocks archival — the person really is still
-/// living there today, even though the contract's *lifecycle* status and
-/// derived temporal label already read "terminated". Ordered so a person
-/// with (legally possible, if unusual) multiple concurrent contracts
-/// deterministically reports the same one rather than whichever the
-/// query planner happened to return first.
+/// "Occupies today" partly matches [`unit_has_current_or_future_contract`]'s
+/// notion of occupancy, not just
+/// `domain::rental_contract::ContractTemporalState::Active`: a `terminated`
+/// contract whose `terminated_on` is still in the future (the tenant gave
+/// notice but hasn't moved out yet) counts here too, for the same reason it
+/// still blocks archival — the person really is still living there today,
+/// even though the contract's *lifecycle* status and derived temporal label
+/// already read "terminated". Unlike that archive-blocking helper, though,
+/// this view additionally requires `starts_on <= CURRENT_DATE` on the
+/// terminated branch: a contract that was terminated before it ever started
+/// still correctly blocks archival (it occupies the unit at some future
+/// point), but it must not be reported as who lives there *today*. Ordered
+/// (with `rc.id` as a final tiebreak) so a person with (legally possible, if
+/// unusual) multiple concurrent contracts deterministically reports the
+/// same one rather than whichever the query planner happened to return
+/// first.
 #[derive(Debug, Clone, FromRow)]
 pub struct CurrentUnitForPerson {
     pub person_id: Uuid,
@@ -550,9 +555,10 @@ pub async fn list_current_units_for_persons(
            AND (
                (rc.status = 'confirmed' AND rc.starts_on <= CURRENT_DATE
                 AND (rc.ends_on IS NULL OR rc.ends_on >= CURRENT_DATE))
-               OR (rc.status = 'terminated' AND rc.terminated_on >= CURRENT_DATE)
+               OR (rc.status = 'terminated' AND rc.starts_on <= CURRENT_DATE
+                   AND rc.terminated_on >= CURRENT_DATE)
            )
-         ORDER BY rcp.person_id, rc.starts_on DESC",
+         ORDER BY rcp.person_id, rc.starts_on DESC, rc.id",
     )
     .bind(workspace_id)
     .bind(person_ids)

@@ -1201,6 +1201,66 @@ async fn terminates_a_current_contract_and_preserves_the_planned_end_date() {
     assert_eq!(after.status(), StatusCode::CREATED);
 }
 
+/// Regression test for a bug found by review of commit f5fe9d7:
+/// `list_current_units_for_persons` must require `starts_on <= CURRENT_DATE`
+/// on its terminated branch, same as its confirmed branch — a contract
+/// terminated before it ever started (a future tenancy called off early)
+/// must not be reported as who occupies the unit *today*, even though it
+/// correctly still blocks unit/property archival (see
+/// `unit_has_current_or_future_contract`, which deliberately has no such
+/// guard). A terminated contract that *has* already started but whose
+/// `terminatedOn` is still in the future (notice given, not yet moved out)
+/// must still show up, which is the entire point of that OR branch.
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn a_contract_terminated_before_it_started_is_not_reported_as_current_occupancy() {
+    let (app, state) = test_app().await;
+    let (_workspace_id, token) =
+        provision_workspace(&state, "contract-terminated-before-start").await;
+    let (_property_id, unit_id) = create_unit_via_http(&app, &token).await;
+    let person_id = create_person_via_http(&app, &token, "Future").await;
+
+    let created = create_contract(
+        &app,
+        &token,
+        &unit_id,
+        "2099-01-01",
+        Some("2099-12-31"),
+        json!([existing_tenant_party(&person_id, true)]),
+    )
+    .await;
+    let contract_id = json_body(created).await["id"].as_str().unwrap().to_string();
+
+    let terminate_response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            &format!("/rental-contracts/{contract_id}/terminate"),
+            &token,
+            Some(json!({ "terminatedOn": "2099-06-30" })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(terminate_response.status(), StatusCode::OK);
+
+    let person_list = app
+        .clone()
+        .oneshot(request("GET", "/people", &token, None))
+        .await
+        .unwrap();
+    let people = json_body(person_list).await;
+    let person = people["people"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == person_id)
+        .unwrap();
+    assert!(
+        person["currentUnitName"].is_null(),
+        "a contract terminated before its starts_on has passed must not count as current occupancy"
+    );
+}
+
 #[tokio::test]
 #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
 async fn a_terminated_contract_cannot_be_cancelled_and_a_cancelled_one_cannot_be_terminated() {
