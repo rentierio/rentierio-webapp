@@ -18,7 +18,8 @@
     "e2e": "playwright test e2e/smoke.spec.ts",
     "e2e:auth": "playwright test e2e/auth.spec.ts",
     "e2e:properties": "playwright test e2e/properties.spec.ts",
-    "screenshots": "playwright test e2e/screenshots.spec.ts"
+    "e2e:contracts": "playwright test e2e/contracts.spec.ts",
+    "screenshots": "playwright test e2e/screenshots.spec.ts e2e/screenshots-contracts.spec.ts"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.7.1",

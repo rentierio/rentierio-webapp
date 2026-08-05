@@ -1,0 +1,341 @@
+import { expect, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
+
+import { waitForMagicLinkUrl } from "./helpers/mailpit";
+import { provisionUser } from "./helpers/provisionUser";
+import { uniqueTestEmail } from "./helpers/testEmail";
+
+/** See properties.spec.ts's identical helper for why `page.goto()` must
+ * never be used after this instead of UI navigation/`page.reload()`. */
+async function loginViaMagicLink(page: Page, email: string): Promise<void> {
+  await page.goto("/login");
+  await page.getByLabel("E-mail").fill(email);
+  await page.getByRole("button", { name: "Odeslat přihlašovací odkaz" }).click();
+  await page.getByRole("heading", { level: 1, name: "Zkontrolujte svůj e-mail" }).waitFor();
+
+  const magicLinkUrl = await waitForMagicLinkUrl(email);
+  await page.goto(magicLinkUrl);
+  await page.getByRole("heading", { level: 1, name: "Přehled" }).waitFor();
+}
+
+/** Today's date as `YYYY-MM-DD`, for the one test that needs a contract to
+ * be immediately active (not upcoming) — a hardcoded future date would
+ * only ever show as "upcoming" until that date actually arrives. */
+function todayIso(): string {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+/** The main nav lives in the always-visible desktop sidebar, but behind a
+ * disclosure toggle on a mobile viewport — clicking it first only when
+ * it's actually present lets every helper below work unmodified in both
+ * `properties.spec.ts`/`contracts.spec.ts` desktop tests and this file's
+ * own mobile-viewport test. */
+async function clickNavLink(page: Page, label: string): Promise<void> {
+  const mobileToggle = page.getByRole("button", { name: "Otevřít navigaci" });
+  if (await mobileToggle.isVisible().catch(() => false)) {
+    await mobileToggle.click();
+  }
+  await page.getByRole("link", { name: label }).click();
+}
+
+/** Creates a property with exactly one unit through the real wizard —
+ * every test in this file needs at least one unit to sjednat a contract
+ * against, and each test provisions its own fresh workspace, so this
+ * always starts from the empty-properties state. */
+async function createPropertyWithUnit(
+  page: Page,
+  propertyName: string,
+  unitName: string,
+): Promise<void> {
+  await clickNavLink(page, "Nemovitosti");
+  await page.getByRole("heading", { level: 1, name: "Nemovitosti" }).waitFor();
+  await page.getByRole("link", { name: "Založit první nemovitost" }).click();
+
+  await page.getByRole("heading", { name: "Základní informace" }).waitFor();
+  await page.getByLabel("Interní název nemovitosti").fill(propertyName);
+  await page.getByRole("button", { name: "Pokračovat" }).click();
+
+  await page.getByRole("heading", { name: "Adresa" }).waitFor();
+  await page.getByLabel("Ulice").fill("Testovací");
+  await page.getByLabel("Číslo popisné").fill("1");
+  await page.getByLabel("Město").fill("Praha");
+  await page.getByLabel("PSČ").fill("110 00");
+  await page.getByRole("button", { name: "Pokračovat" }).click();
+
+  await page.getByRole("heading", { name: "Počet jednotek" }).waitFor();
+  await page.getByLabel("Zadat počet jednotek").check();
+  await page.getByRole("spinbutton", { name: "Počet jednotek" }).fill("1");
+  await page.getByRole("button", { name: "Pokračovat" }).click();
+
+  await page.getByRole("heading", { name: "Jednotky" }).waitFor();
+  await page.locator('input[name="units.0.name"]').fill(unitName);
+  await page.getByRole("button", { name: "Pokračovat" }).click();
+
+  await page.getByRole("heading", { name: "Kontrola a uložení" }).waitFor();
+  await page.getByRole("button", { name: "Uložit nemovitost" }).click();
+  await page.getByRole("heading", { name: propertyName }).waitFor({ timeout: 10_000 });
+}
+
+async function openUnitDetail(page: Page, unitName: string): Promise<void> {
+  await page.getByRole("link", { name: unitName, exact: true }).click();
+  await page.getByRole("heading", { name: unitName }).waitFor();
+}
+
+/** Fills and submits the wizard's tenant step with one brand-new person,
+ * assuming the wizard is already showing that step (true both for the
+ * unit-prescoped and standalone entry points, once the unit is chosen). */
+async function fillNewTenantStep(page: Page, firstName: string, lastName: string): Promise<void> {
+  await page.getByRole("heading", { name: "Nájemníci" }).waitFor();
+  await page.getByLabel("Jméno").fill(firstName);
+  await page.getByLabel("Příjmení").fill(lastName);
+  await page.getByRole("button", { name: "Pokračovat" }).click();
+}
+
+async function fillPeriodStep(
+  page: Page,
+  startsOn: string,
+  options: { indefinite: true } | { endsOn: string },
+): Promise<void> {
+  await page.getByRole("heading", { name: "Doba nájmu" }).waitFor();
+  await page.getByLabel("Datum zahájení").fill(startsOn);
+  if ("indefinite" in options) {
+    await page.getByLabel("Smlouva na dobu neurčitou").check();
+  } else {
+    await page.getByLabel("Datum ukončení").fill(options.endsOn);
+  }
+  await page.getByRole("button", { name: "Pokračovat" }).click();
+}
+
+async function fillFinancialStepAndReview(
+  page: Page,
+  monthlyRent: string,
+  paymentDueDay = "15",
+): Promise<void> {
+  await page.getByRole("heading", { name: "Finanční podmínky" }).waitFor();
+  await page.getByLabel("Měsíční nájemné (Kč)").fill(monthlyRent);
+  await page.getByLabel("Den splatnosti nájemného").fill(paymentDueDay);
+  await page.getByRole("button", { name: "Pokračovat" }).click();
+  await page.getByRole("heading", { name: "Kontrola a uložení" }).waitFor();
+}
+
+test.describe("rental contracts", () => {
+  test("full flow: sjednat smlouvu with a new tenant, verify occupancy, people list, and reload persistence", async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(String(error)));
+
+    const email = uniqueTestEmail("contracts-flow");
+    await provisionUser(email, "E2E Contracts Workspace");
+    await loginViaMagicLink(page, email);
+
+    await createPropertyWithUnit(page, "Dům Testovací", "Byt 1");
+    await openUnitDetail(page, "Byt 1");
+    await expect(page.getByText("Jednotka je volná")).toBeVisible();
+
+    await page.getByRole("link", { name: "Sjednat smlouvu" }).click();
+    await fillNewTenantStep(page, "Jan", "Novák");
+    // Starts today (not a fixed future date) so the contract is
+    // immediately "active" — only an active contract counts as current
+    // occupancy on the unit detail page and the people list.
+    await fillPeriodStep(page, todayIso(), { indefinite: true });
+    await fillFinancialStepAndReview(page, "15000");
+    await expect(page.getByText("Jan Novák")).toBeVisible();
+    await expect(page.getByText(/– neurčito/)).toBeVisible();
+
+    await page.getByRole("button", { name: "Uložit smlouvu" }).click();
+
+    // Redirected to the new contract's own detail page.
+    await page.getByRole("heading", { name: "Dům Testovací · Byt 1" }).waitFor({ timeout: 10_000 });
+    await expect(page.getByText("15 000,00 Kč")).toBeVisible();
+    await expect(page.getByRole("link", { name: "Jan Novák" })).toBeVisible();
+    await expect(page.getByText("Hlavní kontakt")).toBeVisible();
+
+    // The unit detail page now derives the tenant as current occupant —
+    // never stored on the unit itself.
+    await clickNavLink(page, "Nemovitosti");
+    await page.getByRole("link", { name: "Dům Testovací" }).click();
+    await openUnitDetail(page, "Byt 1");
+    await expect(page.getByText("Jan Novák")).toBeVisible();
+    await expect(page.getByText("Jednotka je volná")).not.toBeVisible();
+
+    // The people list shows the new person and their current unit.
+    await clickNavLink(page, "Nájemníci");
+    await page.getByRole("heading", { level: 1, name: "Nájemníci" }).waitFor();
+    await expect(page.getByText("Jan Novák")).toBeVisible();
+    await expect(page.getByText("Dům Testovací · Byt 1")).toBeVisible();
+
+    // Reload and verify persistence.
+    await page.reload();
+    await expect(page.getByText("Jan Novák")).toBeVisible();
+    await expect(page.getByText("Dům Testovací · Byt 1")).toBeVisible();
+
+    expect(errors).toEqual([]);
+  });
+
+  test("creates an indefinite contract, shown as such on its detail page", async ({ page }) => {
+    const email = uniqueTestEmail("contracts-indefinite");
+    await provisionUser(email, "E2E Indefinite Contract Workspace");
+    await loginViaMagicLink(page, email);
+
+    await createPropertyWithUnit(page, "Dům Neurčito", "Byt 1");
+    await openUnitDetail(page, "Byt 1");
+    await page.getByRole("link", { name: "Sjednat smlouvu" }).click();
+    await fillNewTenantStep(page, "Eva", "Svobodová");
+    await fillPeriodStep(page, "2027-01-01", { indefinite: true });
+    await fillFinancialStepAndReview(page, "12000");
+    await expect(page.getByText("1. 1. 2027 – neurčito")).toBeVisible();
+
+    await page.getByRole("button", { name: "Uložit smlouvu" }).click();
+    await page.getByRole("heading", { name: "Dům Neurčito · Byt 1" }).waitFor({ timeout: 10_000 });
+    await expect(page.getByText("1. 1. 2027 – neurčito")).toBeVisible();
+  });
+
+  test("rejects an overlapping contract on the same unit but accepts an adjacent one", async ({
+    page,
+  }) => {
+    const email = uniqueTestEmail("contracts-overlap");
+    await provisionUser(email, "E2E Overlap Workspace");
+    await loginViaMagicLink(page, email);
+
+    await createPropertyWithUnit(page, "Dům Překryv", "Byt 1");
+    await openUnitDetail(page, "Byt 1");
+    await page.getByRole("link", { name: "Sjednat smlouvu" }).click();
+    await fillNewTenantStep(page, "První", "Nájemník");
+    await fillPeriodStep(page, "2027-01-01", { endsOn: "2027-06-30" });
+    await fillFinancialStepAndReview(page, "10000");
+    await page.getByRole("button", { name: "Uložit smlouvu" }).click();
+    await page.getByRole("heading", { name: "Dům Překryv · Byt 1" }).waitFor({ timeout: 10_000 });
+
+    // An overlapping period on the same unit must be rejected.
+    await clickNavLink(page, "Nemovitosti");
+    await page.getByRole("link", { name: "Dům Překryv" }).click();
+    await openUnitDetail(page, "Byt 1");
+    await page.getByRole("link", { name: "Sjednat smlouvu" }).click();
+    await fillNewTenantStep(page, "Druhý", "Nájemník");
+    await fillPeriodStep(page, "2027-03-01", { endsOn: "2027-09-30" });
+    await fillFinancialStepAndReview(page, "10000");
+    await page.getByRole("button", { name: "Uložit smlouvu" }).click();
+    await expect(
+      page.getByText("Zvolené období se překrývá s jinou smlouvou na této jednotce."),
+    ).toBeVisible();
+    // Rejected on the period step, with the tenant already entered still there.
+    await expect(page.getByRole("heading", { name: "Doba nájmu" })).toBeVisible();
+
+    // An adjacent period (starting the day after the first contract ends)
+    // must be accepted.
+    await page.getByLabel("Datum zahájení").fill("2027-07-01");
+    await page.getByLabel("Datum ukončení").fill("2027-12-31");
+    await page.getByRole("button", { name: "Pokračovat" }).click();
+    await fillFinancialStepAndReview(page, "10000");
+    await page.getByRole("button", { name: "Uložit smlouvu" }).click();
+    await page.getByRole("heading", { name: "Dům Překryv · Byt 1" }).waitFor({ timeout: 10_000 });
+  });
+
+  test("cancels a future contract", async ({ page }) => {
+    const email = uniqueTestEmail("contracts-cancel");
+    await provisionUser(email, "E2E Cancel Workspace");
+    await loginViaMagicLink(page, email);
+
+    await createPropertyWithUnit(page, "Dům Zrušení", "Byt 1");
+    await openUnitDetail(page, "Byt 1");
+    await page.getByRole("link", { name: "Sjednat smlouvu" }).click();
+    await fillNewTenantStep(page, "Petr", "Dvořák");
+    await fillPeriodStep(page, "2099-01-01", { endsOn: "2099-12-31" });
+    await fillFinancialStepAndReview(page, "10000");
+    await page.getByRole("button", { name: "Uložit smlouvu" }).click();
+    await page.getByRole("heading", { name: "Dům Zrušení · Byt 1" }).waitFor({ timeout: 10_000 });
+
+    await page.getByRole("button", { name: "Zrušit smlouvu" }).click();
+    const cancelDialog = page.getByRole("dialog", { name: "Zrušit smlouvu?" });
+    await cancelDialog.waitFor();
+    await cancelDialog.getByRole("button", { name: "Zrušit smlouvu" }).click();
+    // "Zrušená" shows up twice — the temporal-state badge and the
+    // "Stav smlouvy" field both say so, since a cancelled contract's
+    // stored status and derived temporal state happen to share this
+    // Czech label.
+    await expect(page.getByText("Zrušená", { exact: true }).first()).toBeVisible();
+  });
+
+  test("terminates an active contract ahead of its planned end", async ({ page }) => {
+    const email = uniqueTestEmail("contracts-terminate");
+    await provisionUser(email, "E2E Terminate Workspace");
+    await loginViaMagicLink(page, email);
+
+    await createPropertyWithUnit(page, "Dům Ukončení", "Byt 1");
+    await openUnitDetail(page, "Byt 1");
+    await page.getByRole("link", { name: "Sjednat smlouvu" }).click();
+    await fillNewTenantStep(page, "Karel", "Malý");
+    await fillPeriodStep(page, "2020-01-01", { indefinite: true });
+    await fillFinancialStepAndReview(page, "10000");
+    await page.getByRole("button", { name: "Uložit smlouvu" }).click();
+    await page.getByRole("heading", { name: "Dům Ukončení · Byt 1" }).waitFor({ timeout: 10_000 });
+
+    await page.getByRole("button", { name: "Ukončit" }).click();
+    await page.getByRole("heading", { name: "Ukončit smlouvu?" }).waitFor();
+    await page.getByRole("button", { name: "Ukončit smlouvu" }).click();
+    await expect(page.getByText("Předčasně ukončená")).toBeVisible();
+
+    // The unit is vacant again once its only contract has been terminated
+    // in the past.
+    await clickNavLink(page, "Nemovitosti");
+    await page.getByRole("link", { name: "Dům Ukončení" }).click();
+    await openUnitDetail(page, "Byt 1");
+    await expect(page.getByText("Jednotka je volná")).toBeVisible();
+  });
+
+  test("an archived person is excluded from the existing-tenant selector", async ({ page }) => {
+    const email = uniqueTestEmail("contracts-archived-person");
+    await provisionUser(email, "E2E Archived Person Workspace");
+    await loginViaMagicLink(page, email);
+
+    // Create and immediately archive a person.
+    await clickNavLink(page, "Nájemníci");
+    await page.getByRole("heading", { level: 1, name: "Nájemníci" }).waitFor();
+    await page.getByRole("link", { name: "Přidat první osobu" }).click();
+    await page.getByLabel("Jméno").fill("Archivovaný");
+    await page.getByLabel("Příjmení").fill("Nájemník");
+    await page.getByRole("button", { name: "Přidat osobu" }).click();
+    await page.getByRole("heading", { name: "Archivovaný Nájemník" }).waitFor({ timeout: 10_000 });
+    await page.getByRole("button", { name: "Archivovat osobu Archivovaný Nájemník" }).click();
+    await page.getByRole("heading", { name: "Archivovat osobu?" }).waitFor();
+    await page.getByRole("button", { name: "Archivovat", exact: true }).click();
+    await expect(page.getByText("Archivováno")).toBeVisible();
+
+    await createPropertyWithUnit(page, "Dům Archivace", "Byt 1");
+    await openUnitDetail(page, "Byt 1");
+    await page.getByRole("link", { name: "Sjednat smlouvu" }).click();
+    await page.getByRole("heading", { name: "Nájemníci" }).waitFor();
+    await page.getByLabel("Existující osoba").check();
+    await expect(
+      page.getByRole("option", { name: "Archivovaný Nájemník" }),
+    ).toHaveCount(0);
+  });
+
+  test("the wizard is usable on a mobile viewport", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+
+    const email = uniqueTestEmail("contracts-mobile");
+    await provisionUser(email, "E2E Mobile Contract Workspace");
+    await loginViaMagicLink(page, email);
+
+    await createPropertyWithUnit(page, "Dům Mobilní", "Byt 1");
+    await openUnitDetail(page, "Byt 1");
+
+    await page.getByRole("link", { name: "Sjednat smlouvu" }).click();
+    await fillNewTenantStep(page, "Mobil", "Testovací");
+    await fillPeriodStep(page, "2027-01-01", { indefinite: true });
+    await fillFinancialStepAndReview(page, "9000");
+    await page.getByRole("button", { name: "Uložit smlouvu" }).click();
+    await page.getByRole("heading", { name: "Dům Mobilní · Byt 1" }).waitFor({ timeout: 10_000 });
+  });
+
+  test("visiting /app/contracts while unauthenticated redirects to /login", async ({ page }) => {
+    await page.goto("/app/contracts");
+    await expect(page).toHaveURL(/\/login$/);
+  });
+});
