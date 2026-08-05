@@ -20,6 +20,8 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
 use chrono::{DateTime, Utc};
+use domain::property::PropertyStatus;
+use domain::unit::UnitStatus;
 use domain::validation::FieldError;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -107,7 +109,7 @@ pub struct PropertySummary {
     pub name: String,
     pub formatted_address: String,
     pub active_unit_count: i64,
-    pub status: String,
+    pub status: PropertyStatus,
 }
 
 impl From<db::properties::PropertyWithActiveUnitCount> for PropertySummary {
@@ -125,7 +127,9 @@ impl From<db::properties::PropertyWithActiveUnitCount> for PropertySummary {
             name: row.name,
             formatted_address,
             active_unit_count: row.active_unit_count,
-            status: row.status,
+            status: row.status.parse().expect(
+                "status column always holds a value the PropertyStatus CHECK constraint allows",
+            ),
         }
     }
 }
@@ -149,7 +153,7 @@ pub struct UnitSummary {
     pub disposition: Option<String>,
     pub area_m2: Option<f64>,
     pub note: Option<String>,
-    pub status: String,
+    pub status: UnitStatus,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -167,7 +171,9 @@ impl From<db::units::Unit> for UnitSummary {
             disposition: unit.disposition,
             area_m2: unit.area_m2,
             note: unit.note,
-            status: unit.status,
+            status: unit.status.parse().expect(
+                "status column always holds a value the UnitStatus CHECK constraint allows",
+            ),
             created_at: unit.created_at,
             updated_at: unit.updated_at,
         }
@@ -192,7 +198,7 @@ pub struct PropertyDetailResponse {
     pub postal_code: String,
     pub country_code: String,
     pub note: Option<String>,
-    pub status: String,
+    pub status: PropertyStatus,
     pub formatted_address: String,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -221,7 +227,9 @@ fn build_property_detail(
         postal_code: property.postal_code,
         country_code: property.country_code,
         note: property.note,
-        status: property.status,
+        status: property.status.parse().expect(
+            "status column always holds a value the PropertyStatus CHECK constraint allows",
+        ),
         formatted_address,
         created_at: property.created_at,
         updated_at: property.updated_at,
