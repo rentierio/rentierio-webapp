@@ -45,7 +45,6 @@ function propertyDetail(overrides: Record<string, unknown> = {}) {
         updatedAt: "2026-01-01T00:00:00Z",
       },
     ],
-    archivedUnitCount: 0,
     ...overrides,
   };
 }

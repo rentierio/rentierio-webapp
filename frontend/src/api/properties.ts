@@ -50,7 +50,6 @@ export interface PropertyDetail {
   createdAt: string;
   updatedAt: string;
   units: UnitSummary[];
-  archivedUnitCount: number;
 }
 
 export interface PropertyInput {

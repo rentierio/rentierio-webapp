@@ -197,13 +197,11 @@ pub struct PropertyDetailResponse {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub units: Vec<UnitSummary>,
-    pub archived_unit_count: i64,
 }
 
 fn build_property_detail(
     property: db::properties::Property,
     units: Vec<db::units::Unit>,
-    archived_unit_count: i64,
 ) -> PropertyDetailResponse {
     let formatted_address = domain::property::format_address_parts(
         &property.street,
@@ -228,26 +226,20 @@ fn build_property_detail(
         created_at: property.created_at,
         updated_at: property.updated_at,
         units: units.into_iter().map(UnitSummary::from).collect(),
-        archived_unit_count,
     }
 }
 
-/// Load a property's active units (ordered by floor then name) and its
-/// archived unit count — the two extra queries every property-detail-shaped
-/// response needs beyond the property row itself.
+/// Load a property's active units, ordered by floor then name — every
+/// property-detail-shaped response needs this beyond the property row
+/// itself.
 async fn load_units_for_detail(
     state: &AppState,
     property_id: Uuid,
     workspace_id: Uuid,
-) -> Result<(Vec<db::units::Unit>, i64), ApiError> {
-    let units = db::units::list_active_for_property(&state.db_pool, property_id, workspace_id)
+) -> Result<Vec<db::units::Unit>, ApiError> {
+    db::units::list_active_for_property(&state.db_pool, property_id, workspace_id)
         .await
-        .map_err(|err| map_db_error("listing active units for property", err))?;
-    let archived_unit_count =
-        db::units::count_archived_for_property(&state.db_pool, property_id, workspace_id)
-            .await
-            .map_err(|err| map_db_error("counting archived units for property", err))?;
-    Ok((units, archived_unit_count))
+        .map_err(|err| map_db_error("listing active units for property", err))
 }
 
 // ---------------------------------------------------------------------
@@ -360,7 +352,7 @@ pub async fn create_property(
 
     Ok((
         StatusCode::CREATED,
-        Json(build_property_detail(property, units, 0)),
+        Json(build_property_detail(property, units)),
     ))
 }
 
@@ -379,14 +371,9 @@ pub async fn get_property(
             .map_err(|err| map_db_error("loading property", err))?
             .ok_or(ApiError::PropertyNotFound)?;
 
-    let (units, archived_unit_count) =
-        load_units_for_detail(&state, property.id, ctx.workspace_id).await?;
+    let units = load_units_for_detail(&state, property.id, ctx.workspace_id).await?;
 
-    Ok(Json(build_property_detail(
-        property,
-        units,
-        archived_unit_count,
-    )))
+    Ok(Json(build_property_detail(property, units)))
 }
 
 // ---------------------------------------------------------------------
@@ -413,14 +400,9 @@ pub async fn update_property(
             .map_err(|err| map_db_error("updating property", err))?
             .ok_or(ApiError::PropertyNotFound)?;
 
-    let (units, archived_unit_count) =
-        load_units_for_detail(&state, property.id, ctx.workspace_id).await?;
+    let units = load_units_for_detail(&state, property.id, ctx.workspace_id).await?;
 
-    Ok(Json(build_property_detail(
-        property,
-        units,
-        archived_unit_count,
-    )))
+    Ok(Json(build_property_detail(property, units)))
 }
 
 // ---------------------------------------------------------------------
@@ -468,14 +450,9 @@ pub async fn archive_property(
         }
     })?;
 
-    let (units, archived_unit_count) =
-        load_units_for_detail(&state, property.id, ctx.workspace_id).await?;
+    let units = load_units_for_detail(&state, property.id, ctx.workspace_id).await?;
 
-    Ok(Json(build_property_detail(
-        property,
-        units,
-        archived_unit_count,
-    )))
+    Ok(Json(build_property_detail(property, units)))
 }
 
 // ---------------------------------------------------------------------

@@ -28,7 +28,6 @@ function createdPropertyResponse(overrides: Partial<Record<string, unknown>> = {
     createdAt: "2026-01-01T00:00:00Z",
     updatedAt: "2026-01-01T00:00:00Z",
     units: [],
-    archivedUnitCount: 0,
     ...overrides,
   });
 }

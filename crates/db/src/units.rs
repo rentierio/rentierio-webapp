@@ -168,21 +168,6 @@ pub async fn find_by_id_and_workspace(
     .await
 }
 
-pub async fn count_archived_for_property(
-    pool: &PgPool,
-    property_id: Uuid,
-    workspace_id: Uuid,
-) -> Result<i64, sqlx::Error> {
-    sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM units
-         WHERE property_id = $1 AND workspace_id = $2 AND status = 'archived'",
-    )
-    .bind(property_id)
-    .bind(workspace_id)
-    .fetch_one(pool)
-    .await
-}
-
 /// Replaces a unit's own fields — every field is required by the caller,
 /// never `workspace_id`, `property_id`, `id`, timestamps, or `status`
 /// (status changes only go through [`archive`]). Returns `Ok(None)` if

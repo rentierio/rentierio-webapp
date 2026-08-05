@@ -606,7 +606,6 @@ async fn archiving_a_property_with_cascade_archives_its_units_too() {
         0,
         "active units list is now empty"
     );
-    assert_eq!(body["archivedUnitCount"], 2);
 }
 
 #[tokio::test]
@@ -654,7 +653,6 @@ async fn archiving_a_unit_is_idempotent_and_removes_it_from_the_active_list() {
         .unwrap();
     let detail_body = json_body(detail_response).await;
     assert_eq!(detail_body["units"].as_array().unwrap().len(), 0);
-    assert_eq!(detail_body["archivedUnitCount"], 1);
 }
 
 #[tokio::test]
