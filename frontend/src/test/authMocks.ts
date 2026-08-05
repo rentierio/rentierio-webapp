@@ -50,10 +50,12 @@ export function mockFetchRoutes(
 /**
  * Like `mockFetchRoutes`, but handlers are keyed by URL *and* HTTP method —
  * needed by pages that GET and mutate (PATCH/POST) the same URL, which a
- * plain per-URL handler can't tell apart.
+ * plain per-URL handler can't tell apart. A handler optionally receives the
+ * request's `init` (so a test can assert on the request body), but most
+ * handlers ignore it.
  */
 export function mockFetchRoutesByMethod(
-  handlers: Record<string, Partial<Record<string, () => Response>>>,
+  handlers: Record<string, Partial<Record<string, (init?: RequestInit) => Response>>>,
 ): ReturnType<typeof vi.spyOn> {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = requestUrl(input);
@@ -62,7 +64,7 @@ export function mockFetchRoutesByMethod(
     if (!handler) {
       throw new Error(`Unmocked fetch call to ${method} ${url}`);
     }
-    return handler();
+    return handler(init);
   });
 }
 
