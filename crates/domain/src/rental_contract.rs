@@ -404,15 +404,31 @@ pub fn validate_contract_parties(parties: &[NewContractParty]) -> Result<(), Vec
         }
     }
 
+    // Each existing person id, and each new-inline-person index, must
+    // appear as at most one party — a repeated `New(idx)` would mean two
+    // parties both claiming to be the same not-yet-created person, which
+    // is exactly as invalid as reusing the same existing person id twice.
     let mut seen_existing = std::collections::HashSet::new();
+    let mut seen_new = std::collections::HashSet::new();
     for party in parties {
-        if let PartyPersonRef::Existing(id) = party.person_ref {
-            if !seen_existing.insert(id) {
-                errors.push(FieldError::new(
-                    "parties",
-                    "duplicate_person",
-                    format!("Person {id} is selected more than once."),
-                ));
+        match party.person_ref {
+            PartyPersonRef::Existing(id) => {
+                if !seen_existing.insert(id) {
+                    errors.push(FieldError::new(
+                        "parties",
+                        "duplicate_person",
+                        format!("Person {id} is selected more than once."),
+                    ));
+                }
+            }
+            PartyPersonRef::New(index) => {
+                if !seen_new.insert(index) {
+                    errors.push(FieldError::new(
+                        "parties",
+                        "duplicate_person",
+                        format!("New person at index {index} is selected more than once."),
+                    ));
+                }
             }
         }
     }
@@ -695,5 +711,40 @@ mod tests {
         ];
         let errors = validate_contract_parties(&parties).unwrap_err();
         assert!(errors.iter().any(|e| e.code == "duplicate_person"));
+    }
+
+    #[test]
+    fn rejects_the_same_new_person_index_referenced_twice() {
+        let parties = [
+            NewContractParty {
+                person_ref: PartyPersonRef::New(0),
+                is_primary_contact: true,
+            },
+            NewContractParty {
+                person_ref: PartyPersonRef::New(0),
+                is_primary_contact: false,
+            },
+        ];
+        let errors = validate_contract_parties(&parties).unwrap_err();
+        assert!(errors.iter().any(|e| e.code == "duplicate_person"));
+    }
+
+    #[test]
+    fn distinct_new_person_indices_and_a_mix_with_existing_people_are_accepted() {
+        let parties = [
+            NewContractParty {
+                person_ref: PartyPersonRef::New(0),
+                is_primary_contact: true,
+            },
+            NewContractParty {
+                person_ref: PartyPersonRef::New(1),
+                is_primary_contact: false,
+            },
+            NewContractParty {
+                person_ref: PartyPersonRef::Existing(Uuid::new_v4()),
+                is_primary_contact: false,
+            },
+        ];
+        assert!(validate_contract_parties(&parties).is_ok());
     }
 }

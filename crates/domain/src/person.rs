@@ -1,10 +1,11 @@
 //! Person domain types and validation.
 //!
 //! A `Person` is a standalone workspace contact — not itself a tenant. A
-//! person becomes a tenant only by participating in a rental contract (see
-//! [`crate::rental_contract`]'s `ContractParty`): `Person -> RentalContract
-//! party -> RentalContract -> Unit`. This module deliberately does not
-//! define a `Tenant` entity — see `CLAUDE.md`'s "Core domain principle".
+//! person becomes a tenant only by participating in a rental contract as a
+//! contract party (see [`crate::rental_contract::NewContractParty`]):
+//! `Person -> contract party -> RentalContract -> Unit`. This module
+//! deliberately does not define a `Tenant` entity — see `CLAUDE.md`'s
+//! "Core domain principle" section.
 
 use chrono::{Datelike, NaiveDate, Utc};
 
@@ -137,7 +138,8 @@ pub fn validate_new_person(input: NewPerson) -> Result<ValidatedPerson, Vec<Fiel
     let last_name = push_required(&mut errors, "lastName", &input.last_name, LAST_NAME_MAX_LEN);
     let email = push_email(&mut errors, input.email.as_deref());
     let phone = push_phone(&mut errors, input.phone.as_deref());
-    let date_of_birth = push_date_of_birth(&mut errors, input.date_of_birth);
+    let date_of_birth =
+        push_date_of_birth(&mut errors, input.date_of_birth, Utc::now().date_naive());
     let address = push_address(&mut errors, input.address);
     let note = push_optional(&mut errors, "note", input.note.as_deref(), NOTE_MAX_LEN);
 
@@ -209,11 +211,11 @@ fn push_phone(errors: &mut Vec<FieldError>, raw: Option<&str>) -> Option<Option<
 fn push_date_of_birth(
     errors: &mut Vec<FieldError>,
     raw: Option<NaiveDate>,
+    today: NaiveDate,
 ) -> Option<Option<NaiveDate>> {
     match raw {
         None => Some(None),
         Some(date) => {
-            let today = Utc::now().date_naive();
             if date > today {
                 errors.push(FieldError::new(
                     "dateOfBirth",
@@ -222,9 +224,16 @@ fn push_date_of_birth(
                 ));
                 return None;
             }
-            let lower_bound = today
-                .with_year(today.year() - MAX_AGE_YEARS)
-                .unwrap_or(today);
+            // `with_year` returns `None` only when `today` is Feb 29 and the
+            // target year isn't a leap year — fall back to Feb 28 of that
+            // year rather than `today` itself, which would wrongly make the
+            // lower bound "today" and reject nearly every real date of
+            // birth once a year.
+            let target_year = today.year() - MAX_AGE_YEARS;
+            let lower_bound = today.with_year(target_year).unwrap_or_else(|| {
+                NaiveDate::from_ymd_opt(target_year, 2, 28)
+                    .expect("February 28 is a valid date in every year")
+            });
             if date < lower_bound {
                 errors.push(FieldError::new(
                     "dateOfBirth",
@@ -268,6 +277,23 @@ fn push_address(
     let Some(raw) = raw else {
         return Some(None);
     };
+
+    // An address object where every field is blank (e.g. a frontend that
+    // always submits the address sub-form, untouched) means "no address
+    // was entered", not "an incomplete address was entered" — mirrors this
+    // crate's general rule that a blank optional value normalizes to
+    // absent rather than being rejected. Only when at least one field has
+    // real content does the "complete minimum address" rule below apply.
+    let is_blank = |value: &str| value.trim().is_empty();
+    if is_blank(&raw.street)
+        && is_blank(&raw.house_number)
+        && raw.address_line_2.as_deref().map(is_blank).unwrap_or(true)
+        && is_blank(&raw.city)
+        && is_blank(&raw.postal_code)
+        && is_blank(&raw.country_code)
+    {
+        return Some(None);
+    }
 
     let mut local_errors: Vec<FieldError> = Vec::new();
     let street = push_required(
@@ -442,6 +468,42 @@ mod tests {
         assert!(errors.iter().any(|e| e.field == "dateOfBirth"));
     }
 
+    /// Regression guard: `NaiveDate::with_year` returns `None` when
+    /// shifting a Feb 29 date onto a non-leap target year — the age lower
+    /// bound must fall back to Feb 28 of that year, not to "today" itself
+    /// (which would wrongly reject nearly every real date of birth
+    /// whenever this validation happens to run on a leap day).
+    #[test]
+    fn age_lower_bound_does_not_collapse_to_today_on_a_leap_day() {
+        let today = NaiveDate::from_ymd_opt(2028, 2, 29).unwrap();
+        let target_year = today.year() - MAX_AGE_YEARS;
+        assert!(
+            NaiveDate::from_ymd_opt(target_year, 2, 29).is_none(),
+            "test assumption: the target year must not itself be a leap year"
+        );
+
+        // A date of birth just inside the (correct) Feb-28 lower bound
+        // must still be accepted, even though `today` is a leap day.
+        let just_within_bound = NaiveDate::from_ymd_opt(target_year, 3, 1).unwrap();
+        let mut errors = Vec::new();
+        assert_eq!(
+            push_date_of_birth(&mut errors, Some(just_within_bound), today),
+            Some(Some(just_within_bound))
+        );
+        assert!(errors.is_empty());
+
+        // Yesterday (clearly not 130 years old) must never be rejected as
+        // "too old" — the bug made the lower bound collapse to `today`
+        // itself, which would have rejected this.
+        let mut errors = Vec::new();
+        let yesterday = today - chrono::Duration::days(1);
+        assert_eq!(
+            push_date_of_birth(&mut errors, Some(yesterday), today),
+            Some(Some(yesterday))
+        );
+        assert!(errors.is_empty());
+    }
+
     #[test]
     fn accepts_today_as_a_date_of_birth() {
         let mut input = valid_input();
@@ -490,6 +552,24 @@ mod tests {
         let mut input = valid_input();
         input.address = None;
         assert!(validate_new_person(input).is_ok());
+    }
+
+    /// An address object whose fields are all blank (e.g. an untouched
+    /// frontend sub-form that always submits an object) must normalize to
+    /// "no address", not error with four "required" field errors.
+    #[test]
+    fn an_all_blank_address_object_normalizes_to_absent() {
+        let mut input = valid_input();
+        input.address = Some(NewPersonAddress {
+            street: "   ".to_string(),
+            house_number: "".to_string(),
+            address_line_2: Some("  ".to_string()),
+            city: "".to_string(),
+            postal_code: "  ".to_string(),
+            country_code: "".to_string(),
+        });
+        let validated = validate_new_person(input).unwrap();
+        assert_eq!(validated.address, None);
     }
 
     #[test]
