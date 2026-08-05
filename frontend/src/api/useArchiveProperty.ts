@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 import { archiveProperty, propertyKeys, unitKeys } from "@/api/properties";
-import { useAuth } from "@/auth/AuthContext";
+import { useAuth } from "@/auth/useAuth";
 
 export function useArchiveProperty(propertyId: string) {
   const { authenticatedFetch } = useAuth();

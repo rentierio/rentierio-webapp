@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/Button";
 import { CloseIcon, MenuIcon } from "@/components/ui/icons";
 import { LogoMark } from "@/components/ui/LogoMark";
 import { NavItem } from "@/components/ui/NavItem";
-import { useAuth } from "@/auth/AuthContext";
+import { useAuth } from "@/auth/useAuth";
 
 const ROLE_LABELS: Record<string, string> = {
   owner: "Vlastník",

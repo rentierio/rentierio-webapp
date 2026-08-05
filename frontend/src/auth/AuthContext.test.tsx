@@ -5,7 +5,8 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { API_BASE_PATH } from "@/api/config";
-import { AuthProvider, useAuth } from "@/auth/AuthContext";
+import { AuthProvider } from "@/auth/AuthContext";
+import { useAuth } from "@/auth/useAuth";
 import { jsonResponse, TEST_USER, TEST_WORKSPACE } from "@/test/authMocks";
 
 function AuthProbe() {

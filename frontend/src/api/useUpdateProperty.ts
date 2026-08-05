@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 import type { PropertyInput } from "@/api/properties";
 import { propertyKeys, updateProperty } from "@/api/properties";
-import { useAuth } from "@/auth/AuthContext";
+import { useAuth } from "@/auth/useAuth";
 
 export function useUpdateProperty(propertyId: string) {
   const { authenticatedFetch } = useAuth();

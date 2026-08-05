@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 import type { PropertyInput, UnitInput } from "@/api/properties";
 import { createProperty, propertyKeys } from "@/api/properties";
-import { useAuth } from "@/auth/AuthContext";
+import { useAuth } from "@/auth/useAuth";
 
 /** The wizard's final submission: property and all initial units in one
  * atomic backend request (see `crates/api/src/properties/routes.rs`'s
