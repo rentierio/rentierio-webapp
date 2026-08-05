@@ -243,7 +243,7 @@ pub async fn archive(
         .fetch_all(&mut *tx)
         .await?;
 
-    if crate::rental_contracts::property_has_current_or_future_confirmed_contract(
+    if crate::rental_contracts::property_has_current_or_future_contract(
         &mut *tx,
         existing.id,
         workspace_id,

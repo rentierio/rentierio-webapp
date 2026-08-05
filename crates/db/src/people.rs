@@ -129,27 +129,6 @@ pub async fn list_for_workspace(
     .await
 }
 
-/// Existing, active people among `ids` — used to validate a rental
-/// contract's `existing` party references before inserting anything. Any
-/// id in `ids` that is absent from the result is either unknown in this
-/// workspace or archived (the caller distinguishes the two with a second,
-/// smaller lookup only for the ids that came back missing, since that path
-/// is the rare error case).
-pub async fn list_active_by_ids_and_workspace(
-    pool: &PgPool,
-    ids: &[Uuid],
-    workspace_id: Uuid,
-) -> Result<Vec<Person>, sqlx::Error> {
-    sqlx::query_as::<_, Person>(&format!(
-        "SELECT {PERSON_COLUMNS} FROM persons
-         WHERE workspace_id = $1 AND id = ANY($2) AND status = 'active'"
-    ))
-    .bind(workspace_id)
-    .bind(ids)
-    .fetch_all(pool)
-    .await
-}
-
 /// Replaces a person's own editable fields (contact, address, note) —
 /// never `workspace_id`, `id`, or timestamps. Consistent with
 /// `properties`/`units`, an archived person is read-only history: this
@@ -375,47 +354,5 @@ mod tests {
             .unwrap();
         assert!(all.iter().any(|p| p.id == active_person.id));
         assert!(all.iter().any(|p| p.id == to_archive.id));
-    }
-
-    #[tokio::test]
-    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
-    async fn list_active_by_ids_excludes_archived_and_unknown_ids() {
-        let pool = test_pool().await;
-        let workspace_id = create_workspace(&pool).await;
-        let active_person = create(&pool, workspace_id, &sample_person("Aktivní"))
-            .await
-            .unwrap();
-        let archived_person = create(&pool, workspace_id, &sample_person("Archivovaný"))
-            .await
-            .unwrap();
-        archive(&pool, archived_person.id, workspace_id)
-            .await
-            .unwrap();
-
-        let found = list_active_by_ids_and_workspace(
-            &pool,
-            &[active_person.id, archived_person.id, Uuid::new_v4()],
-            workspace_id,
-        )
-        .await
-        .unwrap();
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].id, active_person.id);
-    }
-
-    #[tokio::test]
-    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
-    async fn list_active_by_ids_is_isolated_by_workspace() {
-        let pool = test_pool().await;
-        let workspace_a = create_workspace(&pool).await;
-        let workspace_b = create_workspace(&pool).await;
-        let person_in_a = create(&pool, workspace_a, &sample_person("Osoba"))
-            .await
-            .unwrap();
-
-        let found = list_active_by_ids_and_workspace(&pool, &[person_in_a.id], workspace_b)
-            .await
-            .unwrap();
-        assert!(found.is_empty());
     }
 }

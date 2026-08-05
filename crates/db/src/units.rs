@@ -253,7 +253,7 @@ pub async fn archive(
         return Ok(Some(existing));
     }
 
-    if crate::rental_contracts::unit_has_current_or_future_confirmed_contract(
+    if crate::rental_contracts::unit_has_current_or_future_contract(
         &mut *tx,
         existing.id,
         workspace_id,

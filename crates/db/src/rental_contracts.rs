@@ -134,17 +134,46 @@ pub enum CreateContractError {
     PersonArchived { party_index: usize },
     #[error("contract period conflicts with another contract on this unit")]
     PeriodConflict,
+    /// The same person was listed as a party more than once, or more than
+    /// one party was marked as the primary contact — caught here by a
+    /// database constraint as defense in depth. Every caller is expected
+    /// to have already rejected this shape via
+    /// `domain::rental_contract::validate_contract_parties` before ever
+    /// reaching this function, so this variant should be unreachable in
+    /// practice; it exists so a defect in that earlier check surfaces as a
+    /// stable, mapped error instead of a raw database error.
+    #[error(
+        "the party list is structurally invalid (duplicate person or multiple primary contacts)"
+    )]
+    InvalidParties,
     #[error(transparent)]
     Database(#[from] sqlx::Error),
 }
 
 const PERIOD_CONFLICT_CONSTRAINT: &str = "rental_contracts_no_overlapping_occupancy";
+const DUPLICATE_PARTY_CONSTRAINT: &str = "rental_contract_parties_contract_person_unique";
+const MULTIPLE_PRIMARY_CONTACTS_INDEX: &str =
+    "rental_contract_parties_one_primary_contact_per_contract";
 
 fn is_period_conflict(err: &sqlx::Error) -> bool {
     matches!(
         err,
         sqlx::Error::Database(db_err) if db_err.constraint() == Some(PERIOD_CONFLICT_CONSTRAINT)
     )
+}
+
+fn map_party_insert_error(err: sqlx::Error) -> CreateContractError {
+    match &err {
+        sqlx::Error::Database(db_err)
+            if matches!(
+                db_err.constraint(),
+                Some(DUPLICATE_PARTY_CONSTRAINT) | Some(MULTIPLE_PRIMARY_CONTACTS_INDEX)
+            ) =>
+        {
+            CreateContractError::InvalidParties
+        }
+        _ => CreateContractError::Database(err),
+    }
 }
 
 /// Create a rental contract and every one of its parties atomically:
@@ -156,6 +185,13 @@ fn is_period_conflict(err: &sqlx::Error) -> bool {
 /// 3. Insert every `New` party's person row.
 /// 4. Insert the contract row.
 /// 5. Insert every party row (existing and newly-created people alike).
+///
+/// Callers must run `domain::rental_contract::validate_contract_parties`
+/// against `parties` before calling this function — it is not re-validated
+/// here. A violation that check should have caught (duplicate person,
+/// wrong primary-contact count) is still caught by database constraints,
+/// but only maps to [`CreateContractError::InvalidParties`] rather than
+/// distinguishing which rule was broken.
 ///
 /// Any failure at any step rolls back the whole transaction — no partial
 /// contract, no orphaned inline people. The unit is locked `FOR SHARE` for
@@ -284,9 +320,9 @@ pub async fn create_with_parties(
              VALUES ($1, $2, $3, $4)
              RETURNING
                  contract_id, person_id,
-                 (SELECT first_name FROM persons WHERE id = person_id) AS first_name,
-                 (SELECT last_name FROM persons WHERE id = person_id) AS last_name,
-                 (SELECT status FROM persons WHERE id = person_id) AS person_status,
+                 (SELECT first_name FROM persons WHERE id = person_id AND workspace_id = $1) AS first_name,
+                 (SELECT last_name FROM persons WHERE id = person_id AND workspace_id = $1) AS last_name,
+                 (SELECT status FROM persons WHERE id = person_id AND workspace_id = $1) AS person_status,
                  role, is_primary_contact",
         )
         .bind(workspace_id)
@@ -295,7 +331,7 @@ pub async fn create_with_parties(
         .bind(party.is_primary_contact)
         .fetch_one(&mut *tx)
         .await
-        .map_err(CreateContractError::Database)?;
+        .map_err(map_party_insert_error)?;
         created_parties.push(row);
     }
 
@@ -478,6 +514,15 @@ pub enum UpdateContractError {
     /// closed history and cannot be edited).
     #[error("contract is not in a state that can be updated")]
     InvalidTransition,
+    /// The contract's unit is archived — editing a contract's terms could
+    /// otherwise resurrect occupancy (e.g. extending `endsOn` into the
+    /// future) on a unit that was only archivable because it currently has
+    /// no current-or-future contract.
+    #[error("unit is archived")]
+    UnitArchived,
+    /// The contract's unit's parent property is archived.
+    #[error("parent property is archived")]
+    PropertyArchived,
     #[error("contract period conflicts with another contract on this unit")]
     PeriodConflict,
     #[error(transparent)]
@@ -492,6 +537,14 @@ pub enum UpdateContractError {
 /// via [`cancel`]/[`terminate`]. Returns `Ok(None)` if the contract does
 /// not exist in this workspace. Any date change is re-checked against the
 /// same overlap-prevention exclusion constraint as creation.
+///
+/// The contract's unit (and its parent property) must still be active,
+/// checked and locked `FOR SHARE` inside this same transaction — the same
+/// pairing [`create_with_parties`] uses against `units::archive`/
+/// `properties::archive`'s `FOR UPDATE` locks. Without this, a historical
+/// contract on an already-archived unit could be edited to extend its
+/// dates into the present/future, silently resurrecting occupancy on a
+/// unit the rest of the system believes has none.
 pub async fn update(
     pool: &PgPool,
     id: Uuid,
@@ -500,19 +553,39 @@ pub async fn update(
 ) -> Result<Option<RentalContract>, UpdateContractError> {
     let mut tx = pool.begin().await?;
 
-    let current_status: Option<String> = sqlx::query_scalar(
-        "SELECT status FROM rental_contracts WHERE id = $1 AND workspace_id = $2 FOR UPDATE",
+    let current: Option<(String, Uuid)> = sqlx::query_as(
+        "SELECT status, unit_id FROM rental_contracts WHERE id = $1 AND workspace_id = $2 FOR UPDATE",
     )
     .bind(id)
     .bind(workspace_id)
     .fetch_optional(&mut *tx)
     .await?;
 
-    let Some(current_status) = current_status else {
+    let Some((current_status, unit_id)) = current else {
         return Ok(None);
     };
     if current_status != "confirmed" {
         return Err(UpdateContractError::InvalidTransition);
+    }
+
+    let unit_row: Option<(bool, bool)> = sqlx::query_as(
+        "SELECT u.status = 'active', p.status = 'active'
+         FROM units u
+         JOIN properties p ON p.id = u.property_id AND p.workspace_id = u.workspace_id
+         WHERE u.id = $1 AND u.workspace_id = $2
+         FOR SHARE",
+    )
+    .bind(unit_id)
+    .bind(workspace_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (unit_active, property_active) =
+        unit_row.expect("a confirmed contract's unit always exists");
+    if !property_active {
+        return Err(UpdateContractError::PropertyArchived);
+    }
+    if !unit_active {
+        return Err(UpdateContractError::UnitArchived);
     }
 
     let updated = sqlx::query_as::<_, RentalContract>(&format!(
@@ -675,11 +748,19 @@ pub async fn terminate(
 // Archive-interaction helpers, shared with `units`/`properties`
 // ---------------------------------------------------------------------
 
-/// Whether a unit currently has a confirmed contract that occupies it now
-/// or will in the future (i.e. hasn't ended yet) — used by
-/// `units::archive` to block archiving. Generic over `PgExecutor` so it
-/// can run inside that function's own transaction, sharing its row locks.
-pub async fn unit_has_current_or_future_confirmed_contract<'e, E: sqlx::PgExecutor<'e>>(
+/// Whether a unit is currently occupied, or will be in the future, by a
+/// contract that hasn't effectively ended yet — used by `units::archive`
+/// to block archiving. Generic over `PgExecutor` so it can run inside
+/// that function's own transaction, sharing its row locks.
+///
+/// This counts both a `confirmed` contract whose `ends_on` hasn't passed
+/// (or is indefinite) AND a `terminated` contract whose `terminated_on` is
+/// today or later — a contract terminated *effective in the future* (e.g.
+/// "tenant gave notice, moves out in three months") still occupies the
+/// unit right now just as much as a confirmed one would; only a
+/// `terminated` contract whose effective end is already in the past is
+/// pure history and does not block archival.
+pub async fn unit_has_current_or_future_contract<'e, E: sqlx::PgExecutor<'e>>(
     executor: E,
     unit_id: Uuid,
     workspace_id: Uuid,
@@ -687,8 +768,11 @@ pub async fn unit_has_current_or_future_confirmed_contract<'e, E: sqlx::PgExecut
     sqlx::query_scalar(
         "SELECT EXISTS (
              SELECT 1 FROM rental_contracts
-             WHERE unit_id = $1 AND workspace_id = $2 AND status = 'confirmed'
-               AND (ends_on IS NULL OR ends_on >= CURRENT_DATE)
+             WHERE unit_id = $1 AND workspace_id = $2
+               AND (
+                   (status = 'confirmed' AND (ends_on IS NULL OR ends_on >= CURRENT_DATE))
+                   OR (status = 'terminated' AND terminated_on >= CURRENT_DATE)
+               )
          )",
     )
     .bind(unit_id)
@@ -697,11 +781,13 @@ pub async fn unit_has_current_or_future_confirmed_contract<'e, E: sqlx::PgExecut
     .await
 }
 
-/// Whether any unit belonging to a property currently has a confirmed
-/// contract that occupies it now or will in the future — used by
-/// `properties::archive` to block archiving (even with a cascade
-/// confirmation) the moment any contained unit has such a contract.
-pub async fn property_has_current_or_future_confirmed_contract<'e, E: sqlx::PgExecutor<'e>>(
+/// Whether any unit belonging to a property is currently occupied, or
+/// will be in the future — used by `properties::archive` to block
+/// archiving (even with a cascade confirmation) the moment any contained
+/// unit has such a contract. See
+/// [`unit_has_current_or_future_contract`]'s doc comment for exactly
+/// which contracts count.
+pub async fn property_has_current_or_future_contract<'e, E: sqlx::PgExecutor<'e>>(
     executor: E,
     property_id: Uuid,
     workspace_id: Uuid,
@@ -710,8 +796,11 @@ pub async fn property_has_current_or_future_confirmed_contract<'e, E: sqlx::PgEx
         "SELECT EXISTS (
              SELECT 1 FROM rental_contracts rc
              JOIN units u ON u.id = rc.unit_id AND u.workspace_id = rc.workspace_id
-             WHERE u.property_id = $1 AND u.workspace_id = $2 AND rc.status = 'confirmed'
-               AND (rc.ends_on IS NULL OR rc.ends_on >= CURRENT_DATE)
+             WHERE u.property_id = $1 AND u.workspace_id = $2
+               AND (
+                   (rc.status = 'confirmed' AND (rc.ends_on IS NULL OR rc.ends_on >= CURRENT_DATE))
+                   OR (rc.status = 'terminated' AND rc.terminated_on >= CURRENT_DATE)
+               )
          )",
     )
     .bind(property_id)
@@ -895,9 +984,16 @@ mod tests {
         assert_eq!(parties_in_db.len(), 2);
     }
 
+    /// `create_with_parties` validates every `Existing` party reference
+    /// before inserting any `New` party's person row — cheaper than
+    /// inserting first and rolling back, and it means this specific
+    /// failure never has anything to roll back in the first place. See
+    /// [`rolls_back_the_whole_contract_when_the_contract_insert_fails_on_overlap`]
+    /// below for a case that *does* insert something first and proves the
+    /// rollback undoes it.
     #[tokio::test]
     #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
-    async fn rolls_back_everything_when_an_existing_person_is_invalid() {
+    async fn rejects_an_invalid_existing_party_before_persisting_anything() {
         let pool = test_pool().await;
         let workspace_id = create_workspace(&pool).await;
         let unit_id = create_unit(&pool, workspace_id).await;
@@ -1430,5 +1526,170 @@ mod tests {
                 .await
                 .is_ok()
         );
+    }
+
+    /// A tenant who gave notice today but is contractually still in the
+    /// unit for a few more months (a `terminated` contract whose
+    /// `terminated_on` is in the future) must still block archival — only
+    /// once `terminated_on` itself is in the past does the contract stop
+    /// blocking.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn a_terminated_contract_with_a_future_termination_date_still_blocks_archival() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let unit_id = create_unit(&pool, workspace_id).await;
+        let unit = crate::units::find_by_id_and_workspace(&pool, unit_id, workspace_id)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let far_future_end = Utc::now().date_naive() + chrono::Duration::days(365);
+        let contract = sample_contract(
+            unit_id,
+            NaiveDate::from_ymd_opt(2020, 1, 1).unwrap(),
+            Some(far_future_end),
+        );
+        let (created, _) =
+            create_with_parties(&pool, workspace_id, &contract, &one_new_tenant_party())
+                .await
+                .unwrap();
+
+        let future_termination = Utc::now().date_naive() + chrono::Duration::days(30);
+        terminate(&pool, created.id, workspace_id, future_termination)
+            .await
+            .unwrap();
+
+        let unit_archive_result = crate::units::archive(&pool, unit_id, workspace_id).await;
+        assert!(matches!(
+            unit_archive_result,
+            Err(crate::units::ArchiveUnitError::HasCurrentOrFutureContract)
+        ));
+
+        let property_archive_result =
+            crate::properties::archive(&pool, unit.property_id, workspace_id, false).await;
+        assert!(matches!(
+            property_archive_result,
+            Err(crate::properties::ArchivePropertyError::HasCurrentOrFutureContract)
+        ));
+    }
+
+    /// The mirror case: once the termination date is in the past, the
+    /// contract is pure history and no longer blocks archival.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn a_terminated_contract_with_a_past_termination_date_does_not_block_archival() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let unit_id = create_unit(&pool, workspace_id).await;
+
+        let contract = sample_contract(
+            unit_id,
+            NaiveDate::from_ymd_opt(2020, 1, 1).unwrap(),
+            Some(NaiveDate::from_ymd_opt(2025, 12, 31).unwrap()),
+        );
+        let (created, _) =
+            create_with_parties(&pool, workspace_id, &contract, &one_new_tenant_party())
+                .await
+                .unwrap();
+        terminate(
+            &pool,
+            created.id,
+            workspace_id,
+            NaiveDate::from_ymd_opt(2020, 6, 30).unwrap(),
+        )
+        .await
+        .unwrap();
+
+        assert!(crate::units::archive(&pool, unit_id, workspace_id)
+            .await
+            .is_ok());
+    }
+
+    /// Defense in depth: even if a caller skips
+    /// `domain::rental_contract::validate_contract_parties`, the database's
+    /// own constraints still reject a duplicate person and more than one
+    /// primary contact, mapped to a stable error rather than a raw
+    /// database error.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn database_constraints_reject_a_duplicate_party_and_multiple_primary_contacts() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+
+        let unit_id = create_unit(&pool, workspace_id).await;
+        let existing = crate::people::create(&pool, workspace_id, &sample_person("Dup"))
+            .await
+            .unwrap();
+        let duplicate_parties = vec![
+            PartyInput {
+                person: PartyPersonInput::Existing(existing.id),
+                is_primary_contact: true,
+            },
+            PartyInput {
+                person: PartyPersonInput::Existing(existing.id),
+                is_primary_contact: false,
+            },
+        ];
+        let contract = sample_contract(unit_id, NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(), None);
+        let result = create_with_parties(&pool, workspace_id, &contract, &duplicate_parties).await;
+        assert!(matches!(result, Err(CreateContractError::InvalidParties)));
+
+        let unit_id_2 = create_unit(&pool, workspace_id).await;
+        let two_primary_contacts = vec![
+            PartyInput {
+                person: PartyPersonInput::New(Box::new(sample_person("First"))),
+                is_primary_contact: true,
+            },
+            PartyInput {
+                person: PartyPersonInput::New(Box::new(sample_person("Second"))),
+                is_primary_contact: true,
+            },
+        ];
+        let contract_2 = sample_contract(
+            unit_id_2,
+            NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+            None,
+        );
+        let result_2 =
+            create_with_parties(&pool, workspace_id, &contract_2, &two_primary_contacts).await;
+        assert!(matches!(result_2, Err(CreateContractError::InvalidParties)));
+    }
+
+    /// `update` must not let a historical, already-archived unit's
+    /// contract be extended into the present/future — the unit's active
+    /// status is re-checked (and locked) exactly like creation.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn update_rejects_extending_a_contract_on_an_archived_unit() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let unit_id = create_unit(&pool, workspace_id).await;
+
+        let ended = sample_contract(
+            unit_id,
+            NaiveDate::from_ymd_opt(2020, 1, 1).unwrap(),
+            Some(NaiveDate::from_ymd_opt(2020, 12, 31).unwrap()),
+        );
+        let (created, _) =
+            create_with_parties(&pool, workspace_id, &ended, &one_new_tenant_party())
+                .await
+                .unwrap();
+
+        // Archival succeeds: the contract has already ended.
+        crate::units::archive(&pool, unit_id, workspace_id)
+            .await
+            .unwrap();
+
+        // Attempting to extend the (now-archived unit's) contract's end
+        // date into the future must be rejected, not silently resurrect
+        // occupancy on an archived unit.
+        let extended = sample_contract(
+            unit_id,
+            NaiveDate::from_ymd_opt(2020, 1, 1).unwrap(),
+            Some(NaiveDate::from_ymd_opt(2030, 12, 31).unwrap()),
+        );
+        let result = update(&pool, created.id, workspace_id, &extended).await;
+        assert!(matches!(result, Err(UpdateContractError::UnitArchived)));
     }
 }

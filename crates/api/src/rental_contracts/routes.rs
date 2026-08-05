@@ -538,6 +538,13 @@ fn map_create_contract_error(err: db::rental_contracts::CreateContractError) -> 
         CreateContractError::PersonNotFound { .. } => ApiError::PersonNotFound,
         CreateContractError::PersonArchived { .. } => ApiError::PersonArchived,
         CreateContractError::PeriodConflict => ApiError::ContractPeriodConflict,
+        CreateContractError::InvalidParties => {
+            ApiError::InvalidContractParties(vec![FieldError::new(
+                "parties",
+                "invalid",
+                "The party list is invalid.",
+            )])
+        }
         CreateContractError::Database(err) => map_db_error("creating rental contract", err),
     }
 }
@@ -598,6 +605,10 @@ pub async fn update_contract(
             .map_err(|err| match err {
                 db::rental_contracts::UpdateContractError::InvalidTransition => {
                     ApiError::InvalidContractTransition
+                }
+                db::rental_contracts::UpdateContractError::UnitArchived => ApiError::UnitArchived,
+                db::rental_contracts::UpdateContractError::PropertyArchived => {
+                    ApiError::PropertyArchived
                 }
                 db::rental_contracts::UpdateContractError::PeriodConflict => {
                     ApiError::ContractPeriodConflict
