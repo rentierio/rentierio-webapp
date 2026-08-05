@@ -16,8 +16,11 @@ export function useUpdateContract(contractId: string) {
       void queryClient.invalidateQueries({ queryKey: contractKeys.lists() });
       void queryClient.invalidateQueries({ queryKey: contractKeys.forUnit(updated.unitId) });
       // A date change (e.g. extending endsOn, or shortening it) can change
-      // what the people list shows as a party's current unit.
-      void queryClient.invalidateQueries({ queryKey: personKeys.lists() });
+      // what the people list shows as a party's current unit, and each
+      // party's own detail page renders this same contract from its
+      // personKeys.detail cache — invalidate the whole "people" family,
+      // not just the list.
+      void queryClient.invalidateQueries({ queryKey: personKeys.all });
     },
   });
 }
