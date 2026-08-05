@@ -76,12 +76,13 @@ pub enum ApiError {
     /// constraint rejected the insert/update) — never exposes the
     /// underlying constraint name.
     ContractPeriodConflict,
-    /// A unit cannot be archived while it has a confirmed rental contract
-    /// that occupies it now or will in the future.
+    /// A unit cannot be archived while it has a rental contract that
+    /// occupies it now or will in the future (confirmed, or terminated
+    /// with a future effective end).
     UnitHasCurrentOrFutureContract,
     /// A property cannot be archived (even with a cascade confirmation)
-    /// while any of its units has a confirmed rental contract that
-    /// occupies it now or will in the future.
+    /// while any of its units has a rental contract that occupies it now
+    /// or will in the future.
     PropertyHasCurrentOrFutureContract,
     /// A lifecycle action (cancel/terminate/update) was requested against
     /// a contract whose current status does not allow it (e.g.

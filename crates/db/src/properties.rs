@@ -189,11 +189,14 @@ pub enum ArchivePropertyError {
     NotFound,
     #[error("property has {active_unit_count} active units")]
     HasActiveUnits { active_unit_count: i64 },
-    /// A unit in this property has a confirmed rental contract that
-    /// occupies it now or will in the future. This blocks archival even
-    /// with `cascade_archive_units` — a cascade confirmation authorizes
-    /// archiving *units*, not silently ending a live or upcoming tenancy.
-    #[error("property has a unit with a current or future confirmed rental contract")]
+    /// A unit in this property has a rental contract that occupies it now
+    /// or will in the future (a confirmed contract, or a terminated one
+    /// whose effective end is still in the future). This blocks archival
+    /// even with `cascade_archive_units` — a cascade confirmation
+    /// authorizes archiving *units*, not silently ending a live or
+    /// upcoming tenancy. See
+    /// `rental_contracts::property_has_current_or_future_contract`.
+    #[error("property has a unit with a current or future rental contract")]
     HasCurrentOrFutureContract,
     #[error(transparent)]
     Database(#[from] sqlx::Error),

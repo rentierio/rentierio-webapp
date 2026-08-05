@@ -205,10 +205,12 @@ pub async fn update(
 
 #[derive(Debug, thiserror::Error)]
 pub enum ArchiveUnitError {
-    /// The unit has a confirmed rental contract that occupies it now or
-    /// will in the future — archiving a unit must never silently strand
-    /// (or worse, hide) a current/upcoming tenancy.
-    #[error("unit has a current or future confirmed rental contract")]
+    /// The unit has a rental contract that occupies it now or will in the
+    /// future (a confirmed contract, or a terminated one whose effective
+    /// end is still in the future) — archiving a unit must never silently
+    /// strand (or worse, hide) a current/upcoming tenancy. See
+    /// `rental_contracts::unit_has_current_or_future_contract`.
+    #[error("unit has a current or future rental contract")]
     HasCurrentOrFutureContract,
     #[error(transparent)]
     Database(#[from] sqlx::Error),

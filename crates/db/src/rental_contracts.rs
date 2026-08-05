@@ -176,6 +176,54 @@ fn map_party_insert_error(err: sqlx::Error) -> CreateContractError {
     }
 }
 
+/// Locks and checks whether a unit and its parent property are both
+/// active, in **property-then-unit** lock order — the same order
+/// `properties::archive` uses (property row `FOR UPDATE`, then its units'
+/// rows `FOR UPDATE`). [`create_with_parties`] and [`update`] both need
+/// this same pair of locks (`FOR SHARE`, so multiple contract operations
+/// can proceed concurrently as long as no archive is in progress) but
+/// originally acquired them via a single joined query, whose lock order is
+/// up to Postgres's query plan rather than this code — that mismatched
+/// `properties::archive`'s explicit property-first order and could
+/// deadlock the two (reproduced empirically: a concurrent
+/// `properties::archive` and `create_with_parties` on the same property
+/// occasionally aborted one side with a Postgres deadlock error). Always
+/// locking property before unit here removes that lock-order cycle.
+/// Returns `None` if the unit does not exist in this workspace.
+async fn lock_and_check_unit_and_property(
+    conn: &mut sqlx::PgConnection,
+    unit_id: Uuid,
+    workspace_id: Uuid,
+) -> Result<Option<(bool, bool)>, sqlx::Error> {
+    let property_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT property_id FROM units WHERE id = $1 AND workspace_id = $2")
+            .bind(unit_id)
+            .bind(workspace_id)
+            .fetch_optional(&mut *conn)
+            .await?;
+    let Some(property_id) = property_id else {
+        return Ok(None);
+    };
+
+    let property_active: bool = sqlx::query_scalar(
+        "SELECT status = 'active' FROM properties WHERE id = $1 AND workspace_id = $2 FOR SHARE",
+    )
+    .bind(property_id)
+    .bind(workspace_id)
+    .fetch_one(&mut *conn)
+    .await?;
+
+    let unit_active: bool = sqlx::query_scalar(
+        "SELECT status = 'active' FROM units WHERE id = $1 AND workspace_id = $2 FOR SHARE",
+    )
+    .bind(unit_id)
+    .bind(workspace_id)
+    .fetch_one(&mut *conn)
+    .await?;
+
+    Ok(Some((unit_active, property_active)))
+}
+
 /// Create a rental contract and every one of its parties atomically:
 ///
 /// 1. Lock and verify the unit (must exist and be active in this
@@ -211,17 +259,8 @@ pub async fn create_with_parties(
 ) -> Result<(RentalContract, Vec<PartyWithPerson>), CreateContractError> {
     let mut tx = pool.begin().await?;
 
-    let unit_row: Option<(bool, bool)> = sqlx::query_as(
-        "SELECT u.status = 'active', p.status = 'active'
-         FROM units u
-         JOIN properties p ON p.id = u.property_id AND p.workspace_id = u.workspace_id
-         WHERE u.id = $1 AND u.workspace_id = $2
-         FOR SHARE",
-    )
-    .bind(contract.unit_id)
-    .bind(workspace_id)
-    .fetch_optional(&mut *tx)
-    .await?;
+    let unit_row =
+        lock_and_check_unit_and_property(&mut tx, contract.unit_id, workspace_id).await?;
 
     let Some((unit_active, property_active)) = unit_row else {
         return Err(CreateContractError::UnitNotFound);
@@ -469,10 +508,22 @@ pub async fn list_parties_with_person_for_contracts(
     .await
 }
 
-/// The current (active-today) unit a person occupies, if any — one row
-/// per person who currently has an active confirmed contract, in a single
+/// The unit a person currently occupies, if any — one row per person who
+/// is a party on a contract that occupies its unit today, in a single
 /// query keyed by `person_ids` rather than one query per person. Used by
 /// the people list's "current unit" summary column.
+///
+/// "Occupies today" intentionally matches
+/// [`unit_has_current_or_future_contract`]'s notion of occupancy, not
+/// just `domain::rental_contract::ContractTemporalState::Active`: a
+/// `terminated` contract whose `terminated_on` is still in the future
+/// (the tenant gave notice but hasn't moved out yet) counts here too, for
+/// the same reason it still blocks archival — the person really is still
+/// living there today, even though the contract's *lifecycle* status and
+/// derived temporal label already read "terminated". Ordered so a person
+/// with (legally possible, if unusual) multiple concurrent contracts
+/// deterministically reports the same one rather than whichever the
+/// query planner happened to return first.
 #[derive(Debug, Clone, FromRow)]
 pub struct CurrentUnitForPerson {
     pub person_id: Uuid,
@@ -489,14 +540,19 @@ pub async fn list_current_units_for_persons(
         return Ok(Vec::new());
     }
     sqlx::query_as::<_, CurrentUnitForPerson>(
-        "SELECT rcp.person_id, pr.name AS property_name, u.name AS unit_name
+        "SELECT DISTINCT ON (rcp.person_id)
+                rcp.person_id, pr.name AS property_name, u.name AS unit_name
          FROM rental_contract_parties rcp
          JOIN rental_contracts rc ON rc.id = rcp.contract_id AND rc.workspace_id = rcp.workspace_id
          JOIN units u ON u.id = rc.unit_id AND u.workspace_id = rc.workspace_id
          JOIN properties pr ON pr.id = u.property_id AND pr.workspace_id = u.workspace_id
          WHERE rcp.workspace_id = $1 AND rcp.person_id = ANY($2)
-           AND rc.status = 'confirmed' AND rc.starts_on <= CURRENT_DATE
-           AND (rc.ends_on IS NULL OR rc.ends_on >= CURRENT_DATE)",
+           AND (
+               (rc.status = 'confirmed' AND rc.starts_on <= CURRENT_DATE
+                AND (rc.ends_on IS NULL OR rc.ends_on >= CURRENT_DATE))
+               OR (rc.status = 'terminated' AND rc.terminated_on >= CURRENT_DATE)
+           )
+         ORDER BY rcp.person_id, rc.starts_on DESC",
     )
     .bind(workspace_id)
     .bind(person_ids)
@@ -568,17 +624,7 @@ pub async fn update(
         return Err(UpdateContractError::InvalidTransition);
     }
 
-    let unit_row: Option<(bool, bool)> = sqlx::query_as(
-        "SELECT u.status = 'active', p.status = 'active'
-         FROM units u
-         JOIN properties p ON p.id = u.property_id AND p.workspace_id = u.workspace_id
-         WHERE u.id = $1 AND u.workspace_id = $2
-         FOR SHARE",
-    )
-    .bind(unit_id)
-    .bind(workspace_id)
-    .fetch_optional(&mut *tx)
-    .await?;
+    let unit_row = lock_and_check_unit_and_property(&mut tx, unit_id, workspace_id).await?;
     let (unit_active, property_active) =
         unit_row.expect("a confirmed contract's unit always exists");
     if !property_active {

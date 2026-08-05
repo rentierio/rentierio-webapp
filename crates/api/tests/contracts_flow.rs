@@ -778,6 +778,46 @@ async fn workspace_a_cannot_create_a_contract_against_workspace_bs_unit() {
     assert_eq!(json_body(response).await["error"]["code"], "unit_not_found");
 }
 
+/// A single request combining a workspace A unit with a workspace B
+/// existing person must still be rejected — the unit ownership check
+/// runs first, so this must not somehow succeed just because the unit
+/// itself is valid for the caller.
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn a_request_combining_the_callers_own_unit_with_another_workspaces_person_is_rejected() {
+    let (app, state) = test_app().await;
+    let (_workspace_a, token_a) = provision_workspace(&state, "contract-cross-combo-a").await;
+    let (_workspace_b, token_b) = provision_workspace(&state, "contract-cross-combo-b").await;
+    let (_property_id, unit_id) = create_unit_via_http(&app, &token_a).await;
+    let person_in_b = create_person_via_http(&app, &token_b, "Cizí").await;
+
+    let response = create_contract(
+        &app,
+        &token_a,
+        &unit_id,
+        "2027-01-01",
+        None,
+        json!([existing_tenant_party(&person_in_b, true)]),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        json_body(response).await["error"]["code"],
+        "person_not_found"
+    );
+
+    // Nothing was persisted for workspace A either.
+    let list_response = app
+        .clone()
+        .oneshot(request("GET", "/rental-contracts", &token_a, None))
+        .await
+        .unwrap();
+    assert!(json_body(list_response).await["contracts"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+}
+
 #[tokio::test]
 #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
 async fn workspace_a_cannot_read_update_cancel_or_terminate_workspace_bs_contract() {
@@ -810,6 +850,27 @@ async fn workspace_a_cannot_read_update_cancel_or_terminate_workspace_bs_contrac
     assert_eq!(get_response.status(), StatusCode::NOT_FOUND);
     assert_eq!(
         json_body(get_response).await["error"]["code"],
+        "contract_not_found"
+    );
+
+    let update_response = app
+        .clone()
+        .oneshot(request(
+            "PATCH",
+            &format!("/rental-contracts/{contract_id}"),
+            &token_a,
+            Some(sample_contract_request(
+                &unit_id,
+                "2027-01-01",
+                Some("2027-12-31"),
+                json!([]),
+            )),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(update_response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        json_body(update_response).await["error"]["code"],
         "contract_not_found"
     );
 
@@ -849,6 +910,197 @@ async fn workspace_a_cannot_read_update_cancel_or_terminate_workspace_bs_contrac
         .await
         .unwrap();
     assert_eq!(json_body(still_theirs).await["status"], "confirmed");
+}
+
+// ---------------------------------------------------------------------
+// PATCH /rental-contracts/:contract_id
+// ---------------------------------------------------------------------
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn updates_a_confirmed_contracts_terms() {
+    let (app, state) = test_app().await;
+    let (_workspace_id, token) = provision_workspace(&state, "contract-update").await;
+    let (_property_id, unit_id) = create_unit_via_http(&app, &token).await;
+
+    let created = create_contract(
+        &app,
+        &token,
+        &unit_id,
+        "2027-01-01",
+        Some("2027-12-31"),
+        json!([new_tenant_party("Jan", true)]),
+    )
+    .await;
+    let contract_id = json_body(created).await["id"].as_str().unwrap().to_string();
+
+    let mut updated_payload =
+        sample_contract_request(&unit_id, "2027-01-01", Some("2027-12-31"), json!([]));
+    updated_payload["monthlyRentAmountMinor"] = json!(1_600_000);
+    updated_payload["contractNumber"] = json!("2027-updated");
+
+    let response = app
+        .clone()
+        .oneshot(request(
+            "PATCH",
+            &format!("/rental-contracts/{contract_id}"),
+            &token,
+            Some(updated_payload),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["monthlyRentAmountMinor"], 1_600_000);
+    assert_eq!(body["contractNumber"], "2027-updated");
+    // Parties are preserved untouched by an update.
+    assert_eq!(body["parties"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn update_rechecks_overlap_and_rejects_a_conflicting_period() {
+    let (app, state) = test_app().await;
+    let (_workspace_id, token) = provision_workspace(&state, "contract-update-overlap").await;
+    let (_property_id, unit_id) = create_unit_via_http(&app, &token).await;
+
+    let first = create_contract(
+        &app,
+        &token,
+        &unit_id,
+        "2027-01-01",
+        Some("2027-06-30"),
+        json!([new_tenant_party("First", true)]),
+    )
+    .await;
+    let first_id = json_body(first).await["id"].as_str().unwrap().to_string();
+
+    let second = create_contract(
+        &app,
+        &token,
+        &unit_id,
+        "2027-07-01",
+        Some("2027-12-31"),
+        json!([new_tenant_party("Second", true)]),
+    )
+    .await;
+    assert_eq!(second.status(), StatusCode::CREATED);
+
+    // Extending the first contract to overlap the second must fail.
+    let mut extended_payload =
+        sample_contract_request(&unit_id, "2027-01-01", Some("2027-08-01"), json!([]));
+    extended_payload["contractNumber"] = json!(null);
+    let response = app
+        .clone()
+        .oneshot(request(
+            "PATCH",
+            &format!("/rental-contracts/{first_id}"),
+            &token,
+            Some(extended_payload),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        json_body(response).await["error"]["code"],
+        "contract_period_conflict"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn update_rejects_a_cancelled_contract_and_an_archived_unit() {
+    let (app, state) = test_app().await;
+    let (_workspace_id, token) = provision_workspace(&state, "contract-update-invalid").await;
+    let (_property_id, unit_id) = create_unit_via_http(&app, &token).await;
+
+    let cancelled = create_contract(
+        &app,
+        &token,
+        &unit_id,
+        "2027-01-01",
+        Some("2027-12-31"),
+        json!([new_tenant_party("Jan", true)]),
+    )
+    .await;
+    let cancelled_id = json_body(cancelled).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    app.clone()
+        .oneshot(request(
+            "POST",
+            &format!("/rental-contracts/{cancelled_id}/cancel"),
+            &token,
+            None,
+        ))
+        .await
+        .unwrap();
+
+    let response = app
+        .clone()
+        .oneshot(request(
+            "PATCH",
+            &format!("/rental-contracts/{cancelled_id}"),
+            &token,
+            Some(sample_contract_request(
+                &unit_id,
+                "2027-01-01",
+                Some("2027-12-31"),
+                json!([]),
+            )),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        json_body(response).await["error"]["code"],
+        "invalid_contract_transition"
+    );
+
+    // A historical contract on an already-archived unit cannot be
+    // extended into the present/future either.
+    let (_property_id2, unit_id2) = create_unit_via_http(&app, &token).await;
+    let ended = create_contract(
+        &app,
+        &token,
+        &unit_id2,
+        "2020-01-01",
+        Some("2020-12-31"),
+        json!([new_tenant_party("Past", true)]),
+    )
+    .await;
+    let ended_id = json_body(ended).await["id"].as_str().unwrap().to_string();
+    let archive_response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            &format!("/units/{unit_id2}/archive"),
+            &token,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(archive_response.status(), StatusCode::OK);
+
+    let mut extend_ended_payload =
+        sample_contract_request(&unit_id2, "2020-01-01", Some("2030-12-31"), json!([]));
+    extend_ended_payload["contractNumber"] = json!(null);
+    let extend_response = app
+        .clone()
+        .oneshot(request(
+            "PATCH",
+            &format!("/rental-contracts/{ended_id}"),
+            &token,
+            Some(extend_ended_payload),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(extend_response.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        json_body(extend_response).await["error"]["code"],
+        "unit_archived"
+    );
 }
 
 // ---------------------------------------------------------------------
