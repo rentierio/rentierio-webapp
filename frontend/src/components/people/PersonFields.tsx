@@ -80,6 +80,7 @@ export function PersonFields({
             label="Doplňující adresa"
             className="sm:col-span-2"
             hint={fieldError("addressLine2")}
+            aria-invalid={fieldError("addressLine2") ? true : undefined}
             {...bind("addressLine2")}
           />
           <TextInput
@@ -98,6 +99,7 @@ export function PersonFields({
             label="Kód země"
             maxLength={2}
             hint={fieldError("countryCode")}
+            aria-invalid={fieldError("countryCode") ? true : undefined}
             {...bind("countryCode")}
           />
         </div>

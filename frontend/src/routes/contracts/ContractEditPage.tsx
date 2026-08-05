@@ -60,6 +60,12 @@ function EditContractForm({ contract }: { contract: ContractSummary }) {
     } catch (error) {
       if (error instanceof ApiRequestError && error.code === "contract_period_conflict") {
         setSubmitError("Zvolené období se překrývá s jinou smlouvou na této jednotce.");
+      } else if (error instanceof ApiRequestError && error.code === "invalid_contract_transition") {
+        setSubmitError("Tuto smlouvu již nelze upravit — její stav se mezitím změnil.");
+      } else if (error instanceof ApiRequestError && error.code === "unit_archived") {
+        setSubmitError("Jednotka byla mezitím archivována, smlouvu nelze upravit.");
+      } else if (error instanceof ApiRequestError && error.code === "property_archived") {
+        setSubmitError("Nemovitost byla mezitím archivována, smlouvu nelze upravit.");
       } else if (error instanceof ApiRequestError && error.code === "validation_failed") {
         // `field.message` is English (meant for logs, see http.ts's doc
         // comment) — the frontend's own zod schema already catches every

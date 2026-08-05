@@ -16,10 +16,12 @@ import { PageHeading } from "@/components/ui/PageHeading";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import {
   formatContractPeriod,
+  isCurrentlyOccupying,
   TEMPORAL_STATE_LABELS,
   TEMPORAL_STATE_TONES,
 } from "@/components/contracts/contractOptions";
 import { formatArea, formatFloor, formatUnitType } from "@/components/properties/unitOptions";
+import { todayIsoDate } from "@/lib/date";
 import { formatMoney } from "@/lib/money";
 
 function ContractRow({ contract }: { contract: ContractSummary }) {
@@ -77,10 +79,18 @@ export function UnitDetailPage() {
   const contracts = contractsQuery.data?.contracts ?? [];
   // Occupancy is never stored on the unit — it is always derived here from
   // the unit's contracts, per CLAUDE.md's "Properties and units" rule.
-  const currentContracts = contracts.filter((c) => c.temporalState === "active");
+  // `isCurrentlyOccupying` (not just `temporalState === "active"`) so a
+  // contract terminated ahead of its planned end but not yet in effect
+  // still shows as current occupancy here, matching the people list, the
+  // archive block, and a new contract's overlap check.
+  const today = todayIsoDate();
+  const currentContractIds = new Set(
+    contracts.filter((c) => isCurrentlyOccupying(c, today)).map((c) => c.id),
+  );
+  const currentContracts = contracts.filter((c) => currentContractIds.has(c.id));
   const upcomingContracts = contracts.filter((c) => c.temporalState === "upcoming");
-  const historicalContracts = contracts.filter((c) =>
-    ["ended", "terminated", "cancelled"].includes(c.temporalState),
+  const historicalContracts = contracts.filter(
+    (c) => ["ended", "terminated", "cancelled"].includes(c.temporalState) && !currentContractIds.has(c.id),
   );
 
   return (

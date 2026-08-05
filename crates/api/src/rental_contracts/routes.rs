@@ -610,6 +610,13 @@ pub async fn update_contract(
                 db::rental_contracts::UpdateContractError::PropertyArchived => {
                     ApiError::PropertyArchived
                 }
+                db::rental_contracts::UpdateContractError::UnitMismatch => {
+                    ApiError::ValidationFailed(vec![FieldError::new(
+                        "unitId",
+                        "immutable",
+                        "unitId cannot be changed once a contract is created.",
+                    )])
+                }
                 db::rental_contracts::UpdateContractError::PeriodConflict => {
                     ApiError::ContractPeriodConflict
                 }

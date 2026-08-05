@@ -45,10 +45,6 @@ impl PersonStatus {
             PersonStatus::Archived => "archived",
         }
     }
-
-    pub fn is_active(self) -> bool {
-        matches!(self, PersonStatus::Active)
-    }
 }
 
 impl std::fmt::Display for PersonStatus {
@@ -339,12 +335,6 @@ fn push_address(
     }))
 }
 
-/// A person's full display name ("First Last"), used wherever a compact
-/// human-readable label is needed (contract party lists, selectors).
-pub fn display_name(first_name: &str, last_name: &str) -> String {
-    format!("{first_name} {last_name}")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -580,10 +570,5 @@ mod tests {
         assert!(errors
             .iter()
             .any(|e| e.field == "note" && e.code == "too_long"));
-    }
-
-    #[test]
-    fn formats_a_display_name() {
-        assert_eq!(display_name("Jan", "Novák"), "Jan Novák");
     }
 }

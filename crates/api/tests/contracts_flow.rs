@@ -545,6 +545,39 @@ async fn rejects_a_contract_with_no_primary_contact_and_persists_nothing() {
     assert!(contracts["contracts"].as_array().unwrap().is_empty());
 }
 
+/// Regression test for a review finding: an unbounded `parties` array would
+/// let an authenticated caller force an arbitrarily large number of row
+/// inserts (and hold the unit/property locks) in one transaction. See
+/// `domain::rental_contract::MAX_PARTIES`.
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn rejects_a_contract_with_more_than_the_maximum_number_of_parties_and_persists_nothing() {
+    let (app, state) = test_app().await;
+    let (_workspace_id, token) = provision_workspace(&state, "contract-too-many-parties").await;
+    let (_property_id, unit_id) = create_unit_via_http(&app, &token).await;
+
+    let mut parties = vec![new_tenant_party("Primary", true)];
+    for i in 0..20 {
+        parties.push(new_tenant_party(&format!("Extra{i}"), false));
+    }
+    assert_eq!(parties.len(), 21);
+
+    let response =
+        create_contract(&app, &token, &unit_id, "2027-01-01", None, json!(parties)).await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = json_body(response).await;
+    assert_eq!(body["error"]["code"], "invalid_contract_parties");
+
+    let list_response = app
+        .clone()
+        .oneshot(request("GET", "/rental-contracts", &token, None))
+        .await
+        .unwrap();
+    let contracts = json_body(list_response).await;
+    assert!(contracts["contracts"].as_array().unwrap().is_empty());
+}
+
 #[tokio::test]
 #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
 async fn rejects_duplicate_existing_person_in_parties() {
@@ -955,6 +988,63 @@ async fn updates_a_confirmed_contracts_terms() {
     assert_eq!(body["contractNumber"], "2027-updated");
     // Parties are preserved untouched by an update.
     assert_eq!(body["parties"].as_array().unwrap().len(), 1);
+}
+
+/// Regression test for a review finding: `ContractInput` requires `unitId`
+/// on the wire for symmetry with contract creation, but `PATCH` used to
+/// silently ignore it rather than rejecting a mismatch — which would have
+/// let a caller believe they'd reassigned a contract to a different unit
+/// when nothing had actually changed.
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn update_rejects_a_request_whose_unit_id_does_not_match_the_contracts_actual_unit() {
+    let (app, state) = test_app().await;
+    let (_workspace_id, token) = provision_workspace(&state, "contract-update-unit-mismatch").await;
+    let (_property_id, unit_id) = create_unit_via_http(&app, &token).await;
+    let (_other_property_id, other_unit_id) = create_unit_via_http(&app, &token).await;
+
+    let created = create_contract(
+        &app,
+        &token,
+        &unit_id,
+        "2027-01-01",
+        Some("2027-12-31"),
+        json!([new_tenant_party("Jan", true)]),
+    )
+    .await;
+    let contract_id = json_body(created).await["id"].as_str().unwrap().to_string();
+
+    let mismatched_payload =
+        sample_contract_request(&other_unit_id, "2027-01-01", Some("2027-12-31"), json!([]));
+    let response = app
+        .clone()
+        .oneshot(request(
+            "PATCH",
+            &format!("/rental-contracts/{contract_id}"),
+            &token,
+            Some(mismatched_payload),
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = json_body(response).await;
+    assert_eq!(body["error"]["code"], "validation_failed");
+    let fields = body["error"]["details"]["fields"].as_array().unwrap();
+    assert!(fields.iter().any(|f| f["field"] == "unitId"));
+
+    // The contract's terms must be untouched by the rejected request.
+    let get_response = app
+        .clone()
+        .oneshot(request(
+            "GET",
+            &format!("/rental-contracts/{contract_id}"),
+            &token,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(json_body(get_response).await["unitId"], unit_id);
 }
 
 #[tokio::test]

@@ -131,6 +131,7 @@ export function StepContractTenants({
                       <SelectInput
                         label="Osoba"
                         hint={tenantErrors?.personId?.message}
+                        aria-invalid={tenantErrors?.personId ? true : undefined}
                         {...register(`tenants.${index}.personId`)}
                       >
                         <option value="">Vyberte osobu…</option>

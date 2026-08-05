@@ -585,6 +585,12 @@ pub enum UpdateContractError {
     /// The contract's unit's parent property is archived.
     #[error("parent property is archived")]
     PropertyArchived,
+    /// The request's `unit_id` does not match the contract's actual unit —
+    /// a unit reassignment is not supported by this endpoint (see
+    /// [`update`]'s doc comment), so a mismatch is rejected outright rather
+    /// than silently ignored.
+    #[error("unit_id does not match the contract's actual unit")]
+    UnitMismatch,
     #[error("contract period conflicts with another contract on this unit")]
     PeriodConflict,
     #[error(transparent)]
@@ -593,12 +599,18 @@ pub enum UpdateContractError {
 
 /// Updates a confirmed contract's own metadata and financial terms
 /// (contract number, dates, rent, currency, due day, deposit, note) —
-/// never `workspace_id`, `unit_id`, `id`, `status`, or timestamps.
-/// Reassigning parties is out of scope for this first implementation (see
-/// `CLAUDE.md`); cancel/terminate are the only supported status changes,
-/// via [`cancel`]/[`terminate`]. Returns `Ok(None)` if the contract does
-/// not exist in this workspace. Any date change is re-checked against the
-/// same overlap-prevention exclusion constraint as creation.
+/// never `workspace_id`, `id`, `status`, or timestamps, and never `unit_id`
+/// either: `contract.unit_id` must match the contract's actual unit or the
+/// whole update is rejected with [`UpdateContractError::UnitMismatch`]
+/// rather than the mismatch being silently ignored (`ContractInput`
+/// requires the field on the wire for symmetry with contract creation, but
+/// this endpoint does not support reassigning a contract to a different
+/// unit). Reassigning parties is out of scope for this first
+/// implementation (see `CLAUDE.md`); cancel/terminate are the only
+/// supported status changes, via [`cancel`]/[`terminate`]. Returns
+/// `Ok(None)` if the contract does not exist in this workspace. Any date
+/// change is re-checked against the same overlap-prevention exclusion
+/// constraint as creation.
 ///
 /// The contract's unit (and its parent property) must still be active,
 /// checked and locked `FOR SHARE` inside this same transaction — the same
@@ -628,6 +640,9 @@ pub async fn update(
     };
     if current_status != "confirmed" {
         return Err(UpdateContractError::InvalidTransition);
+    }
+    if contract.unit_id != unit_id {
+        return Err(UpdateContractError::UnitMismatch);
     }
 
     let unit_row = lock_and_check_unit_and_property(&mut tx, unit_id, workspace_id).await?;

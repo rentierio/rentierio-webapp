@@ -139,6 +139,37 @@ describe("UnitDetailPage", () => {
     expect(screen.getByRole("heading", { name: "Historie smluv" })).toBeInTheDocument();
   });
 
+  it("shows a contract terminated ahead of its planned end as still-current occupancy, not vacant", async () => {
+    // derive_temporal_state always reports "terminated" for a terminated
+    // contract regardless of whether terminatedOn has passed — the page
+    // must still treat it as current occupancy until that date, matching
+    // the people list and the archive-blocking rule.
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/units/${UNIT_ID}`]: { GET: () => jsonResponse(unitSummary()) },
+      [`${API_BASE_PATH}/units/${UNIT_ID}/rental-contracts`]: {
+        GET: () =>
+          jsonResponse({
+            contracts: [
+              contractSummary({
+                status: "terminated",
+                temporalState: "terminated",
+                startsOn: "2020-01-01",
+                terminatedOn: "2099-12-31",
+              }),
+            ],
+          }),
+      },
+    });
+
+    renderApp(`/app/units/${UNIT_ID}`);
+
+    await screen.findByRole("heading", { name: "Byt 1" });
+    expect(await screen.findByText("Jan Novák")).toBeInTheDocument();
+    expect(screen.queryByText("Jednotka je volná")).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Historie smluv" })).not.toBeInTheDocument();
+  });
+
   it("never claims a unit is vacant when its contract history fails to load", async () => {
     fetchSpy = mockFetchRoutesByMethod({
       ...baseAuthHandlers(),

@@ -48,6 +48,7 @@ export function ContractTermsForm({
         <TextInput
           label="Číslo smlouvy (nepovinné)"
           hint={errors.contractNumber?.message}
+          aria-invalid={errors.contractNumber ? true : undefined}
           {...register("contractNumber")}
         />
         <TextInput

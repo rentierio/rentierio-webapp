@@ -38,8 +38,8 @@ export type TenantDraft =
  * form's path typing for `register`/`useFieldArray` does not reliably
  * support a discriminated union inside an array (a field only present on
  * one variant can't be given a single resolvable path type), so the form
- * itself operates on this flat shape and `formRowsToTenantDrafts`/
- * `tenantDraftsToFormRows` convert at the boundary.
+ * itself operates on this flat shape and `formRowsToTenantDrafts` converts
+ * to the real `TenantDraft` shape only at submission time.
  */
 export interface TenantFormRow {
   type: "existing" | "new";
@@ -50,24 +50,6 @@ export interface TenantFormRow {
 
 export function blankTenantFormRow(isPrimaryContact: boolean): TenantFormRow {
   return { type: "new", personId: "", person: BLANK_PERSON_DRAFT, isPrimaryContact };
-}
-
-export function tenantDraftsToFormRows(tenants: TenantDraft[]): TenantFormRow[] {
-  return tenants.map((tenant) =>
-    tenant.type === "existing"
-      ? {
-          type: "existing",
-          personId: tenant.personId,
-          person: BLANK_PERSON_DRAFT,
-          isPrimaryContact: tenant.isPrimaryContact,
-        }
-      : {
-          type: "new",
-          personId: "",
-          person: tenant.person,
-          isPrimaryContact: tenant.isPrimaryContact,
-        },
-  );
 }
 
 export function formRowsToTenantDrafts(rows: TenantFormRow[]): TenantDraft[] {

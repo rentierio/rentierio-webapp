@@ -315,4 +315,24 @@ describe("ContractEditPage", () => {
     ).toBeInTheDocument();
     expect(router.state.location.pathname).toBe(`/app/contracts/${CONTRACT_ID}/edit`);
   });
+
+  it("surfaces a specific Czech message when the contract's status changed underneath it", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: {
+        GET: () => jsonResponse(contractSummary()),
+        PATCH: () =>
+          jsonResponse({ error: { code: "invalid_contract_transition", message: "not confirmed" } }, 409),
+      },
+    });
+    const user = userEvent.setup();
+    renderApp(`/app/contracts/${CONTRACT_ID}/edit`);
+
+    await screen.findByLabelText("Měsíční nájemné (Kč)");
+    await user.click(screen.getByRole("button", { name: "Uložit změny" }));
+
+    expect(
+      await screen.findByText("Tuto smlouvu již nelze upravit — její stav se mezitím změnil."),
+    ).toBeInTheDocument();
+  });
 });

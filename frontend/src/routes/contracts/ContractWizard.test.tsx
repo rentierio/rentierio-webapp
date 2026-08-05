@@ -107,6 +107,17 @@ function baseAuthHandlers() {
   };
 }
 
+async function fillNewTenantStep(
+  user: ReturnType<typeof userEvent.setup>,
+  firstName: string,
+  lastName: string,
+) {
+  await screen.findByRole("heading", { name: "Nájemníci" });
+  await user.type(screen.getByLabelText("Jméno"), firstName);
+  await user.type(screen.getByLabelText("Příjmení"), lastName);
+  await user.click(screen.getByRole("button", { name: "Pokračovat" }));
+}
+
 async function fillPeriodStep(user: ReturnType<typeof userEvent.setup>, startsOn = "2027-01-01") {
   await screen.findByRole("heading", { name: "Doba nájmu" });
   // `userEvent.type` simulates individual keystrokes, which a native
@@ -184,6 +195,74 @@ describe("NewUnitContractPage (pre-scoped to a unit)", () => {
     await user.click(screen.getByRole("button", { name: "Pokračovat" }));
 
     expect(await screen.findByText("Přidejte alespoň jednoho nájemníka.")).toBeInTheDocument();
+  });
+
+  it("requires a primary contact once the only primary tenant row is removed", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/units/${UNIT_ID}`]: { GET: () => jsonResponse(unitSummary()) },
+      [`${API_BASE_PATH}/properties/${PROPERTY_ID}`]: { GET: () => jsonResponse(propertyDetail()) },
+    });
+    const user = userEvent.setup();
+    renderApp(`/app/units/${UNIT_ID}/contracts/new`);
+
+    await screen.findByRole("heading", { name: "Nájemníci" });
+    // The wizard's default first row is the primary contact — add a
+    // second row (not primary) and remove the first, leaving a party
+    // list with no primary contact at all.
+    await user.click(screen.getByRole("button", { name: "Přidat nájemníka" }));
+    await user.type(screen.getAllByLabelText("Jméno")[1] as HTMLElement, "Druhý");
+    await user.type(screen.getAllByLabelText("Příjmení")[1] as HTMLElement, "Nájemník");
+    await user.click(screen.getByRole("button", { name: "Odebrat nájemníka 1" }));
+    await user.click(screen.getByRole("button", { name: "Pokračovat" }));
+
+    expect(await screen.findByText("Označte hlavní kontaktní osobu.")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Doba nájmu" })).not.toBeInTheDocument();
+  });
+
+  it("rejects selecting the same existing person for two tenant rows", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/units/${UNIT_ID}`]: { GET: () => jsonResponse(unitSummary()) },
+      [`${API_BASE_PATH}/properties/${PROPERTY_ID}`]: { GET: () => jsonResponse(propertyDetail()) },
+      [`${API_BASE_PATH}/people?status=active`]: {
+        GET: () =>
+          jsonResponse({
+            people: [
+              {
+                id: PERSON_ID,
+                firstName: "Jan",
+                lastName: "Novák",
+                email: null,
+                phone: null,
+                status: "active",
+                currentPropertyName: null,
+                currentUnitName: null,
+              },
+            ],
+          }),
+      },
+    });
+    const user = userEvent.setup();
+    renderApp(`/app/units/${UNIT_ID}/contracts/new`);
+
+    await screen.findByRole("heading", { name: "Nájemníci" });
+    await user.click(screen.getByLabelText("Existující osoba"));
+    await screen.findByRole("option", { name: "Jan Novák" });
+    await user.selectOptions(screen.getByLabelText("Osoba"), PERSON_ID);
+
+    await user.click(screen.getByRole("button", { name: "Přidat nájemníka" }));
+    const sourceRadios = screen.getAllByLabelText("Existující osoba");
+    await user.click(sourceRadios[1] as HTMLElement);
+    const personSelects = screen.getAllByLabelText("Osoba");
+    await user.selectOptions(personSelects[1] as HTMLElement, PERSON_ID);
+
+    await user.click(screen.getByRole("button", { name: "Pokračovat" }));
+
+    expect(
+      await screen.findByText("Tato osoba je již mezi nájemníky vybrána."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Doba nájmu" })).not.toBeInTheDocument();
   });
 
   it("shows an error and does not advance when the unit is archived", async () => {
@@ -295,5 +374,54 @@ describe("NewContractPage (standalone)", () => {
     expect(
       screen.getByText("Zvolené období se překrývá s jinou smlouvou na této jednotce."),
     ).toBeInTheDocument();
+  });
+
+  it("maps a server-side validation error for the financial terms back to the financial step", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/units/${UNIT_ID}`]: { GET: () => jsonResponse(unitSummary()) },
+      [`${API_BASE_PATH}/properties/${PROPERTY_ID}`]: { GET: () => jsonResponse(propertyDetail()) },
+      [`${API_BASE_PATH}/rental-contracts`]: {
+        POST: () =>
+          jsonResponse(
+            {
+              error: {
+                code: "validation_failed",
+                message: "The request contains invalid fields.",
+                details: {
+                  fields: [
+                    {
+                      field: "monthlyRentAmountMinor",
+                      code: "out_of_range",
+                      message: "monthlyRentAmountMinor must be a positive amount.",
+                    },
+                  ],
+                },
+              },
+            },
+            400,
+          ),
+      },
+    });
+    const user = userEvent.setup();
+    renderApp(`/app/units/${UNIT_ID}/contracts/new`);
+
+    await fillNewTenantStep(user, "Jan", "Novák");
+    await fillPeriodStep(user);
+    await fillFinancialStep(user);
+
+    await screen.findByRole("heading", { name: "Kontrola a uložení" });
+    await user.click(screen.getByRole("button", { name: "Uložit smlouvu" }));
+
+    // The invalid field belongs to the financial step, not the review step
+    // it was submitted from, and the already-entered tenant/period data
+    // must not be reset.
+    await screen.findByRole("heading", { name: "Finanční podmínky" });
+    expect(screen.getByText("Uložení se nezdařilo")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Zpět" }));
+    await screen.findByRole("heading", { name: "Doba nájmu" });
+    await user.click(screen.getByRole("button", { name: "Zpět" }));
+    await screen.findByRole("heading", { name: "Nájemníci" });
+    expect(screen.getByLabelText("Jméno")).toHaveValue("Jan");
   });
 });

@@ -372,11 +372,17 @@ pub struct NewContractParty {
     pub is_primary_contact: bool,
 }
 
-/// Validate a contract's full party list: at least one party, exactly one
-/// primary contact, and no person referenced more than once. This only
-/// checks the shape of the request — cross-workspace/archived-person
-/// checks happen in the `db` layer, which has the data to check them
-/// against.
+/// A generous upper bound on how many parties a single contract can have —
+/// far beyond any real household, just a sanity ceiling against a request
+/// that would otherwise insert an unbounded number of rows (and hold the
+/// unit/property locks in `create_with_parties`) in one transaction.
+pub const MAX_PARTIES: usize = 20;
+
+/// Validate a contract's full party list: at least one party, at most
+/// [`MAX_PARTIES`], exactly one primary contact, and no person referenced
+/// more than once. This only checks the shape of the request —
+/// cross-workspace/archived-person checks happen in the `db` layer, which
+/// has the data to check them against.
 pub fn validate_contract_parties(parties: &[NewContractParty]) -> Result<(), Vec<FieldError>> {
     let mut errors: Vec<FieldError> = Vec::new();
 
@@ -385,6 +391,12 @@ pub fn validate_contract_parties(parties: &[NewContractParty]) -> Result<(), Vec
             "parties",
             "required",
             "At least one tenant is required.",
+        ));
+    } else if parties.len() > MAX_PARTIES {
+        errors.push(FieldError::new(
+            "parties",
+            "too_many",
+            format!("A contract may have at most {MAX_PARTIES} parties."),
         ));
     }
 
@@ -654,6 +666,36 @@ mod tests {
         assert!(errors
             .iter()
             .any(|e| e.field == "parties" && e.code == "required"));
+    }
+
+    #[test]
+    fn rejects_more_than_the_maximum_number_of_parties() {
+        let one_primary = std::iter::once(NewContractParty {
+            person_ref: PartyPersonRef::New(0),
+            is_primary_contact: true,
+        });
+        let rest = (1..=MAX_PARTIES).map(|i| NewContractParty {
+            person_ref: PartyPersonRef::New(i),
+            is_primary_contact: false,
+        });
+        let too_many: Vec<_> = one_primary.chain(rest).collect();
+        assert_eq!(too_many.len(), MAX_PARTIES + 1);
+
+        let errors = validate_contract_parties(&too_many).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "parties" && e.code == "too_many"));
+    }
+
+    #[test]
+    fn accepts_exactly_the_maximum_number_of_parties() {
+        let parties: Vec<_> = (0..MAX_PARTIES)
+            .map(|i| NewContractParty {
+                person_ref: PartyPersonRef::New(i),
+                is_primary_contact: i == 0,
+            })
+            .collect();
+        assert!(validate_contract_parties(&parties).is_ok());
     }
 
     #[test]

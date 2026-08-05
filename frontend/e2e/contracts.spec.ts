@@ -29,6 +29,18 @@ function todayIso(): string {
   return `${year}-${month}-${day}`;
 }
 
+/** A contract terminated as of *today* still occupies the unit today (see
+ * `isCurrentlyOccupying`'s doc comment) — a test asserting vacancy right
+ * after terminating needs a date strictly in the past instead. */
+function yesterdayIso(): string {
+  const yesterday = new Date();
+  yesterday.setDate(yesterday.getDate() - 1);
+  const year = yesterday.getFullYear();
+  const month = String(yesterday.getMonth() + 1).padStart(2, "0");
+  const day = String(yesterday.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
 /** The main nav lives in the always-visible desktop sidebar, but behind a
  * disclosure toggle on a mobile viewport — clicking it first only when
  * it's actually present lets every helper below work unmodified in both
@@ -277,6 +289,10 @@ test.describe("rental contracts", () => {
 
     await page.getByRole("button", { name: "Ukončit" }).click();
     await page.getByRole("heading", { name: "Ukončit smlouvu?" }).waitFor();
+    // A contract terminated as of today still occupies the unit today (the
+    // tenant hasn't moved out yet) — set the date to yesterday so the
+    // "vacant again" assertion below reflects an actually-past move-out.
+    await page.getByLabel("Datum ukončení nájmu").fill(yesterdayIso());
     await page.getByRole("button", { name: "Ukončit smlouvu" }).click();
     await expect(page.getByText("Předčasně ukončená")).toBeVisible();
 
@@ -286,6 +302,43 @@ test.describe("rental contracts", () => {
     await page.getByRole("link", { name: "Dům Ukončení" }).click();
     await openUnitDetail(page, "Byt 1");
     await expect(page.getByText("Jednotka je volná")).toBeVisible();
+  });
+
+  test("a contract terminated ahead of a future date still shows as current occupancy", async ({
+    page,
+  }) => {
+    const email = uniqueTestEmail("contracts-terminate-future");
+    await provisionUser(email, "E2E Terminate Future Workspace");
+    await loginViaMagicLink(page, email);
+
+    await createPropertyWithUnit(page, "Dům Výpověď", "Byt 1");
+    await openUnitDetail(page, "Byt 1");
+    await page.getByRole("link", { name: "Sjednat smlouvu" }).click();
+    await fillNewTenantStep(page, "Alena", "Veselá");
+    await fillPeriodStep(page, "2020-01-01", { indefinite: true });
+    await fillFinancialStepAndReview(page, "10000");
+    await page.getByRole("button", { name: "Uložit smlouvu" }).click();
+    await page.getByRole("heading", { name: "Dům Výpověď · Byt 1" }).waitFor({ timeout: 10_000 });
+
+    // Notice given today, effective at a clearly future date — the tenant
+    // is still living there for now.
+    await page.getByRole("button", { name: "Ukončit" }).click();
+    const terminateDialog = page.getByRole("dialog", { name: "Ukončit smlouvu?" });
+    await terminateDialog.waitFor();
+    await terminateDialog.getByLabel("Datum ukončení nájmu").fill("2099-12-31");
+    await terminateDialog.getByRole("button", { name: "Ukončit smlouvu" }).click();
+    await expect(page.getByText("Předčasně ukončená")).toBeVisible();
+
+    await clickNavLink(page, "Nemovitosti");
+    await page.getByRole("link", { name: "Dům Výpověď" }).click();
+    await openUnitDetail(page, "Byt 1");
+    await expect(page.getByText("Alena Veselá")).toBeVisible();
+    await expect(page.getByText("Jednotka je volná")).not.toBeVisible();
+
+    // The people list must agree: this person's current unit still shows.
+    await clickNavLink(page, "Nájemníci");
+    await page.getByRole("heading", { level: 1, name: "Nájemníci" }).waitFor();
+    await expect(page.getByText("Dům Výpověď · Byt 1")).toBeVisible();
   });
 
   test("an archived person is excluded from the existing-tenant selector", async ({ page }) => {

@@ -11,8 +11,8 @@ export const PERSON_STATUS_TONES: Record<PersonStatus, StatusTone> = {
   archived: "neutral",
 };
 
-/** Mirrors `domain::person::display_name` — kept in sync manually since
- * this is presentation-only, never the source of truth. */
+/** A person's full display name ("First Last"), used wherever a compact
+ * human-readable label is needed (contract party lists, selectors). */
 export function personDisplayName(person: { firstName: string; lastName: string }): string {
   return `${person.firstName} ${person.lastName}`;
 }
