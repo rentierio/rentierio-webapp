@@ -47,6 +47,25 @@ export function mockFetchRoutes(
   });
 }
 
+/**
+ * Like `mockFetchRoutes`, but handlers are keyed by URL *and* HTTP method —
+ * needed by pages that GET and mutate (PATCH/POST) the same URL, which a
+ * plain per-URL handler can't tell apart.
+ */
+export function mockFetchRoutesByMethod(
+  handlers: Record<string, Partial<Record<string, () => Response>>>,
+): ReturnType<typeof vi.spyOn> {
+  return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = requestUrl(input);
+    const method = (init?.method ?? "GET").toUpperCase();
+    const handler = handlers[url]?.[method];
+    if (!handler) {
+      throw new Error(`Unmocked fetch call to ${method} ${url}`);
+    }
+    return handler();
+  });
+}
+
 /** The `/api/auth/refresh` handler for a visitor with no valid session. */
 export function unauthenticatedRefreshHandlers(): Record<string, () => Response> {
   return {

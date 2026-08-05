@@ -57,13 +57,16 @@ export function PropertyWizardPage() {
     newCount: number;
   } | null>(null);
   const [showCancelConfirm, setShowCancelConfirm] = useState(false);
-
-  // A simple, practical approximation of "has the user entered anything
-  // worth not losing": once they've moved past the first step, or already
-  // have a unit configured, warn before leaving. Persistent drafts are
-  // explicitly out of scope for this PR — this is only a warning, not a
-  // recovery mechanism, and never writes to storage.
-  const hasUnsavedChanges = step > 0 || units.length > 0;
+  // Set once the first step is successfully submitted (which requires a
+  // non-blank name) and never cleared — tracks "has the user entered
+  // anything worth not losing" across the whole session, independent of
+  // which step they've since navigated back to. Deriving this from the
+  // *current* step index instead would wrongly read as "nothing to lose"
+  // after going back to step 0. Persistent drafts are explicitly out of
+  // scope for this PR — this is only a warning, not a recovery mechanism,
+  // and never writes to storage.
+  const [hasEnteredData, setHasEnteredData] = useState(false);
+  const hasUnsavedChanges = hasEnteredData || units.length > 0;
 
   useEffect(() => {
     if (!hasUnsavedChanges) {
@@ -88,6 +91,7 @@ export function PropertyWizardPage() {
 
   function handleBasicInfoNext(values: BasicInfoValues) {
     setBasicInfo(values);
+    setHasEnteredData(true);
     setStep(1);
   }
 

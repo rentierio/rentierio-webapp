@@ -28,10 +28,24 @@ export function Dialog({ open, onClose, title, children, className }: DialogProp
     if (!node) {
       return;
     }
+    // jsdom (used by Vitest component tests) does not implement
+    // `showModal()`/`close()` as of this writing, only the plain `open`
+    // attribute reflection — fall back to toggling that directly so tests
+    // can still find and interact with the dialog. Every real browser
+    // (including Playwright's Chromium) takes the branches above instead,
+    // getting the genuine focus trap.
     if (open && !node.open) {
-      node.showModal();
+      if (typeof node.showModal === "function") {
+        node.showModal();
+      } else {
+        node.setAttribute("open", "");
+      }
     } else if (!open && node.open) {
-      node.close();
+      if (typeof node.close === "function") {
+        node.close();
+      } else {
+        node.removeAttribute("open");
+      }
     }
   }, [open]);
 
