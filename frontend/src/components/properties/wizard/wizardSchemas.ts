@@ -31,17 +31,45 @@ export const addressSchema = z.object({
     .regex(/^[A-Za-z]{2}$/, "Kód země musí obsahovat pouze písmena."),
 });
 
+// Mirrors crates/domain/src/unit.rs's FLOOR_NUMBER_MIN/MAX and
+// AREA_M2_MIN/MAX — kept in sync manually since this schema is UX-only,
+// never authoritative (see the file-level comment above). Values outside
+// these bounds already come back from the API as a field-level
+// `validation_failed` error; catching them here just avoids a pointless
+// round trip.
+const FLOOR_NUMBER_MIN = -20;
+const FLOOR_NUMBER_MAX = 300;
+const AREA_M2_MAX = 100_000;
+
 // Integer only — a decimal like "2,5" must be rejected here rather than
 // silently truncated by parseInt() later (see wizardModel.ts's
 // toUnitInput), which would otherwise save a different floor than typed.
 const optionalIntegerString = (message: string) =>
-  z.string().refine((value) => value.trim() === "" || /^-?\d+$/.test(value.trim()), message);
+  z
+    .string()
+    .refine((value) => value.trim() === "" || /^-?\d+$/.test(value.trim()), message)
+    .refine((value) => {
+      const trimmed = value.trim();
+      if (trimmed === "" || !/^-?\d+$/.test(trimmed)) {
+        return true; // already reported by the format refinement above
+      }
+      const parsed = Number(trimmed);
+      return parsed >= FLOOR_NUMBER_MIN && parsed <= FLOOR_NUMBER_MAX;
+    }, `Zadejte číslo patra od ${FLOOR_NUMBER_MIN} do ${FLOOR_NUMBER_MAX}.`);
 
 // Positive decimal only — no leading minus sign, unlike floor number.
 const optionalPositiveDecimalString = (message: string) =>
   z
     .string()
-    .refine((value) => value.trim() === "" || /^\d+([.,]\d+)?$/.test(value.trim()), message);
+    .refine((value) => value.trim() === "" || /^\d+([.,]\d+)?$/.test(value.trim()), message)
+    .refine((value) => {
+      const trimmed = value.trim();
+      if (trimmed === "" || !/^\d+([.,]\d+)?$/.test(trimmed)) {
+        return true; // already reported by the format refinement above
+      }
+      const parsed = Number(trimmed.replace(",", "."));
+      return parsed > 0 && parsed <= AREA_M2_MAX;
+    }, `Zadejte kladné číslo nejvýše ${AREA_M2_MAX} m².`);
 
 export const unitDraftSchema = z.object({
   name: z.string().trim().min(1, "Zadejte název jednotky.").max(150, "Název může mít nejvýše 150 znaků."),
