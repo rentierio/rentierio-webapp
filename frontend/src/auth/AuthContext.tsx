@@ -1,6 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
+import { useQueryClient } from "@tanstack/react-query";
+
 import type { CurrentUser, CurrentWorkspace } from "@/api/auth";
 import {
   fetchCurrentUser,
@@ -50,6 +52,7 @@ const INITIAL_STATE: AuthState = { status: "loading", user: null, workspace: nul
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<AuthState>(INITIAL_STATE);
+  const queryClient = useQueryClient();
 
   // The access token is deliberately never part of React state: it must
   // never trigger a re-render diff that could end up serialized anywhere,
@@ -73,7 +76,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const clearSession = useCallback(() => {
     accessTokenRef.current = null;
     setState({ status: "unauthenticated", user: null, workspace: null });
-  }, []);
+    // Query keys carry no workspace identity, so a stale cache would
+    // otherwise keep serving the previous session's workspace data (e.g.
+    // properties/units) for an instant after a different user logs in on
+    // the same browser tab.
+    queryClient.clear();
+  }, [queryClient]);
 
   const performRefresh = useCallback(async (): Promise<SessionRefreshResult> => {
     if (refreshPromiseRef.current) {
