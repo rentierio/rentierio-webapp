@@ -23,6 +23,12 @@ pub const FLOOR_NUMBER_MAX: i32 = 300;
 pub const AREA_M2_MIN: f64 = 0.0;
 pub const AREA_M2_MAX: f64 = 100_000.0;
 
+/// Upper bound on how many units a single property-creation request may
+/// include. The frontend wizard already enforces this as a UX constraint
+/// (`MAX_WIZARD_UNIT_COUNT`); this is the authoritative copy, since the
+/// wizard's Zod schema is UX-only.
+pub const MAX_UNITS_PER_CREATE_REQUEST: usize = 100;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("unsupported unit status")]
 pub struct UnitStatusParseError;

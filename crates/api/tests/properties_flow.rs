@@ -229,6 +229,41 @@ async fn rejects_an_invalid_property_with_field_level_details() {
 
 #[tokio::test]
 #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn rejects_a_creation_request_over_the_units_cap_without_persisting_anything() {
+    let (app, state) = test_app().await;
+    let (workspace_id, token) = provision_workspace(&state, "create-too-many-units").await;
+
+    let units: Vec<Value> = (0..=domain::unit::MAX_UNITS_PER_CREATE_REQUEST)
+        .map(|i| sample_unit_payload(&format!("Byt {i}"), 0))
+        .collect();
+
+    let response = create_property(
+        &app,
+        &token,
+        sample_property_payload("Too Many Units House"),
+        json!(units),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = json_body(response).await;
+    assert_eq!(body["error"]["code"], "validation_failed");
+    let fields: Vec<String> = body["error"]["details"]["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["field"].as_str().unwrap().to_string())
+        .collect();
+    assert!(fields.contains(&"units".to_string()));
+
+    let properties = db::properties::list_active_for_workspace(&state.db_pool, workspace_id)
+        .await
+        .unwrap();
+    assert!(properties.is_empty());
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
 async fn rejects_an_invalid_unit_with_an_indexed_field_path() {
     let (app, state) = test_app().await;
     let (_workspace_id, token) = provision_workspace(&state, "create-invalid-unit").await;

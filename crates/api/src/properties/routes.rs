@@ -290,6 +290,18 @@ pub async fn create_property(
 ) -> Result<(StatusCode, Json<PropertyDetailResponse>), ApiError> {
     let mut errors: Vec<FieldError> = Vec::new();
 
+    if body.units.len() > domain::unit::MAX_UNITS_PER_CREATE_REQUEST {
+        errors.push(FieldError::new(
+            "units",
+            "too_many_units",
+            format!(
+                "A property may be created with at most {} units at a time.",
+                domain::unit::MAX_UNITS_PER_CREATE_REQUEST
+            ),
+        ));
+        return Err(ApiError::ValidationFailed(errors));
+    }
+
     let validated_property = match domain::property::validate_new_property(body.property.into()) {
         Ok(property) => Some(property),
         Err(field_errors) => {
