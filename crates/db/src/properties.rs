@@ -149,8 +149,9 @@ pub async fn find_by_id_and_workspace(
     .await
 }
 
-/// Partial update of a property's own fields — never `workspace_id`, `id`,
-/// timestamps, or `status` (status changes only go through [`archive`]).
+/// Replaces a property's own fields — every field is required by the
+/// caller, never `workspace_id`, `id`, timestamps, or `status` (status
+/// changes only go through [`archive`]).
 /// Returns `Ok(None)` if the property does not exist in this workspace, or
 /// if it is archived — archived properties are read-only history and
 /// cannot be edited back to life.

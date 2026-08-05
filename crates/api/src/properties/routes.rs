@@ -553,6 +553,11 @@ pub async fn get_unit(
 // PATCH /units/:unit_id
 // ---------------------------------------------------------------------
 
+/// Replaces a unit's own editable fields — every field is required in the
+/// body, same as `POST /properties/:property_id/units`; there is no
+/// field-level partial update despite the HTTP method. Workspace,
+/// property, id, timestamps, and status are never accepted here — status
+/// changes only go through `POST /units/:unit_id/archive`.
 pub async fn update_unit(
     State(state): State<AppState>,
     ctx: AuthContext,

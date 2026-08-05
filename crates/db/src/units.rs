@@ -183,11 +183,12 @@ pub async fn count_archived_for_property(
     .await
 }
 
-/// Partial update of a unit's own fields — never `workspace_id`,
-/// `property_id`, `id`, timestamps, or `status` (status changes only go
-/// through [`archive`]). Returns `Ok(None)` if the unit does not exist in
-/// this workspace, or if it is archived — archived units are read-only
-/// history and cannot be edited back to life.
+/// Replaces a unit's own fields — every field is required by the caller,
+/// never `workspace_id`, `property_id`, `id`, timestamps, or `status`
+/// (status changes only go through [`archive`]). Returns `Ok(None)` if
+/// the unit does not exist in this workspace, or if it is archived —
+/// archived units are read-only history and cannot be edited back to
+/// life.
 pub async fn update(
     pool: &PgPool,
     id: Uuid,
