@@ -11,7 +11,12 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { PageHeading } from "@/components/ui/PageHeading";
 import { SelectInput } from "@/components/ui/SelectInput";
 import { StatusBadge } from "@/components/ui/StatusBadge";
-import { PERSON_STATUS_LABELS, PERSON_STATUS_TONES, personDisplayName } from "@/components/people/personOptions";
+import {
+  additionalCurrentUnitsPhrase,
+  PERSON_STATUS_LABELS,
+  PERSON_STATUS_TONES,
+  personDisplayName,
+} from "@/components/people/personOptions";
 
 const FILTER_OPTIONS: { value: PersonListFilter; label: string }[] = [
   { value: "active", label: "Aktivní" },
@@ -100,6 +105,9 @@ export function PeopleListPage() {
                     {person.currentUnitName
                       ? `${person.currentPropertyName} · ${person.currentUnitName}`
                       : "Zatím bez aktuální smlouvy"}
+                    {person.additionalCurrentUnitsCount > 0
+                      ? ` (${additionalCurrentUnitsPhrase(person.additionalCurrentUnitsCount)})`
+                      : null}
                   </p>
                 </Card>
               </Link>

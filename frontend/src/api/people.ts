@@ -23,6 +23,10 @@ export interface PersonSummary {
   status: PersonStatus;
   currentPropertyName: string | null;
   currentUnitName: string | null;
+  /** How many *other* units this person currently occupies beyond
+   * `currentPropertyName`/`currentUnitName` (e.g. an apartment and a
+   * separately rented garage) — `0` when there is zero or one. */
+  additionalCurrentUnitsCount: number;
 }
 
 export interface PersonDetail {

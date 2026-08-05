@@ -167,32 +167,75 @@ pub async fn update(
     .await
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum ArchivePersonError {
+    /// The person is a party on a rental contract that occupies its unit
+    /// now or will in the future — archiving them would make a current or
+    /// upcoming tenant's contact record read-only. See
+    /// `rental_contracts::person_has_current_or_future_contract`.
+    #[error("person has a current or future rental contract")]
+    HasCurrentOrFutureContract,
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+}
+
 /// Archive a person. Idempotent: archiving an already-archived person is a
 /// successful no-op returning its current (still archived) row. Archiving
 /// never removes or modifies any existing rental-contract party row —
 /// history is untouched, only future selectability changes (see
 /// [`PersonStatusFilter::Active`]'s use in the contract-creation
 /// transaction).
+///
+/// The person row is locked `FOR UPDATE` for the whole check-then-archive
+/// sequence, matching `units::archive`'s pairing with
+/// `rental_contracts::create_with_parties`'s `FOR SHARE` lock on existing
+/// persons — the two transactions serialize rather than racing.
 pub async fn archive(
     pool: &PgPool,
     id: Uuid,
     workspace_id: Uuid,
-) -> Result<Option<Person>, sqlx::Error> {
-    let newly_archived = sqlx::query_as::<_, Person>(&format!(
+) -> Result<Option<Person>, ArchivePersonError> {
+    let mut tx = pool.begin().await?;
+
+    let existing = sqlx::query_as::<_, Person>(&format!(
+        "SELECT {PERSON_COLUMNS} FROM persons WHERE id = $1 AND workspace_id = $2 FOR UPDATE"
+    ))
+    .bind(id)
+    .bind(workspace_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some(existing) = existing else {
+        return Ok(None);
+    };
+
+    if existing.status != "active" {
+        tx.commit().await?;
+        return Ok(Some(existing));
+    }
+
+    if crate::rental_contracts::person_has_current_or_future_contract(
+        &mut *tx,
+        existing.id,
+        workspace_id,
+    )
+    .await?
+    {
+        return Err(ArchivePersonError::HasCurrentOrFutureContract);
+    }
+
+    let archived = sqlx::query_as::<_, Person>(&format!(
         "UPDATE persons SET status = 'archived', updated_at = now()
-         WHERE id = $1 AND workspace_id = $2 AND status = 'active'
+         WHERE id = $1 AND workspace_id = $2
          RETURNING {PERSON_COLUMNS}"
     ))
     .bind(id)
     .bind(workspace_id)
-    .fetch_optional(pool)
+    .fetch_one(&mut *tx)
     .await?;
 
-    if newly_archived.is_some() {
-        return Ok(newly_archived);
-    }
-
-    find_by_id_and_workspace(pool, id, workspace_id).await
+    tx.commit().await?;
+    Ok(Some(archived))
 }
 
 #[cfg(test)]
@@ -354,5 +397,86 @@ mod tests {
             .unwrap();
         assert!(all.iter().any(|p| p.id == active_person.id));
         assert!(all.iter().any(|p| p.id == to_archive.id));
+    }
+
+    async fn create_unit(pool: &PgPool, workspace_id: Uuid) -> Uuid {
+        let property = domain::property::validate_new_property(domain::property::NewProperty {
+            name: format!("Prop {}", Uuid::new_v4()),
+            street: "Testovaci".to_string(),
+            house_number: "1".to_string(),
+            address_line_2: None,
+            city: "Praha".to_string(),
+            postal_code: "10000".to_string(),
+            country_code: "CZ".to_string(),
+            note: None,
+        })
+        .unwrap();
+        let unit = domain::unit::validate_new_unit(domain::unit::NewUnit {
+            name: "Byt 1".to_string(),
+            unit_number: None,
+            unit_type: "apartment".to_string(),
+            floor_number: Some(0),
+            floor_label: None,
+            disposition: None,
+            area_m2: None,
+            note: None,
+        })
+        .unwrap();
+        let (_property, units) =
+            crate::properties::create_with_units(pool, workspace_id, &property, &[unit])
+                .await
+                .unwrap();
+        units[0].id
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn archive_rejects_a_person_with_a_current_or_future_contract() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let person = create(&pool, workspace_id, &sample_person("Nájemník"))
+            .await
+            .unwrap();
+        let unit_id = create_unit(&pool, workspace_id).await;
+        let contract = domain::rental_contract::validate_new_rental_contract(
+            domain::rental_contract::NewRentalContract {
+                unit_id,
+                contract_number: None,
+                starts_on: NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+                ends_on: None,
+                monthly_rent_amount_minor: 1_450_000,
+                currency_code: "CZK".to_string(),
+                payment_due_day: 15,
+                required_deposit_amount_minor: 2_900_000,
+                note: None,
+            },
+        )
+        .unwrap();
+        crate::rental_contracts::create_with_parties(
+            &pool,
+            workspace_id,
+            &contract,
+            &[crate::rental_contracts::PartyInput {
+                person: crate::rental_contracts::PartyPersonInput::Existing(person.id),
+                is_primary_contact: true,
+            }],
+        )
+        .await
+        .unwrap();
+
+        let result = archive(&pool, person.id, workspace_id).await;
+        assert!(matches!(
+            result,
+            Err(ArchivePersonError::HasCurrentOrFutureContract)
+        ));
+
+        let still_active = find_by_id_and_workspace(&pool, person.id, workspace_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            still_active.status, "active",
+            "a rejected archive must not change the person's status"
+        );
     }
 }

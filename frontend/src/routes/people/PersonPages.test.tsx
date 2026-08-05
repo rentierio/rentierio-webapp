@@ -22,6 +22,7 @@ function personSummary(overrides: Record<string, unknown> = {}) {
     status: "active",
     currentPropertyName: null,
     currentUnitName: null,
+    additionalCurrentUnitsCount: 0,
     ...overrides,
   };
 }
@@ -74,6 +75,29 @@ describe("PeopleListPage", () => {
 
     expect(await screen.findByText("Jana Nováková")).toBeInTheDocument();
     expect(screen.getByText("Dům Křižíkova · Byt 1")).toBeInTheDocument();
+  });
+
+  it("hints at additional concurrent units beyond the one shown", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/people?status=active`]: {
+        GET: () =>
+          jsonResponse({
+            people: [
+              personSummary({
+                currentPropertyName: "Dům Křižíkova",
+                currentUnitName: "Byt 1",
+                additionalCurrentUnitsCount: 1,
+              }),
+            ],
+          }),
+      },
+    });
+
+    renderApp("/app/people");
+
+    expect(await screen.findByText("Jana Nováková")).toBeInTheDocument();
+    expect(screen.getByText("Dům Křižíkova · Byt 1 (+1 další jednotku)")).toBeInTheDocument();
   });
 
   it("shows an empty state when there are no people yet", async () => {
@@ -201,6 +225,39 @@ describe("PersonDetailPage", () => {
     await user.click(within(dialog).getByRole("button", { name: "Archivovat" }));
 
     await waitFor(() => expect(archiveCalls).toBe(1));
+  });
+
+  it("shows a specific message when archiving a person with a current or future contract", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/people/${PERSON_ID}`]: { GET: () => jsonResponse(personDetail()) },
+      [`${API_BASE_PATH}/people/${PERSON_ID}/archive`]: {
+        POST: () =>
+          jsonResponse(
+            {
+              error: {
+                code: "person_has_current_or_future_contract",
+                message: "conflict",
+              },
+            },
+            409,
+          ),
+      },
+    });
+    const user = userEvent.setup();
+
+    renderApp(`/app/people/${PERSON_ID}`);
+    await screen.findByRole("heading", { name: "Jana Nováková" });
+
+    await user.click(screen.getByRole("button", { name: "Archivovat osobu Jana Nováková" }));
+    const dialog = await screen.findByRole("dialog", { name: "Archivovat osobu?" });
+    await user.click(within(dialog).getByRole("button", { name: "Archivovat" }));
+
+    expect(
+      await within(dialog).findByText(
+        "Osobu nelze archivovat, dokud má aktuální nebo budoucí nájemní smlouvu.",
+      ),
+    ).toBeInTheDocument();
   });
 });
 

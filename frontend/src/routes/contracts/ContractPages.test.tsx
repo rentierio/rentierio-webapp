@@ -146,11 +146,16 @@ describe("ContractDetailPage", () => {
     expect(await screen.findByText("Tato smlouva nebyla nalezena.")).toBeInTheDocument();
   });
 
-  it("cancels a contract after confirmation", async () => {
+  it("cancels an upcoming contract after confirmation", async () => {
     let cancelCalls = 0;
     fetchSpy = mockFetchRoutesByMethod({
       ...baseAuthHandlers(),
-      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: { GET: () => jsonResponse(contractSummary()) },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: {
+        GET: () =>
+          jsonResponse(
+            contractSummary({ temporalState: "upcoming", startsOn: "2027-06-01" }),
+          ),
+      },
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/cancel`]: {
         POST: () => {
           cancelCalls += 1;
@@ -168,6 +173,21 @@ describe("ContractDetailPage", () => {
     await user.click(within(dialog).getByRole("button", { name: "Zrušit smlouvu" }));
 
     await waitFor(() => expect(cancelCalls).toBe(1));
+  });
+
+  it("hides the cancel action once a contract has already started", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: {
+        GET: () => jsonResponse(contractSummary({ temporalState: "active" })),
+      },
+    });
+
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+    await screen.findByRole("heading", { name: "Dům Křižíkova · Byt 1" });
+
+    expect(screen.queryByRole("button", { name: "Zrušit smlouvu" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Ukončit" })).toBeInTheDocument();
   });
 
   it("terminates a contract with the chosen date", async () => {

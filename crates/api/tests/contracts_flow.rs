@@ -1351,6 +1351,99 @@ async fn a_contract_terminated_before_it_started_is_not_reported_as_current_occu
     );
 }
 
+/// A person can legitimately be a tenant on more than one currently
+/// occupied unit at once (e.g. an apartment and a separately rented
+/// garage). The people list only ever shows one "current unit" per row, but
+/// `additionalCurrentUnitsCount` must still surface that a second one
+/// exists rather than silently dropping it.
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn a_person_with_two_concurrent_contracts_reports_an_additional_units_count() {
+    let (app, state) = test_app().await;
+    let (_workspace_id, token) = provision_workspace(&state, "person-concurrent-units").await;
+    let (_property_a, unit_a) = create_unit_via_http(&app, &token).await;
+    let (_property_b, unit_b) = create_unit_via_http(&app, &token).await;
+    let person_id = create_person_via_http(&app, &token, "Dual").await;
+
+    let today = Utc::now().date_naive();
+    let first = create_contract(
+        &app,
+        &token,
+        &unit_a,
+        &today.to_string(),
+        None,
+        json!([existing_tenant_party(&person_id, true)]),
+    )
+    .await;
+    assert_eq!(first.status(), StatusCode::CREATED);
+
+    let second = create_contract(
+        &app,
+        &token,
+        &unit_b,
+        &today.to_string(),
+        None,
+        json!([existing_tenant_party(&person_id, true)]),
+    )
+    .await;
+    assert_eq!(second.status(), StatusCode::CREATED);
+
+    let person_list = app
+        .clone()
+        .oneshot(request("GET", "/people", &token, None))
+        .await
+        .unwrap();
+    let people = json_body(person_list).await;
+    let person = people["people"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == person_id)
+        .unwrap();
+    assert!(person["currentUnitName"].is_string());
+    assert_eq!(person["additionalCurrentUnitsCount"], 1);
+}
+
+/// A person who is a party on a contract that currently occupies (or will
+/// occupy) a unit must not be archivable — archiving would make a current
+/// or upcoming tenant's contact record read-only, mirroring the unit/
+/// property archive-blocking rule.
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn archiving_a_person_with_a_current_or_future_contract_is_rejected() {
+    let (app, state) = test_app().await;
+    let (_workspace_id, token) = provision_workspace(&state, "person-archive-blocked").await;
+    let (_property_id, unit_id) = create_unit_via_http(&app, &token).await;
+    let person_id = create_person_via_http(&app, &token, "Tenant").await;
+
+    let created = create_contract(
+        &app,
+        &token,
+        &unit_id,
+        "2099-01-01",
+        None,
+        json!([existing_tenant_party(&person_id, true)]),
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+
+    let archive_response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            &format!("/people/{person_id}/archive"),
+            &token,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(archive_response.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        json_body(archive_response).await["error"]["code"],
+        "person_has_current_or_future_contract"
+    );
+}
+
 #[tokio::test]
 #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
 async fn a_terminated_contract_cannot_be_cancelled_and_a_cancelled_one_cannot_be_terminated() {

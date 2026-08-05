@@ -84,6 +84,9 @@ pub enum ApiError {
     /// while any of its units has a rental contract that occupies it now
     /// or will in the future.
     PropertyHasCurrentOrFutureContract,
+    /// A person cannot be archived while they are a party on a rental
+    /// contract that occupies its unit now or will in the future.
+    PersonHasCurrentOrFutureContract,
     /// A lifecycle action (cancel/terminate/update) was requested against
     /// a contract whose current status does not allow it (e.g.
     /// cancelling an already-terminated contract, or terminating a
@@ -119,6 +122,7 @@ impl ApiError {
             | ApiError::ContractPeriodConflict
             | ApiError::UnitHasCurrentOrFutureContract
             | ApiError::PropertyHasCurrentOrFutureContract
+            | ApiError::PersonHasCurrentOrFutureContract
             | ApiError::InvalidContractTransition => StatusCode::CONFLICT,
         }
     }
@@ -146,6 +150,7 @@ impl ApiError {
             ApiError::PropertyHasCurrentOrFutureContract => {
                 "property_has_current_or_future_contract"
             }
+            ApiError::PersonHasCurrentOrFutureContract => "person_has_current_or_future_contract",
             ApiError::InvalidContractTransition => "invalid_contract_transition",
             ApiError::InvalidContractParties(_) => "invalid_contract_parties",
         }
@@ -183,6 +188,9 @@ impl ApiError {
             }
             ApiError::PropertyHasCurrentOrFutureContract => {
                 "The property has a unit with a current or future rental contract and cannot be archived."
+            }
+            ApiError::PersonHasCurrentOrFutureContract => {
+                "This person has a current or future rental contract and cannot be archived."
             }
             ApiError::InvalidContractTransition => {
                 "This action is not valid for the contract's current status."
@@ -341,6 +349,7 @@ mod tests {
             ApiError::ContractPeriodConflict,
             ApiError::UnitHasCurrentOrFutureContract,
             ApiError::PropertyHasCurrentOrFutureContract,
+            ApiError::PersonHasCurrentOrFutureContract,
             ApiError::InvalidContractTransition,
             ApiError::InvalidContractParties(vec![FieldError::new(
                 "parties",
@@ -401,6 +410,10 @@ mod tests {
             (
                 ApiError::PropertyHasCurrentOrFutureContract,
                 "property_has_current_or_future_contract",
+            ),
+            (
+                ApiError::PersonHasCurrentOrFutureContract,
+                "person_has_current_or_future_contract",
             ),
             (
                 ApiError::InvalidContractTransition,

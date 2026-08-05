@@ -88,6 +88,7 @@ export function ContractDetailPage() {
 
   const contract = contractQuery.data;
   const isConfirmed = contract.status === "confirmed";
+  const canCancel = contract.temporalState === "upcoming";
   const today = todayIsoDate();
 
   return (
@@ -120,13 +121,15 @@ export function ContractDetailPage() {
               >
                 Ukončit
               </button>
-              <button
-                type="button"
-                className={buttonClasses("secondary")}
-                onClick={() => setShowCancelConfirm(true)}
-              >
-                Zrušit smlouvu
-              </button>
+              {canCancel ? (
+                <button
+                  type="button"
+                  className={buttonClasses("secondary")}
+                  onClick={() => setShowCancelConfirm(true)}
+                >
+                  Zrušit smlouvu
+                </button>
+              ) : null}
             </>
           ) : null}
         </div>

@@ -44,6 +44,12 @@ pub struct PersonSummary {
     /// list view deliberately omits (see CLAUDE.md's "People list page").
     pub current_property_name: Option<String>,
     pub current_unit_name: Option<String>,
+    /// How many *other* units this person currently occupies beyond
+    /// `current_property_name`/`current_unit_name`, e.g. an apartment and a
+    /// separately rented garage — always `0` when the person has zero or
+    /// one current unit. Kept as a count rather than a list because the
+    /// people list only ever shows one line per person.
+    pub additional_current_units_count: i64,
 }
 
 fn parse_status(status: &str) -> Result<PersonStatus, ()> {
@@ -216,6 +222,9 @@ pub async fn list_people(
                     .expect("status column always holds a value the CHECK constraint allows"),
                 current_property_name: current.map(|u| u.property_name.clone()),
                 current_unit_name: current.map(|u| u.unit_name.clone()),
+                additional_current_units_count: current
+                    .map(|u| u.current_unit_count - 1)
+                    .unwrap_or(0),
             }
         })
         .collect();
@@ -307,7 +316,12 @@ pub async fn archive_person(
 ) -> Result<Json<PersonDetailResponse>, ApiError> {
     let person = db::people::archive(&state.db_pool, person_id, ctx.workspace_id)
         .await
-        .map_err(|err| map_db_error("archiving person", err))?
+        .map_err(|err| match err {
+            db::people::ArchivePersonError::HasCurrentOrFutureContract => {
+                ApiError::PersonHasCurrentOrFutureContract
+            }
+            db::people::ArchivePersonError::Database(err) => map_db_error("archiving person", err),
+        })?
         .ok_or(ApiError::PersonNotFound)?;
 
     let contracts = load_contracts_for_person(&state, person.id, ctx.workspace_id).await?;

@@ -386,6 +386,12 @@ pub async fn create_with_parties(
 /// are computed in SQL against `CURRENT_DATE` so they scale with the
 /// database rather than requiring every row to be loaded into the
 /// application first.
+///
+/// `Current` and `Historical` use the same *effective* occupancy period as
+/// [`unit_has_current_or_future_contract`]: a `terminated` contract whose
+/// `terminated_on` hasn't passed yet (the tenant gave notice but hasn't
+/// moved out) still counts as current, not historical, even though its
+/// stored `status` already reads `terminated`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContractListFilter {
     All,
@@ -399,13 +405,14 @@ fn filter_clause(filter: ContractListFilter) -> &'static str {
     match filter {
         ContractListFilter::All => "",
         ContractListFilter::Current => {
-            "AND rc.status = 'confirmed' AND rc.starts_on <= CURRENT_DATE \
-             AND (rc.ends_on IS NULL OR rc.ends_on >= CURRENT_DATE)"
+            "AND ((rc.status = 'confirmed' AND rc.starts_on <= CURRENT_DATE \
+                   AND (rc.ends_on IS NULL OR rc.ends_on >= CURRENT_DATE)) \
+              OR (rc.status = 'terminated' AND rc.terminated_on >= CURRENT_DATE))"
         }
         ContractListFilter::Upcoming => "AND rc.status = 'confirmed' AND rc.starts_on > CURRENT_DATE",
         ContractListFilter::Historical => {
             "AND ((rc.status = 'confirmed' AND rc.ends_on IS NOT NULL AND rc.ends_on < CURRENT_DATE) \
-             OR rc.status = 'terminated')"
+              OR (rc.status = 'terminated' AND rc.terminated_on < CURRENT_DATE))"
         }
         ContractListFilter::Cancelled => "AND rc.status = 'cancelled'",
     }
@@ -526,14 +533,18 @@ pub async fn list_parties_with_person_for_contracts(
 /// still correctly blocks archival (it occupies the unit at some future
 /// point), but it must not be reported as who lives there *today*. Ordered
 /// (with `rc.id` as a final tiebreak) so a person with (legally possible, if
-/// unusual) multiple concurrent contracts deterministically reports the
-/// same one rather than whichever the query planner happened to return
-/// first.
+/// unusual) multiple concurrent contracts — e.g. a flat and a separately
+/// rented garage — deterministically reports the same one as `property_name`/
+/// `unit_name` rather than whichever the query planner happened to return
+/// first; `current_unit_count` (a `COUNT(*) OVER` window, evaluated before
+/// the `DISTINCT ON` row is picked) still reflects the true total, so a
+/// caller can show "+N more" instead of silently hiding the rest.
 #[derive(Debug, Clone, FromRow)]
 pub struct CurrentUnitForPerson {
     pub person_id: Uuid,
     pub property_name: String,
     pub unit_name: String,
+    pub current_unit_count: i64,
 }
 
 pub async fn list_current_units_for_persons(
@@ -546,7 +557,8 @@ pub async fn list_current_units_for_persons(
     }
     sqlx::query_as::<_, CurrentUnitForPerson>(
         "SELECT DISTINCT ON (rcp.person_id)
-                rcp.person_id, pr.name AS property_name, u.name AS unit_name
+                rcp.person_id, pr.name AS property_name, u.name AS unit_name,
+                COUNT(*) OVER (PARTITION BY rcp.person_id) AS current_unit_count
          FROM rental_contract_parties rcp
          JOIN rental_contracts rc ON rc.id = rcp.contract_id AND rc.workspace_id = rcp.workspace_id
          JOIN units u ON u.id = rc.unit_id AND u.workspace_id = rc.workspace_id
@@ -694,8 +706,13 @@ pub async fn update(
 #[derive(Debug, thiserror::Error)]
 pub enum CancelContractError {
     /// Cancelling an already-terminated contract makes no sense — a
-    /// terminated contract is closed history.
-    #[error("a terminated contract cannot be cancelled")]
+    /// terminated contract is closed history. A contract whose `starts_on`
+    /// has already passed is rejected for the same reason: cancelling means
+    /// the tenancy never started, so once occupancy has actually begun,
+    /// [`terminate`] is the only way to end it early — otherwise the
+    /// overlap-prevention exclusion constraint would stop protecting a
+    /// period that, in reality, was occupied.
+    #[error("a terminated or already-started contract cannot be cancelled")]
     InvalidTransition,
     #[error(transparent)]
     Database(#[from] sqlx::Error),
@@ -704,8 +721,9 @@ pub enum CancelContractError {
 /// Cancels a contract: it stops occupying its unit and is marked
 /// `cancelled`, but the row and its parties are preserved. Idempotent:
 /// cancelling an already-cancelled contract is a successful no-op.
-/// Terminated contracts cannot be cancelled (see
-/// [`CancelContractError::InvalidTransition`]).
+/// Terminated contracts, and contracts whose `starts_on` has already
+/// passed, cannot be cancelled (see
+/// [`CancelContractError::InvalidTransition`]) — use [`terminate`] instead.
 pub async fn cancel(
     pool: &PgPool,
     id: Uuid,
@@ -729,6 +747,9 @@ pub async fn cancel(
         return Ok(Some(existing));
     }
     if existing.status == "terminated" {
+        return Err(CancelContractError::InvalidTransition);
+    }
+    if existing.starts_on <= Utc::now().date_naive() {
         return Err(CancelContractError::InvalidTransition);
     }
 
@@ -871,6 +892,35 @@ pub async fn property_has_current_or_future_contract<'e, E: sqlx::PgExecutor<'e>
          )",
     )
     .bind(property_id)
+    .bind(workspace_id)
+    .fetch_one(executor)
+    .await
+}
+
+/// Whether a person is a party on a rental contract that occupies its
+/// unit now, or will in the future — used by `people::archive` to block
+/// archiving, the same rule [`unit_has_current_or_future_contract`]
+/// enforces for units. Archiving a current or upcoming tenant would leave
+/// their contact record read-only while they are still, in reality,
+/// renting from this workspace. See that function's doc comment for
+/// exactly which contracts count.
+pub async fn person_has_current_or_future_contract<'e, E: sqlx::PgExecutor<'e>>(
+    executor: E,
+    person_id: Uuid,
+    workspace_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM rental_contract_parties rcp
+             JOIN rental_contracts rc ON rc.id = rcp.contract_id AND rc.workspace_id = rcp.workspace_id
+             WHERE rcp.person_id = $1 AND rcp.workspace_id = $2
+               AND (
+                   (rc.status = 'confirmed' AND (rc.ends_on IS NULL OR rc.ends_on >= CURRENT_DATE))
+                   OR (rc.status = 'terminated' AND rc.terminated_on >= CURRENT_DATE)
+               )
+         )",
+    )
+    .bind(person_id)
     .bind(workspace_id)
     .fetch_one(executor)
     .await
@@ -1391,6 +1441,35 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn a_contract_that_has_already_started_cannot_be_cancelled() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let unit_id = create_unit(&pool, workspace_id).await;
+        let past_start = Utc::now().date_naive() - chrono::Duration::days(30);
+        let contract = sample_contract(unit_id, past_start, None);
+        let (created, _) =
+            create_with_parties(&pool, workspace_id, &contract, &one_new_tenant_party())
+                .await
+                .unwrap();
+
+        let result = cancel(&pool, created.id, workspace_id).await;
+        assert!(matches!(
+            result,
+            Err(CancelContractError::InvalidTransition)
+        ));
+
+        let still_confirmed = find_by_id_and_workspace(&pool, created.id, workspace_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            still_confirmed.status, "confirmed",
+            "a rejected cancel must not change the contract's status"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
     async fn terminate_rejects_a_date_before_the_contracts_start() {
         let pool = test_pool().await;
         let workspace_id = create_workspace(&pool).await;
@@ -1516,6 +1595,74 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn current_and_historical_filters_follow_the_effective_occupancy_period() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let today = Utc::now().date_naive();
+        let past_start = today - chrono::Duration::days(60);
+
+        // Terminated, but the effective end is still in the future: this
+        // must be reported as current, not historical (the tenant gave
+        // notice but hasn't moved out yet).
+        let still_occupying_unit = create_unit(&pool, workspace_id).await;
+        let still_occupying = sample_contract(still_occupying_unit, past_start, None);
+        let (still_occupying_created, _) = create_with_parties(
+            &pool,
+            workspace_id,
+            &still_occupying,
+            &one_new_tenant_party(),
+        )
+        .await
+        .unwrap();
+        terminate(
+            &pool,
+            still_occupying_created.id,
+            workspace_id,
+            today + chrono::Duration::days(30),
+        )
+        .await
+        .unwrap();
+
+        // Terminated with an effective end already in the past: genuinely
+        // historical.
+        let moved_out_unit = create_unit(&pool, workspace_id).await;
+        let moved_out = sample_contract(moved_out_unit, past_start, None);
+        let (moved_out_created, _) =
+            create_with_parties(&pool, workspace_id, &moved_out, &one_new_tenant_party())
+                .await
+                .unwrap();
+        terminate(
+            &pool,
+            moved_out_created.id,
+            workspace_id,
+            today - chrono::Duration::days(10),
+        )
+        .await
+        .unwrap();
+
+        let current_ids: Vec<Uuid> =
+            list_for_workspace(&pool, workspace_id, ContractListFilter::Current)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|c| c.id)
+                .collect();
+        assert!(current_ids.contains(&still_occupying_created.id));
+        assert!(!current_ids.contains(&moved_out_created.id));
+
+        let historical_ids: Vec<Uuid> =
+            list_for_workspace(&pool, workspace_id, ContractListFilter::Historical)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|c| c.id)
+                .collect();
+        assert!(!historical_ids.contains(&still_occupying_created.id));
+        assert!(historical_ids.contains(&moved_out_created.id));
     }
 
     #[tokio::test]

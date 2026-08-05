@@ -2,6 +2,7 @@ import { useState } from "react";
 
 import { Link, useParams } from "@tanstack/react-router";
 
+import { ApiRequestError } from "@/api/http";
 import { useArchivePerson } from "@/api/useArchivePerson";
 import { usePersonDetail } from "@/api/usePersonDetail";
 import { Alert } from "@/components/ui/Alert";
@@ -178,7 +179,14 @@ export function PersonDetailPage() {
           setArchiveError(null);
           archivePerson.mutate(personId, {
             onSuccess: () => setShowArchiveConfirm(false),
-            onError: () => setArchiveError("Osobu se nepodařilo archivovat."),
+            onError: (error) => {
+              setArchiveError(
+                error instanceof ApiRequestError &&
+                  error.code === "person_has_current_or_future_contract"
+                  ? "Osobu nelze archivovat, dokud má aktuální nebo budoucí nájemní smlouvu."
+                  : "Osobu se nepodařilo archivovat.",
+              );
+            },
           });
         }}
       >
