@@ -484,7 +484,7 @@ pub async fn create_contract(
     let db_parties: Vec<db::rental_contracts::PartyInput> = body
         .parties
         .iter()
-        .zip(validated_new_people.into_iter())
+        .zip(validated_new_people)
         .map(|(party, validated_new_person)| {
             let person = match party {
                 PartyInput::Existing { person_id, .. } => {
