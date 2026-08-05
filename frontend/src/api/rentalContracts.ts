@@ -1,0 +1,129 @@
+import type { AuthenticatedFetch } from "@/api/http";
+import { requestJson } from "@/api/http";
+import type { PersonInput, PersonStatus } from "@/api/people";
+
+export type ContractStatus = "confirmed" | "cancelled" | "terminated";
+export type ContractTemporalState = "upcoming" | "active" | "ended" | "terminated" | "cancelled";
+export type ContractListFilter = "all" | "current" | "upcoming" | "historical" | "cancelled";
+
+export interface PartySummary {
+  personId: string;
+  firstName: string;
+  lastName: string;
+  role: "tenant";
+  isPrimaryContact: boolean;
+  personStatus: PersonStatus;
+}
+
+export interface ContractSummary {
+  id: string;
+  propertyId: string;
+  propertyName: string;
+  unitId: string;
+  unitName: string;
+  contractNumber: string | null;
+  status: ContractStatus;
+  temporalState: ContractTemporalState;
+  startsOn: string;
+  endsOn: string | null;
+  terminatedOn: string | null;
+  monthlyRentAmountMinor: number;
+  currencyCode: string;
+  paymentDueDay: number;
+  requiredDepositAmountMinor: number;
+  note: string | null;
+  parties: PartySummary[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ContractInput {
+  unitId: string;
+  contractNumber: string | null;
+  startsOn: string;
+  endsOn: string | null;
+  monthlyRentAmountMinor: number;
+  currencyCode: string;
+  paymentDueDay: number;
+  requiredDepositAmountMinor: number;
+  note: string | null;
+}
+
+export type PartyInput =
+  | { type: "existing"; personId: string; isPrimaryContact: boolean }
+  | { type: "new"; person: PersonInput; isPrimaryContact: boolean };
+
+export interface CreateContractRequest extends ContractInput {
+  parties: PartyInput[];
+}
+
+export const contractKeys = {
+  all: ["rentalContracts"] as const,
+  lists: () => [...contractKeys.all, "list"] as const,
+  list: (filter: ContractListFilter) => [...contractKeys.lists(), filter] as const,
+  detail: (contractId: string) => [...contractKeys.all, "detail", contractId] as const,
+  forUnit: (unitId: string) => [...contractKeys.all, "unit", unitId] as const,
+};
+
+export function fetchContracts(
+  fetcher: AuthenticatedFetch,
+  filter: ContractListFilter,
+  signal?: AbortSignal,
+): Promise<{ contracts: ContractSummary[] }> {
+  return requestJson(fetcher, `/rental-contracts?filter=${filter}`, { signal });
+}
+
+export function fetchContractsForUnit(
+  fetcher: AuthenticatedFetch,
+  unitId: string,
+  signal?: AbortSignal,
+): Promise<{ contracts: ContractSummary[] }> {
+  return requestJson(fetcher, `/units/${unitId}/rental-contracts`, { signal });
+}
+
+export function fetchContractDetail(
+  fetcher: AuthenticatedFetch,
+  contractId: string,
+  signal?: AbortSignal,
+): Promise<ContractSummary> {
+  return requestJson(fetcher, `/rental-contracts/${contractId}`, { signal });
+}
+
+export function createContract(
+  fetcher: AuthenticatedFetch,
+  request: CreateContractRequest,
+): Promise<ContractSummary> {
+  return requestJson(fetcher, "/rental-contracts", {
+    method: "POST",
+    body: JSON.stringify(request),
+  });
+}
+
+export function updateContract(
+  fetcher: AuthenticatedFetch,
+  contractId: string,
+  contract: ContractInput,
+): Promise<ContractSummary> {
+  return requestJson(fetcher, `/rental-contracts/${contractId}`, {
+    method: "PATCH",
+    body: JSON.stringify(contract),
+  });
+}
+
+export function cancelContract(
+  fetcher: AuthenticatedFetch,
+  contractId: string,
+): Promise<ContractSummary> {
+  return requestJson(fetcher, `/rental-contracts/${contractId}/cancel`, { method: "POST" });
+}
+
+export function terminateContract(
+  fetcher: AuthenticatedFetch,
+  contractId: string,
+  terminatedOn: string,
+): Promise<ContractSummary> {
+  return requestJson(fetcher, `/rental-contracts/${contractId}/terminate`, {
+    method: "POST",
+    body: JSON.stringify({ terminatedOn }),
+  });
+}
