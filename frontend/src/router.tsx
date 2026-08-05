@@ -11,12 +11,22 @@ import { LoginPage } from "@/routes/LoginPage";
 import { RegisterPage } from "@/routes/RegisterPage";
 import { RootNotFound } from "@/routes/NotFoundPage";
 import { VerifyPage } from "@/routes/VerifyPage";
+import { ContractDetailPage } from "@/routes/contracts/ContractDetailPage";
+import { ContractEditPage } from "@/routes/contracts/ContractEditPage";
+import { ContractsListPage } from "@/routes/contracts/ContractsListPage";
+import { NewContractPage } from "@/routes/contracts/NewContractPage";
+import { NewUnitContractPage } from "@/routes/contracts/NewUnitContractPage";
+import { AddPersonPage } from "@/routes/people/AddPersonPage";
+import { EditPersonPage } from "@/routes/people/EditPersonPage";
+import { PeopleListPage } from "@/routes/people/PeopleListPage";
+import { PersonDetailPage } from "@/routes/people/PersonDetailPage";
 import { AddUnitPage } from "@/routes/properties/AddUnitPage";
 import { EditUnitPage } from "@/routes/properties/EditUnitPage";
 import { PropertiesListPage } from "@/routes/properties/PropertiesListPage";
 import { PropertyDetailPage } from "@/routes/properties/PropertyDetailPage";
 import { PropertyEditPage } from "@/routes/properties/PropertyEditPage";
 import { PropertyWizardPage } from "@/routes/properties/PropertyWizardPage";
+import { UnitDetailPage } from "@/routes/properties/UnitDetailPage";
 
 // Makes the live `AuthContextValue` available to every route's
 // `beforeLoad`/`loader` as `context.auth`, not just to components via the
@@ -145,6 +155,66 @@ const editUnitRoute = createRoute({
   component: EditUnitPage,
 });
 
+const unitDetailRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/units/$unitId",
+  component: UnitDetailPage,
+});
+
+const newUnitContractRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/units/$unitId/contracts/new",
+  component: NewUnitContractPage,
+});
+
+const peopleListRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/people",
+  component: PeopleListPage,
+});
+
+const addPersonRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/people/new",
+  component: AddPersonPage,
+});
+
+const personDetailRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/people/$personId",
+  component: PersonDetailPage,
+});
+
+const editPersonRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/people/$personId/edit",
+  component: EditPersonPage,
+});
+
+const contractsListRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/contracts",
+  component: ContractsListPage,
+});
+
+const newContractRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/contracts/new",
+  component: NewContractPage,
+});
+
+const contractDetailRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/contracts/$contractId",
+  component: ContractDetailPage,
+});
+
+const contractEditRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/contracts/$contractId/edit",
+  component: ContractEditPage,
+});
+
 const routeTree = rootRoute.addChildren([
   publicLayoutRoute.addChildren([
     indexRoute,
@@ -161,6 +231,16 @@ const routeTree = rootRoute.addChildren([
     propertyEditRoute,
     addUnitRoute,
     editUnitRoute,
+    newUnitContractRoute,
+    unitDetailRoute,
+    peopleListRoute,
+    addPersonRoute,
+    personDetailRoute,
+    editPersonRoute,
+    contractsListRoute,
+    newContractRoute,
+    contractDetailRoute,
+    contractEditRoute,
   ]),
 ]);
 
