@@ -17,6 +17,7 @@ import {
   TEMPORAL_STATE_TONES,
 } from "@/components/contracts/contractOptions";
 import { PERSON_STATUS_LABELS, PERSON_STATUS_TONES, personDisplayName } from "@/components/people/personOptions";
+import { formatIsoDate } from "@/lib/date";
 import { formatMoney } from "@/lib/money";
 
 export function PersonDetailPage() {
@@ -98,7 +99,9 @@ export function PersonDetailPage() {
         </div>
         <div>
           <p className="text-sm text-slate-500">Datum narození</p>
-          <p className="text-sm text-slate-900">{person.dateOfBirth ?? "—"}</p>
+          <p className="text-sm text-slate-900">
+            {person.dateOfBirth ? formatIsoDate(person.dateOfBirth) : "—"}
+          </p>
         </div>
         <div>
           <p className="text-sm text-slate-500">Adresa</p>

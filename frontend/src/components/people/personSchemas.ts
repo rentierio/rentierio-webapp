@@ -88,12 +88,21 @@ export const personDraftSchema = z
   // once the user has entered any address field, street/houseNumber/city/
   // postalCode become required together (addressLine2 stays optional).
   .superRefine((values, ctx) => {
+    // Mirrors personModel.ts's `hasAddressContent`: a country code changed
+    // away from the default also counts as "the user started entering an
+    // address" — otherwise typing only a non-CZ country code would pass
+    // this check but still get sent as an incomplete address, surfacing
+    // only as an unmapped backend validation error with no field
+    // highlighted (see AddPersonPage.tsx's generic fallback message).
+    const countryChangedFromDefault =
+      values.countryCode.trim() !== "" && values.countryCode.trim().toUpperCase() !== "CZ";
     const hasAnyAddressField =
       values.street.trim() !== "" ||
       values.houseNumber.trim() !== "" ||
       values.addressLine2.trim() !== "" ||
       values.city.trim() !== "" ||
-      values.postalCode.trim() !== "";
+      values.postalCode.trim() !== "" ||
+      countryChangedFromDefault;
     if (!hasAnyAddressField) {
       return;
     }

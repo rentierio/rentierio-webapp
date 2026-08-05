@@ -19,7 +19,17 @@ import {
   TEMPORAL_STATE_TONES,
 } from "@/components/contracts/contractOptions";
 import { TerminateContractDialog } from "@/components/contracts/TerminateContractDialog";
+import { formatIsoDate, todayIsoDate } from "@/lib/date";
 import { formatMoney } from "@/lib/money";
+
+// `field.message` on an `ApiFieldError` is English and meant for logs, not
+// end users (see http.ts's doc comment) — the only field error reachable
+// from this page is `terminatedOn`'s two codes, mapped to Czech text here
+// rather than ever showing the raw message.
+const TERMINATED_ON_ERROR_MESSAGES: Record<string, string> = {
+  before_start: "Datum ukončení nesmí předcházet datu zahájení nájmu.",
+  after_planned_end: "Datum ukončení nesmí být později než plánovaný konec nájmu.",
+};
 
 function describeActionError(error: unknown, fallback: string): string {
   if (!(error instanceof ApiRequestError)) {
@@ -29,7 +39,11 @@ function describeActionError(error: unknown, fallback: string): string {
     return "Tuto akci nelze na aktuální stav smlouvy provést.";
   }
   if (error.code === "validation_failed" && error.fields && error.fields.length > 0) {
-    return error.fields.map((field) => field.message).join(" ");
+    const terminatedOnError = error.fields.find((field) => field.field === "terminatedOn");
+    if (terminatedOnError) {
+      return TERMINATED_ON_ERROR_MESSAGES[terminatedOnError.code] ?? fallback;
+    }
+    return fallback;
   }
   return fallback;
 }
@@ -74,7 +88,7 @@ export function ContractDetailPage() {
 
   const contract = contractQuery.data;
   const isConfirmed = contract.status === "confirmed";
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayIsoDate();
 
   return (
     <div className="flex flex-col gap-6">
@@ -132,7 +146,7 @@ export function ContractDetailPage() {
         {contract.terminatedOn ? (
           <div>
             <p className="text-sm text-slate-500">Skutečné ukončení</p>
-            <p className="text-sm text-slate-900">{contract.terminatedOn}</p>
+            <p className="text-sm text-slate-900">{formatIsoDate(contract.terminatedOn)}</p>
           </div>
         ) : null}
         <div>

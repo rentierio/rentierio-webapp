@@ -9,7 +9,6 @@ import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { SelectInput } from "@/components/ui/SelectInput";
 import { PersonFields } from "@/components/people/PersonFields";
-import { BLANK_PERSON_DRAFT } from "@/components/people/personModel";
 import { personDisplayName } from "@/components/people/personOptions";
 import type { TenantFormRow } from "@/components/contracts/wizard/contractWizardModel";
 import { blankTenantFormRow } from "@/components/contracts/wizard/contractWizardModel";
@@ -37,7 +36,7 @@ export function StepContractTenants({
     resolver: zodResolver(tenantsStepSchema),
     defaultValues: { tenants: defaultValues },
   });
-  const { fields, append, remove, update } = useFieldArray({ control, name: "tenants" });
+  const { fields, append, remove } = useFieldArray({ control, name: "tenants" });
   const watchedTenants = useWatch({ control, name: "tenants" });
 
   useEffect(() => {
@@ -48,14 +47,14 @@ export function StepContractTenants({
     fields.forEach((_, i) => setValue(`tenants.${i}.isPrimaryContact`, i === index));
   }
 
+  // Only the `type` discriminant changes here — `personId` and `person`
+  // are both left as-is regardless of which side is now active, so
+  // switching back and forth (e.g. by accident) never discards what the
+  // user already typed into the side that's temporarily not shown. Only
+  // the currently-relevant field is ever read at submission time (see
+  // `formRowsToTenantDrafts`), so keeping the other one around is safe.
   function switchType(index: number, type: TenantFormRow["type"]) {
-    const current = getValues(`tenants.${index}`);
-    update(index, {
-      type,
-      personId: type === "existing" ? current.personId : "",
-      person: type === "new" ? current.person : BLANK_PERSON_DRAFT,
-      isPrimaryContact: current.isPrimaryContact,
-    });
+    setValue(`tenants.${index}.type`, type);
   }
 
   const activePeople = peopleQuery.data?.people ?? [];

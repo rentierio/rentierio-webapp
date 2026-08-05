@@ -60,8 +60,12 @@ function EditContractForm({ contract }: { contract: ContractSummary }) {
     } catch (error) {
       if (error instanceof ApiRequestError && error.code === "contract_period_conflict") {
         setSubmitError("Zvolené období se překrývá s jinou smlouvou na této jednotce.");
-      } else if (error instanceof ApiRequestError && error.fields && error.fields.length > 0) {
-        setSubmitError(error.fields.map((field) => field.message).join(" "));
+      } else if (error instanceof ApiRequestError && error.code === "validation_failed") {
+        // `field.message` is English (meant for logs, see http.ts's doc
+        // comment) — the frontend's own zod schema already catches every
+        // case the backend would reject here, so reaching this branch at
+        // all is expected to be rare; a generic Czech message is enough.
+        setSubmitError("Zkontrolujte prosím zadané údaje.");
       } else {
         setSubmitError("Změny se nepodařilo uložit.");
       }

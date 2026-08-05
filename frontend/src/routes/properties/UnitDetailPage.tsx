@@ -152,6 +152,19 @@ export function UnitDetailPage() {
       </div>
       {contractsQuery.isPending ? (
         <p className="text-sm text-slate-500">Načítáme smlouvy…</p>
+      ) : contractsQuery.isError ? (
+        <Alert tone="warning" title="Smlouvy se nepodařilo načíst.">
+          <div className="flex items-center justify-between gap-4">
+            <span>Zkuste to prosím znovu.</span>
+            <button
+              type="button"
+              className="font-medium underline"
+              onClick={() => void contractsQuery.refetch()}
+            >
+              Zkusit znovu
+            </button>
+          </div>
+        </Alert>
       ) : currentContracts.length === 0 ? (
         <EmptyState
           title="Jednotka je volná"

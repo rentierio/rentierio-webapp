@@ -12,13 +12,15 @@ const MINOR_UNITS_PER_MAJOR = 100;
 
 /**
  * Parses a decimal amount (accepts both "," and "." as the decimal
- * separator, per Czech typing conventions) into an integer count of minor
- * units. Returns `null` for anything that isn't a plain non-negative
- * decimal with at most two fractional digits — callers treat `null` as "not
- * a valid amount" (e.g. a Zod `.refine`), not as zero.
+ * separator, per Czech typing conventions, and ignores spaces used as a
+ * thousands separator — the same style the financial step's own hint text
+ * suggests, e.g. "14 500,00") into an integer count of minor units. Returns
+ * `null` for anything that isn't a plain non-negative decimal with at most
+ * two fractional digits — callers treat `null` as "not a valid amount"
+ * (e.g. a Zod `.refine`), not as zero.
  */
 export function parseMoneyToMinor(input: string): number | null {
-  const trimmed = input.trim().replace(",", ".");
+  const trimmed = input.trim().replace(/\s/g, "").replace(",", ".");
   if (!/^\d+(\.\d{1,2})?$/.test(trimmed)) {
     return null;
   }
@@ -31,7 +33,10 @@ export function parseMoneyToMinor(input: string): number | null {
 /**
  * Formats an integer count of minor units back into a "whole,fractional"
  * decimal string (e.g. `145000` -> `"1450,00"`) for display and for
- * pre-filling an edit form — the inverse of `parseMoneyToMinor`.
+ * pre-filling an edit form — the inverse of `parseMoneyToMinor`. Assumes
+ * `minor` is non-negative, which every amount this app produces always is
+ * (`parseMoneyToMinor` itself rejects a negative input, and the backend's
+ * own validation requires a non-negative rent/deposit).
  */
 export function formatMinorAsMoney(minor: number): string {
   const wholePart = Math.trunc(minor / MINOR_UNITS_PER_MAJOR);
@@ -49,7 +54,7 @@ export function formatMinorAsMoney(minor: number): string {
  */
 export function formatMoney(minor: number, currencyCode: string): string {
   const [wholePart, fractionalPart] = formatMinorAsMoney(minor).split(",");
-  const withThousands = (wholePart ?? "").replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+  const withThousands = (wholePart ?? "").replace(/\B(?=(\d{3})+(?!\d))/g, " ");
   const suffix = currencyCode === "CZK" ? "Kč" : currencyCode;
   return `${withThousands},${fractionalPart} ${suffix}`;
 }

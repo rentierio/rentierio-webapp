@@ -60,7 +60,7 @@ function EditPersonForm({ person }: { person: PersonDetail }) {
       void navigate({ to: "/app/people/$personId", params: { personId: person.id } });
     } catch (error) {
       setSubmitError(
-        error instanceof ApiRequestError
+        error instanceof ApiRequestError && error.code === "validation_failed"
           ? "Zkontrolujte prosím zadané údaje."
           : "Změny se nepodařilo uložit.",
       );
