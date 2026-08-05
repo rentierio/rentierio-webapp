@@ -170,7 +170,7 @@ jobs:
 
       # Not covered by Swatinem/rust-cache (that only caches the build
       # graph, not the global `cargo install` bin directory) — without
-      # this, both jobs that need sqlx-cli compile it from scratch on every
+      # this, every job that needs sqlx-cli would compile it from scratch on every
       # run. Keyed on the pinned version above, not the commit/lockfile, so
       # it stays a hit across runs until that version changes.
       - name: Cache sqlx-cli binary
@@ -259,7 +259,7 @@ jobs:
 
       # Not covered by Swatinem/rust-cache (that only caches the build
       # graph, not the global `cargo install` bin directory) — without
-      # this, both jobs that need sqlx-cli compile it from scratch on every
+      # this, every job that needs sqlx-cli would compile it from scratch on every
       # run. Keyed on the pinned version above, not the commit/lockfile, so
       # it stays a hit across runs until that version changes.
       - name: Cache sqlx-cli binary
@@ -359,7 +359,7 @@ jobs:
 
       # Not covered by Swatinem/rust-cache (that only caches the build
       # graph, not the global `cargo install` bin directory) — without
-      # this, both jobs that need sqlx-cli compile it from scratch on every
+      # this, every job that needs sqlx-cli would compile it from scratch on every
       # run. Keyed on the pinned version above, not the commit/lockfile, so
       # it stays a hit across runs until that version changes.
       - name: Cache sqlx-cli binary
