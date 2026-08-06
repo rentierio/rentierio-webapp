@@ -52,7 +52,15 @@ pub const CUSTOM_LABEL_MAX_LEN: usize = 100;
 /// Reuses the same day-of-month bounds as
 /// `rental_contract::{MIN,MAX}_PAYMENT_DUE_DAY` — a charge's due day is the
 /// same "day of month, 1-31" concept, just scoped to one charge rather than
-/// a whole contract's rent.
+/// a whole contract's rent. What a value of 29-31 resolves to in a shorter
+/// month is deliberately left undefined by this PR (no code here reads or
+/// interprets `due_day` at all) — deciding and documenting that calendar
+/// behavior is explicitly PR 2.4's job once a monthly-obligation engine
+/// exists to need the answer (`.agents/roadmap.md`: "Define ... due-day
+/// behavior for short months"). The range is not restricted to a
+/// same-in-every-month value (e.g. 1-28) because a due day of 30 or 31 is
+/// a real, common billing choice, the same reason
+/// `rental_contract::MAX_PAYMENT_DUE_DAY` already allows it.
 pub const MIN_DUE_DAY: i32 = 1;
 pub const MAX_DUE_DAY: i32 = 31;
 

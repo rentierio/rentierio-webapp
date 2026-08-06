@@ -30,13 +30,36 @@ CREATE TABLE recurring_charges (
     -- is already a stable, named concept and must not carry one (see
     -- domain::recurring_charge::validate_new_recurring_charge, which
     -- enforces the same rule before a row ever reaches this constraint).
-    custom_label TEXT CHECK (custom_label IS NULL OR char_length(custom_label) BETWEEN 1 AND 100),
+    -- Also requires the label to already be trimmed and non-blank —
+    -- mirroring domain::validation::normalize_optional, which trims and
+    -- treats an all-whitespace value as absent — so a row inserted outside
+    -- the normal validator (a manual script, a future repository bug)
+    -- cannot store a value the domain model couldn't have produced.
+    custom_label TEXT CHECK (
+        custom_label IS NULL
+        OR (custom_label = btrim(custom_label) AND char_length(custom_label) BETWEEN 1 AND 100)
+    ),
     amount_minor BIGINT NOT NULL CHECK (amount_minor > 0 AND amount_minor <= 10000000000),
-    currency_code TEXT NOT NULL CHECK (currency_code ~ '^[A-Z]{3}$'),
+    -- An explicit allow-list, not just a `^[A-Z]{3}$` shape check, so this
+    -- table can never hold a syntactically-valid-looking currency the
+    -- domain doesn't actually support — keep in sync with
+    -- domain::rental_contract::SUPPORTED_CURRENCY_CODES (which
+    -- domain::recurring_charge validates against directly).
+    currency_code TEXT NOT NULL CHECK (currency_code IN ('CZK', 'EUR', 'USD')),
     valid_from DATE NOT NULL,
     -- Inclusive, like rental_contracts.ends_on. NULL means this version has
     -- no planned end yet.
     valid_to DATE,
+    -- A day-of-month, 1-31, matching rental_contracts.payment_due_day's
+    -- range and the same real need (e.g. rent genuinely due on the 30th or
+    -- 31st). What a value of 29-31 resolves to in a shorter month
+    -- (calendar clamping vs. rolling into the next month vs. no charge
+    -- that month) is deliberately undefined here — no code in this PR
+    -- reads or interprets due_day at all. Deciding and documenting that
+    -- calendar behavior is explicitly PR 2.4's job (.agents/roadmap.md:
+    -- "Define partial first/last month behavior and due-day behavior for
+    -- short months"), once a monthly-obligation engine actually exists to
+    -- need the answer.
     due_day INTEGER NOT NULL CHECK (due_day BETWEEN 1 AND 31),
     participates_in_settlement BOOLEAN NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
