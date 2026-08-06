@@ -24,6 +24,7 @@ pub struct DepositTransactionRecord {
 #[derive(Debug, Clone, FromRow)]
 pub struct DepositSummary {
     pub currency_code: String,
+    pub required_deposit_amount_minor: i64,
     pub held_amount_minor: i64,
 }
 
@@ -212,6 +213,7 @@ pub async fn summary_for_contract(
 ) -> Result<Option<DepositSummary>, sqlx::Error> {
     sqlx::query_as(
         r#"SELECT currency_code,
+                  required_deposit_amount_minor,
                   COALESCE((
                     SELECT SUM(dt.amount_minor)
                     FROM deposit_transactions dt
