@@ -57,6 +57,12 @@ fn violates(err: &sqlx::Error, constraint: &str) -> bool {
 pub enum CreateChargeError {
     #[error("contract not found in workspace")]
     ContractNotFound,
+    /// A cancelled contract represents a tenancy that never started (see
+    /// `domain::rental_contract`/`rental_contracts::cancel`'s doc
+    /// comment) — it can never owe rent or any other charge, so it must
+    /// not be able to receive new ones either.
+    #[error("contract is cancelled and cannot receive new charges")]
+    ContractCancelled,
     #[error("effective period conflicts with another version of the same charge")]
     PeriodConflict,
     #[error(transparent)]
@@ -67,18 +73,40 @@ pub enum CreateChargeError {
 /// backfilled/future version whose period does not overlap any existing
 /// version of the same definition (same `contract_id`, category, and
 /// `custom_label`), enforced by
-/// `recurring_charges_no_overlapping_effective_period`. The contract
-/// itself is resolved through its `(contract_id, workspace_id)` composite
-/// foreign key rather than a separate pre-check query — a `contract_id`
-/// that does not exist in this workspace fails that constraint and maps
-/// to [`CreateChargeError::ContractNotFound`], the same cross-workspace-
-/// safe 404 (never a 403) every other resource in this codebase returns.
+/// `recurring_charges_no_overlapping_effective_period`. The contract is
+/// locked `FOR SHARE` and checked explicitly rather than relying only on
+/// the `(contract_id, workspace_id)` composite foreign key: a
+/// `contract_id` that does not exist in this workspace still maps to
+/// [`CreateChargeError::ContractNotFound`] (the same cross-workspace-safe
+/// 404, never a 403, every other resource in this codebase returns), but
+/// a contract that exists and is `cancelled` — a tenancy that never
+/// started — is rejected too
+/// ([`CreateChargeError::ContractCancelled`]), which the foreign key
+/// alone cannot express. A `confirmed` or `terminated` contract may still
+/// receive charges (including a backfilled one covering the period
+/// before termination).
 pub async fn create(
     pool: &PgPool,
     workspace_id: Uuid,
     charge: &ValidatedRecurringCharge,
 ) -> Result<RecurringCharge, CreateChargeError> {
-    sqlx::query_as::<_, RecurringCharge>(&format!(
+    let mut tx = pool.begin().await?;
+
+    let contract_status: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM rental_contracts WHERE id = $1 AND workspace_id = $2 FOR SHARE",
+    )
+    .bind(charge.contract_id)
+    .bind(workspace_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    match contract_status.as_deref() {
+        None => return Err(CreateChargeError::ContractNotFound),
+        Some("cancelled") => return Err(CreateChargeError::ContractCancelled),
+        Some(_) => {}
+    }
+
+    let created = sqlx::query_as::<_, RecurringCharge>(&format!(
         "INSERT INTO recurring_charges
              (workspace_id, contract_id, category, custom_label, amount_minor, currency_code,
               valid_from, valid_to, due_day, participates_in_settlement)
@@ -95,7 +123,7 @@ pub async fn create(
     .bind(charge.valid_to)
     .bind(charge.due_day)
     .bind(charge.participates_in_settlement)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|err| {
         if violates(&err, CONTRACT_FK_CONSTRAINT) {
@@ -105,7 +133,10 @@ pub async fn create(
         } else {
             CreateChargeError::Database(err)
         }
-    })
+    })?;
+
+    tx.commit().await?;
+    Ok(created)
 }
 
 // ---------------------------------------------------------------------
@@ -458,6 +489,32 @@ mod tests {
         // (contract_id, workspace_id) cannot match any row.
         let result = create(&pool, workspace_b, &charge).await;
         assert!(matches!(result, Err(CreateChargeError::ContractNotFound)));
+    }
+
+    /// A cancelled contract represents a tenancy that never started, so
+    /// it must never be able to receive a new charge either — the
+    /// `(contract_id, workspace_id)` foreign key alone can't express
+    /// this, since the row still exists.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn create_rejects_a_cancelled_contract() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+        crate::rental_contracts::cancel(&pool, contract_id, workspace_id)
+            .await
+            .unwrap();
+
+        let charge = sample_charge(
+            contract_id,
+            "water",
+            None,
+            25_000,
+            NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+            None,
+        );
+        let result = create(&pool, workspace_id, &charge).await;
+        assert!(matches!(result, Err(CreateChargeError::ContractCancelled)));
     }
 
     #[tokio::test]

@@ -173,6 +173,7 @@ fn map_create_charge_error(err: db::recurring_charges::CreateChargeError) -> Api
     use db::recurring_charges::CreateChargeError;
     match err {
         CreateChargeError::ContractNotFound => ApiError::ContractNotFound,
+        CreateChargeError::ContractCancelled => ApiError::ContractCancelled,
         CreateChargeError::PeriodConflict => ApiError::RecurringChargePeriodConflict,
         CreateChargeError::Database(err) => map_db_error("creating recurring charge", err),
     }

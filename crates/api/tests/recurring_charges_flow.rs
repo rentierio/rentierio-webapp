@@ -407,6 +407,41 @@ async fn create_rejects_a_period_overlapping_another_version_of_the_same_definit
     );
 }
 
+/// A cancelled contract represents a tenancy that never started, so it
+/// must never be able to receive a new charge either.
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn create_rejects_a_charge_on_a_cancelled_contract() {
+    let (app, state) = test_app().await;
+    let (_workspace, token) = provision_workspace(&state, "charges-cancelled-contract").await;
+    let contract_id = create_contract_via_http(&app, &token).await;
+
+    let cancel_response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            &format!("/rental-contracts/{contract_id}/cancel"),
+            &token,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(cancel_response.status(), StatusCode::OK);
+
+    let response = create_charge(
+        &app,
+        &token,
+        &contract_id,
+        sample_charge_payload("water", None, 25_000, "2027-01-01", None),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        json_body(response).await["error"]["code"],
+        "contract_cancelled"
+    );
+}
+
 #[tokio::test]
 #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
 async fn different_categories_and_custom_labels_never_conflict_even_overlapping() {

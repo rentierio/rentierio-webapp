@@ -112,6 +112,10 @@ pub enum ApiError {
     /// already set) — only the open version of a charge definition can be
     /// superseded or ended.
     InvalidRecurringChargeTransition,
+    /// A new recurring charge was requested against a contract that is
+    /// `cancelled` — a tenancy that never started, and so can never owe
+    /// (or receive) a charge.
+    ContractCancelled,
 }
 
 impl ApiError {
@@ -141,7 +145,8 @@ impl ApiError {
             | ApiError::PersonHasCurrentOrFutureContract
             | ApiError::InvalidContractTransition
             | ApiError::RecurringChargePeriodConflict
-            | ApiError::InvalidRecurringChargeTransition => StatusCode::CONFLICT,
+            | ApiError::InvalidRecurringChargeTransition
+            | ApiError::ContractCancelled => StatusCode::CONFLICT,
         }
     }
 
@@ -174,6 +179,7 @@ impl ApiError {
             ApiError::RecurringChargeNotFound => "recurring_charge_not_found",
             ApiError::RecurringChargePeriodConflict => "recurring_charge_period_conflict",
             ApiError::InvalidRecurringChargeTransition => "invalid_recurring_charge_transition",
+            ApiError::ContractCancelled => "contract_cancelled",
         }
     }
 
@@ -223,6 +229,9 @@ impl ApiError {
             }
             ApiError::InvalidRecurringChargeTransition => {
                 "This action is only valid for a recurring charge's currently open version."
+            }
+            ApiError::ContractCancelled => {
+                "This contract is cancelled and cannot receive new recurring charges."
             }
         }
     }
@@ -387,6 +396,7 @@ mod tests {
             ApiError::RecurringChargeNotFound,
             ApiError::RecurringChargePeriodConflict,
             ApiError::InvalidRecurringChargeTransition,
+            ApiError::ContractCancelled,
         ] {
             let message = err.message();
             for forbidden in ["sqlx", "SELECT", "panic", "/home", "postgres://"] {
@@ -462,6 +472,7 @@ mod tests {
                 ApiError::InvalidRecurringChargeTransition,
                 "invalid_recurring_charge_transition",
             ),
+            (ApiError::ContractCancelled, "contract_cancelled"),
         ] {
             let response = err.into_response();
             assert_eq!(response.status(), StatusCode::CONFLICT);
