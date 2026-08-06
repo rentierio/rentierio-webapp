@@ -71,7 +71,7 @@ pub struct DepositLedgerResponse {
     pub transactions: Vec<DepositTransactionResponse>,
 }
 
-fn field_error(field: &str, code: &str, message: &str) -> ApiError {
+fn field_error(field: &str, code: &'static str, message: &str) -> ApiError {
     ApiError::ValidationFailed(vec![FieldError::new(field, code, message)])
 }
 
