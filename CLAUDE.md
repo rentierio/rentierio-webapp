@@ -179,6 +179,13 @@ just its initial implementation:
   weaken it when touching charge creation/supersession. Different
   categories, and different `custom_label`s within `custom`, are
   independent definitions and may freely overlap.
+- **A cancelled contract can never receive a new charge.** Cancellation
+  means the tenancy never started (see `rental_contracts::cancel`'s doc
+  comment), so it can never owe rent or any other charge either —
+  `db::recurring_charges::create` locks and checks the contract's
+  status before inserting, not just its existence via the foreign key.
+  A `confirmed` or `terminated` contract can still receive charges,
+  including one backfilled for the period before termination.
 - Out of scope for this slice, do not build speculatively: the React
   management UI, and the monthly-obligation engine that would turn
   effective charges into billable monthly rows. These land in later,

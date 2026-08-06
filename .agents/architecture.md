@@ -349,6 +349,13 @@ knowing when touching this code:
   that isn't currently open (`SupersedeChargeError`/
   `EndChargeError::InvalidTransition`) — only the open version of a
   charge definition can be changed going forward.
+- **`create` checks the contract's status, not just its existence.**
+  It locks the parent contract row `FOR SHARE` inside the same
+  transaction as the insert and rejects a `cancelled` contract
+  (`CreateChargeError::ContractCancelled`) — a cancelled contract's
+  tenancy never started, so it can never owe a charge either, which the
+  `(contract_id, workspace_id)` foreign key alone can't express. A
+  `confirmed` or `terminated` contract can still receive charges.
 
 ## What not to build yet
 
