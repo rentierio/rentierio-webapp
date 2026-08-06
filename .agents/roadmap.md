@@ -124,15 +124,25 @@ was split into smaller implementation units.
 
 ## Phase 2 — Recurring charges and obligations
 
-### PR 2.1 — Charge category and recurring-charge domain
+### PR 2.1 — Charge category and recurring-charge domain (done)
 
-- Add recurring charge definitions linked to a rental contract.
-- Support rent, water, electricity, gas, heating, waste, cleaning, common-area
-  electricity, internet, and custom categories.
-- Store amount, currency, valid-from, optional valid-to, due day, and whether the
-  charge participates in settlement.
-- Decide and document the single source of truth for base rent.
-- Out of scope: API/UI and generated monthly obligations.
+- Added `domain::recurring_charge` (a `ChargeCategory` enum — rent, water,
+  electricity, gas, heating, waste, cleaning, common-area electricity,
+  internet, custom — plus validated, versioned, effective-dated charge
+  terms) and the `recurring_charges` migration, linked to a rental contract
+  by id.
+- Stores amount, currency, valid-from, optional valid-to, due day, and
+  whether the charge participates in settlement; only `custom` carries a
+  free-text label.
+- Decided and documented the single source of truth for base rent: a
+  contract's own `monthly_rent_amount_minor` stays its contractual term as
+  agreed at signing, while the effective `rent`-category recurring charge
+  becomes the source of truth for what rent is actually due once a
+  contract has one — see `CLAUDE.md`'s "Recurring charges" section and
+  `.agents/domain-overview.md`'s "Resolved questions (Phase 2, PR 2.1)".
+- Out of scope, as planned: API/UI, generated monthly obligations, the
+  repository that creates/lists/updates charges, and preventing
+  overlapping versions of the same charge — all PR 2.2's job.
 
 ### PR 2.2 — Recurring-charge CRUD
 
@@ -623,7 +633,8 @@ cannot execute raw HTML or raw Typst.
 
 ## Immediate execution order
 
-1. Start Phase 2 with PR 2.1 — charge category and recurring-charge domain.
+1. Continue Phase 2 with PR 2.2 — recurring-charge CRUD (PR 2.1 — charge
+   category and recurring-charge domain — is done).
 2. Continue through the numbered PRs in order unless priorities or domain
    assumptions change.
 3. Update this roadmap whenever an item is completed, combined with a tightly
