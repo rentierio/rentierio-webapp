@@ -210,10 +210,22 @@ just its initial implementation:
   itself already on or after the contract's `startsOn`). The *upper*
   bound (the contract's `endsOn`/`terminatedOn`) is deliberately left
   unbounded for now — see `.agents/roadmap.md`'s PR 2.4.
-- Out of scope for this slice, do not build speculatively: the React
-  management UI, and the monthly-obligation engine that would turn
-  effective charges into billable monthly rows. These land in later,
-  focused PRs — see `.agents/roadmap.md`.
+- The contract-level charge management UI
+  (`frontend/src/components/recurringCharges/`, wired into
+  `ContractDetailPage`) never shows a currency field on the create/edit
+  forms — a charge's currency is always the contract's own
+  (`validate_charge_currency_matches_contract` leaves no other valid
+  choice), so the frontend sends it automatically instead of asking the
+  user to pick a value that could only ever be wrong. Its "currently
+  effective" total (split into fixed vs settleable, by
+  `participatesInSettlement`) is computed client-side with
+  `lib/date.ts`'s `isEffectiveOnDate`, the frontend mirror of
+  `domain::recurring_charge::is_effective_on` — keep the two in sync if
+  either changes.
+- Out of scope for this slice, do not build speculatively: the
+  monthly-obligation engine that would turn effective charges into
+  billable monthly rows. That lands in a later, focused PR — see
+  `.agents/roadmap.md`.
 
 ## Testing and validation
 

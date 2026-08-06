@@ -167,12 +167,26 @@ was split into smaller implementation units.
   monthly-obligation engine that would turn effective charges into
   billable monthly rows — both later, focused PRs.
 
-### PR 2.3 — Contract charge management UI
+### PR 2.3 — Contract charge management UI (done)
 
-- Add contract-level charge list, create, edit, and end-date flows.
-- Show fixed versus settleable charges and the currently effective monthly total.
-- Keep inactive historical versions visible.
-- Out of scope: monthly obligation rows and payments.
+- Added `frontend/src/components/recurringCharges/` (a `RecurringChargesSection`
+  wired into `ContractDetailPage`, plus create/supersede/end dialogs and
+  forms) and the matching `frontend/src/api/recurringCharges.ts`
+  client/hooks.
+- Groups a contract's flat charge list into one card per definition
+  (category + custom label), shows every version — open or closed — so
+  historical versions stay visible with no toggle, and puts
+  "Upravit"/"Ukončit" only on the one version with `validTo === null`,
+  matching what `supersede`/`end` actually accept.
+- Shows the currently effective monthly total split into fixed
+  (`participatesInSettlement: false`) and settleable (`true`) amounts,
+  computed client-side via `lib/date.ts`'s `isEffectiveOnDate` (mirroring
+  `domain::recurring_charge::is_effective_on`).
+- No currency field on the create/edit forms — a charge's currency is
+  always its contract's own, so the frontend fills it in automatically
+  rather than exposing a choice that could only ever be wrong.
+- Out of scope, as planned: monthly obligation rows and payments — both
+  later, focused PRs.
 
 ### PR 2.4 — Monthly obligation engine
 
@@ -648,9 +662,9 @@ cannot execute raw HTML or raw Typst.
 
 ## Immediate execution order
 
-1. Continue Phase 2 with PR 2.3 — contract charge management UI (PR 2.1 —
-   charge category and recurring-charge domain — and PR 2.2 —
-   recurring-charge CRUD — are done).
+1. Continue Phase 2 with PR 2.4 — the monthly obligation engine (PR 2.1 —
+   charge category and recurring-charge domain, PR 2.2 — recurring-charge
+   CRUD, and PR 2.3 — contract charge management UI — are done).
 2. Continue through the numbered PRs in order unless priorities or domain
    assumptions change.
 3. Update this roadmap whenever an item is completed, combined with a tightly

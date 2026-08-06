@@ -64,9 +64,9 @@ spec.
   currently open version and inserts a new one with the same identity
   (`RentalContract` + category + custom label), and non-overlapping
   effective periods per identity are enforced by a PostgreSQL exclusion
-  constraint. *Implemented, including the repository and HTTP API
-  (`.agents/roadmap.md`'s PR 2.2); the React UI and generated monthly
-  obligations are later, focused PRs (PR 2.3 onward).*
+  constraint. *Implemented, including the repository, HTTP API, and React
+  UI (`.agents/roadmap.md`'s PRs 2.2-2.3); generated monthly obligations
+  are a later, focused PR (PR 2.4).*
 - **Payment** — a record of rent (and possibly other charges) paid by a
   tenant against a contract: amount, date, and what it covers (e.g. which
   billing period), including whether/when a deposit was actually
