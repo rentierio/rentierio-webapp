@@ -143,18 +143,19 @@ just its initial implementation:
 - **Single source of truth for base rent**: `rental_contracts
   .monthly_rent_amount_minor` remains the contractual rent as agreed at
   signing — a historical term of the contract, never rewritten when
-  rent later changes, exactly like `required_deposit_amount_minor`. Once
-  a contract has a `rent`-category recurring charge, that charge's
-  version effective on a given date (see
-  `domain::recurring_charge::is_effective_on`) is the single source of
-  truth for what rent is actually due on that date. A rent change is
-  always a new `rent` charge version with its own `valid_from`/
-  `valid_to`, never a mutation of the contract row or of an
+  rent later changes, exactly like `required_deposit_amount_minor`. For
+  any given date, the `rent`-category recurring charge version
+  effective on that date (see `domain::recurring_charge::is_effective_on`)
+  is the single source of truth for what rent is actually due. A rent
+  change is always a new `rent` charge version with its own
+  `valid_from`/`valid_to`, never a mutation of the contract row or of an
   already-closed version. Any later code that needs "the current
   monthly rent" (the monthly-obligation engine, settlements,
-  dashboards) must read the effective `rent` charge once one exists,
-  falling back to the contract's own field only for a contract that
-  still has none.
+  dashboards) must read the effective `rent` charge for that date, and
+  fall back to the contract's own field whenever *no* `rent` charge is
+  effective on that specific date — whether the contract has none at
+  all yet, its first version starts later, or a gap exists between two
+  versions.
 - `ChargeCategory::Custom` is the only category that carries a free-text
   label (`custom_label`); every other category is already a stable,
   named concept and must not carry one — enforced both in

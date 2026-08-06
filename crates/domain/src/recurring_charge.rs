@@ -24,12 +24,16 @@
 //! already-closed charge version. Any later phase that needs "the current
 //! monthly rent" (the monthly-obligation engine, settlements, dashboards)
 //! must read the effective `Rent` charge as of the relevant date once one
-//! exists, falling back to the contract's own field only for a contract
-//! that has none yet. This PR only establishes that rule and the type that
-//! carries it; creating, listing, and superseding charge versions is the
-//! `db`-crate repository work planned for the next PR (`.agents/roadmap.md`'s
-//! PR 2.2), and is also where "every contract has a `Rent` charge" would be
-//! enforced, if it ever needs to be.
+//! exists, and fall back to the contract's own field whenever *no* `Rent`
+//! charge is effective on that specific date — whether because the
+//! contract has none at all yet, its first version starts later than the
+//! date in question, or an uncovered gap exists between two versions'
+//! `valid_from..=valid_to` ranges. This PR only establishes that rule and
+//! the type that carries it; creating, listing, and superseding charge
+//! versions is the `db`-crate repository work planned for the next PR
+//! (`.agents/roadmap.md`'s PR 2.2), and is also where "every contract has a
+//! `Rent` charge" or "no gaps between a contract's `Rent` versions" would
+//! be enforced, if either ever needs to be.
 //!
 //! This module deliberately has no notion of "the same charge definition
 //! across versions" (e.g. preventing two `Rent` versions on the same
@@ -178,29 +182,36 @@ pub fn validate_new_recurring_charge(
         }
     };
 
+    // `push_optional` returns the outer `None` only when it already pushed
+    // its own `too_long` error — in that case the category/label pairing
+    // below must not run at all, or a too-long label would additionally
+    // (and wrongly) be reported as "required"/"not_allowed" on top of
+    // "too_long". Only a `Some(_)` (normalization succeeded, blank treated
+    // as absent) is a real "was a label given or not" signal.
     let custom_label = push_optional(
         &mut errors,
         "customLabel",
         input.custom_label.as_deref(),
         CUSTOM_LABEL_MAX_LEN,
-    )
-    .unwrap_or(None);
-    match (category, &custom_label) {
-        (Some(ChargeCategory::Custom), None) => {
-            errors.push(FieldError::new(
-                "customLabel",
-                "required",
-                "customLabel is required when category is custom.",
-            ));
+    );
+    if let Some(custom_label_value) = &custom_label {
+        match (category, custom_label_value) {
+            (Some(ChargeCategory::Custom), None) => {
+                errors.push(FieldError::new(
+                    "customLabel",
+                    "required",
+                    "customLabel is required when category is custom.",
+                ));
+            }
+            (Some(category), Some(_)) if !category.is_custom() => {
+                errors.push(FieldError::new(
+                    "customLabel",
+                    "not_allowed",
+                    "customLabel is only allowed when category is custom.",
+                ));
+            }
+            _ => {}
         }
-        (Some(category), Some(_)) if !category.is_custom() => {
-            errors.push(FieldError::new(
-                "customLabel",
-                "not_allowed",
-                "customLabel is only allowed when category is custom.",
-            ));
-        }
-        _ => {}
     }
 
     if input.amount_minor <= 0 {
@@ -259,7 +270,7 @@ pub fn validate_new_recurring_charge(
     Ok(ValidatedRecurringCharge {
         contract_id: input.contract_id,
         category: category.expect("validated above: errors is empty"),
-        custom_label,
+        custom_label: custom_label.expect("validated above: errors is empty"),
         amount_minor: input.amount_minor,
         currency_code: currency_code.expect("validated above: errors is empty"),
         valid_from: input.valid_from,
@@ -390,6 +401,24 @@ mod tests {
         input.custom_label = Some("   ".to_string());
         let errors = validate_new_recurring_charge(input).unwrap_err();
         assert!(errors
+            .iter()
+            .any(|e| e.field == "customLabel" && e.code == "required"));
+    }
+
+    /// A too-long label on a `custom` charge must be reported once, as
+    /// `too_long` — not also as `required` (a label *was* supplied, just
+    /// an invalid one; treating the failed normalization as "absent" would
+    /// wrongly add a second, contradictory error).
+    #[test]
+    fn a_too_long_custom_label_reports_only_too_long_not_also_required() {
+        let mut input = valid_input();
+        input.category = "custom".to_string();
+        input.custom_label = Some("a".repeat(CUSTOM_LABEL_MAX_LEN + 1));
+        let errors = validate_new_recurring_charge(input).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "customLabel" && e.code == "too_long"));
+        assert!(!errors
             .iter()
             .any(|e| e.field == "customLabel" && e.code == "required"));
     }

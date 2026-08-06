@@ -149,11 +149,14 @@ used to show — see "Resolved questions" below.
   the same treatment as `required_deposit_amount_minor`. The
   `rent`-category `RecurringCharge` version effective on a given date
   (`domain::recurring_charge::is_effective_on`) is the source of truth
-  for what rent is actually due on that date, once a contract has one.
-  A rent change is always a new `rent` charge version, never a mutation
-  of the contract row or an already-closed version. See `CLAUDE.md`'s
-  "Recurring charges" section for the durable rule this implies for
-  every later PR that needs "the current monthly rent".
+  for what rent is actually due on that date; code falls back to the
+  contract's own field whenever no `rent` charge is effective on that
+  specific date (none yet, a first version starting later, or a gap
+  between versions). A rent change is always a new `rent` charge
+  version, never a mutation of the contract row or an already-closed
+  version. See `CLAUDE.md`'s "Recurring charges" section for the
+  durable rule this implies for every later PR that needs "the current
+  monthly rent".
 
 ## Deliberately open questions
 
