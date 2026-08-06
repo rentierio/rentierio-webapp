@@ -178,14 +178,38 @@ just its initial implementation:
   period`), not only an application-level check — do not remove or
   weaken it when touching charge creation/supersession. Different
   categories, and different `custom_label`s within `custom`, are
-  independent definitions and may freely overlap.
+  independent definitions and may freely overlap. `custom_label`
+  matching is case-insensitive (`lower(custom_label)`) so `"Parking"`
+  and `"parking"` are the same definition, not two independent ones
+  that could double-charge the same thing.
 - **A cancelled contract can never receive a new charge.** Cancellation
   means the tenancy never started (see `rental_contracts::cancel`'s doc
   comment), so it can never owe rent or any other charge either —
-  `db::recurring_charges::create` locks and checks the contract's
-  status before inserting, not just its existence via the foreign key.
-  A `confirmed` or `terminated` contract can still receive charges,
-  including one backfilled for the period before termination.
+  both `db::recurring_charges::create` *and* `supersede` (which also
+  inserts a brand-new row) lock and check the contract's status before
+  inserting, not just its existence via the foreign key. `end` is
+  exempt: it only closes an existing version and never creates a new
+  one, so it remains allowed regardless of contract status (e.g.
+  closing out a charge that predates a since-cancelled contract). A
+  `confirmed` or `terminated` contract can still receive new charges via
+  `create`/`supersede`, including one backfilled for the period before
+  termination.
+- **A charge's `currencyCode` must match its contract's.** Every other
+  financial term on a tenancy (rent, deposit) already shares one
+  currency; `create` and `supersede` both validate this against the
+  contract row locked in their own transaction
+  (`domain::recurring_charge::validate_charge_currency_matches_contract`),
+  so a charge can never introduce a second currency for later phases
+  (obligations, settlements) to reconcile.
+- **A charge's `validFrom` cannot be before its contract's own
+  `startsOn`.** A charge cannot take effect before the tenancy it
+  belongs to has begun
+  (`domain::recurring_charge::validate_new_charge_starts_on_or_after_contract`,
+  checked only on `create` — a superseding version's `validFrom` is
+  already constrained to be after the version it replaces, which was
+  itself already on or after the contract's `startsOn`). The *upper*
+  bound (the contract's `endsOn`/`terminatedOn`) is deliberately left
+  unbounded for now — see `.agents/roadmap.md`'s PR 2.4.
 - Out of scope for this slice, do not build speculatively: the React
   management UI, and the monthly-obligation engine that would turn
   effective charges into billable monthly rows. These land in later,

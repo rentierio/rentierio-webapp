@@ -331,11 +331,13 @@ knowing when touching this code:
   `recurring_charges_no_overlapping_effective_period` is a PostgreSQL
   exclusion constraint (`btree_gist`, mirroring
   `rental_contracts_no_overlapping_occupancy`'s shape) over
-  `(contract_id, category, COALESCE(custom_label, ''), daterange(
+  `(contract_id, category, COALESCE(lower(custom_label), ''), daterange(
   valid_from, valid_to, '[]'))` — the `COALESCE` matters because two
   `NULL` `custom_label`s (every non-custom category's shape) compare as
   unrelated to a bare exclusion constraint, which would otherwise let
-  two `water` charges on the same contract overlap unchecked.
+  two `water` charges on the same contract overlap unchecked; `lower()`
+  means `"Parking"` and `"parking"` are also treated as the same
+  definition, not two independent ones.
 - **"Update" never overwrites a version in place.** There is no
   `PATCH` on a single charge; `db::recurring_charges::supersede` (the
   HTTP `POST .../:charge_id/supersede` action) locks the currently open
@@ -349,13 +351,22 @@ knowing when touching this code:
   that isn't currently open (`SupersedeChargeError`/
   `EndChargeError::InvalidTransition`) — only the open version of a
   charge definition can be changed going forward.
-- **`create` checks the contract's status, not just its existence.**
-  It locks the parent contract row `FOR SHARE` inside the same
-  transaction as the insert and rejects a `cancelled` contract
-  (`CreateChargeError::ContractCancelled`) — a cancelled contract's
-  tenancy never started, so it can never owe a charge either, which the
+- **`create` and `supersede` check the contract's status and currency,
+  not just its existence** — both insert a brand-new row, via a shared
+  `lock_and_check_contract` helper that locks the contract row `FOR
+  SHARE` *before* locking any `recurring_charges` row (the same
+  contract-then-charge order in both, so no combination of contract and
+  charge operations can deadlock on opposite lock orders). A
+  `cancelled` contract is rejected (`ContractCancelled`) — its tenancy
+  never started, so it can never owe a charge, which the
   `(contract_id, workspace_id)` foreign key alone can't express. A
-  `confirmed` or `terminated` contract can still receive charges.
+  currency mismatch, or (for `create` only) a `validFrom` before the
+  contract's own `startsOn`, is rejected as a `Validation` error via
+  `domain::recurring_charge::validate_charge_currency_matches_contract`/
+  `validate_new_charge_starts_on_or_after_contract`. `end` never needs
+  any of this — it only closes an existing version, never creates one.
+  A `confirmed` or `terminated` contract can still receive charges via
+  `create`/`supersede`.
 
 ## What not to build yet
 
