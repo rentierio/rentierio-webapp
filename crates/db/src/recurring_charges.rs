@@ -49,6 +49,34 @@ fn violates(err: &sqlx::Error, constraint: &str) -> bool {
     matches!(err, sqlx::Error::Database(db_err) if db_err.constraint() == Some(constraint))
 }
 
+/// Locks the parent contract row `FOR SHARE` and returns its `(status,
+/// currency_code, starts_on)`, or `None` if it doesn't exist in this
+/// workspace. Shared by [`create`] and [`supersede`] — both insert a new
+/// row, so both need the same cancelled/currency guard (see
+/// `domain::recurring_charge::validate_charge_currency_matches_contract`)
+/// against the row locked inside their own transaction, not a stale read
+/// from before it started. Always acquired *before* locking any
+/// `recurring_charges` row, mirroring [`create`]'s contract-then-charge
+/// order and the property-then-unit order
+/// `rental_contracts::lock_and_check_unit_and_property` documents, so no
+/// combination of contract and charge operations can deadlock on
+/// opposite lock orders.
+async fn lock_and_check_contract(
+    conn: &mut sqlx::PgConnection,
+    contract_id: Uuid,
+    workspace_id: Uuid,
+) -> Result<Option<(String, String, NaiveDate)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT status, currency_code, starts_on FROM rental_contracts
+         WHERE id = $1 AND workspace_id = $2
+         FOR SHARE",
+    )
+    .bind(contract_id)
+    .bind(workspace_id)
+    .fetch_optional(conn)
+    .await
+}
+
 // ---------------------------------------------------------------------
 // Create
 // ---------------------------------------------------------------------
@@ -63,6 +91,12 @@ pub enum CreateChargeError {
     /// not be able to receive new ones either.
     #[error("contract is cancelled and cannot receive new charges")]
     ContractCancelled,
+    /// The charge's `currencyCode` doesn't match its contract's, or its
+    /// `validFrom` is before the contract's own `startsOn` — see
+    /// `domain::recurring_charge::validate_charge_currency_matches_contract`/
+    /// `validate_new_charge_starts_on_or_after_contract`.
+    #[error("one or more fields are invalid for this contract")]
+    Validation(Vec<FieldError>),
     #[error("effective period conflicts with another version of the same charge")]
     PeriodConflict,
     #[error(transparent)]
@@ -74,15 +108,18 @@ pub enum CreateChargeError {
 /// version of the same definition (same `contract_id`, category, and
 /// `custom_label`), enforced by
 /// `recurring_charges_no_overlapping_effective_period`. The contract is
-/// locked `FOR SHARE` and checked explicitly rather than relying only on
-/// the `(contract_id, workspace_id)` composite foreign key: a
-/// `contract_id` that does not exist in this workspace still maps to
+/// locked `FOR SHARE` ([`lock_and_check_contract`]) and checked
+/// explicitly rather than relying only on the `(contract_id,
+/// workspace_id)` composite foreign key: a `contract_id` that does not
+/// exist in this workspace still maps to
 /// [`CreateChargeError::ContractNotFound`] (the same cross-workspace-safe
 /// 404, never a 403, every other resource in this codebase returns), but
 /// a contract that exists and is `cancelled` — a tenancy that never
-/// started — is rejected too
-/// ([`CreateChargeError::ContractCancelled`]), which the foreign key
-/// alone cannot express. A `confirmed` or `terminated` contract may still
+/// started — is rejected too ([`CreateChargeError::ContractCancelled`]),
+/// and one whose currency doesn't match, or whose `startsOn` is after
+/// this charge's `validFrom`, is rejected as
+/// [`CreateChargeError::Validation`] — none of which the foreign key
+/// alone can express. A `confirmed` or `terminated` contract may still
 /// receive charges (including a backfilled one covering the period
 /// before termination).
 pub async fn create(
@@ -92,18 +129,33 @@ pub async fn create(
 ) -> Result<RecurringCharge, CreateChargeError> {
     let mut tx = pool.begin().await?;
 
-    let contract_status: Option<String> = sqlx::query_scalar(
-        "SELECT status FROM rental_contracts WHERE id = $1 AND workspace_id = $2 FOR SHARE",
-    )
-    .bind(charge.contract_id)
-    .bind(workspace_id)
-    .fetch_optional(&mut *tx)
-    .await?;
+    let contract = lock_and_check_contract(&mut tx, charge.contract_id, workspace_id).await?;
+    let Some((status, contract_currency_code, contract_starts_on)) = contract else {
+        return Err(CreateChargeError::ContractNotFound);
+    };
+    if status == "cancelled" {
+        return Err(CreateChargeError::ContractCancelled);
+    }
 
-    match contract_status.as_deref() {
-        None => return Err(CreateChargeError::ContractNotFound),
-        Some("cancelled") => return Err(CreateChargeError::ContractCancelled),
-        Some(_) => {}
+    let mut errors = Vec::new();
+    if let Err(currency_errors) =
+        domain::recurring_charge::validate_charge_currency_matches_contract(
+            &contract_currency_code,
+            &charge.currency_code,
+        )
+    {
+        errors.extend(currency_errors);
+    }
+    if let Err(start_errors) =
+        domain::recurring_charge::validate_new_charge_starts_on_or_after_contract(
+            contract_starts_on,
+            charge.valid_from,
+        )
+    {
+        errors.extend(start_errors);
+    }
+    if !errors.is_empty() {
+        return Err(CreateChargeError::Validation(errors));
     }
 
     let created = sqlx::query_as::<_, RecurringCharge>(&format!(
@@ -145,9 +197,12 @@ pub async fn create(
 
 /// Every charge version (every category, every historical and currently
 /// open version) for a contract — ordered so every version of the same
-/// category groups together, oldest first. Filtering "current vs.
-/// historical" is left to the caller: unlike rental contracts, there is no
-/// PR 2.2 consumer yet that needs that split server-side.
+/// definition (category, then `custom_label`) groups together, oldest
+/// first, with `id` as a final tiebreak so the order is total and
+/// deterministic even for two `custom` charges sharing a `valid_from`
+/// (`category`/`valid_from` alone tie in that case). Filtering "current
+/// vs. historical" is left to the caller: unlike rental contracts, there
+/// is no PR 2.2 consumer yet that needs that split server-side.
 pub async fn list_for_contract(
     pool: &PgPool,
     contract_id: Uuid,
@@ -156,7 +211,7 @@ pub async fn list_for_contract(
     sqlx::query_as::<_, RecurringCharge>(&format!(
         "SELECT {CHARGE_COLUMNS} FROM recurring_charges
          WHERE contract_id = $1 AND workspace_id = $2
-         ORDER BY category, valid_from"
+         ORDER BY category, custom_label, valid_from, id"
     ))
     .bind(contract_id)
     .bind(workspace_id)
@@ -170,9 +225,13 @@ pub async fn list_for_contract(
 
 #[derive(Debug, thiserror::Error)]
 pub enum SupersedeChargeError {
+    /// Same rule as [`CreateChargeError::ContractCancelled`] — `supersede`
+    /// also inserts a brand-new row, so it needs the identical guard.
+    #[error("contract is cancelled and cannot receive new charges")]
+    ContractCancelled,
     #[error("charge is not the currently open version")]
     InvalidTransition,
-    #[error("validFrom is invalid for this supersession")]
+    #[error("one or more fields are invalid for this supersession")]
     Validation(Vec<FieldError>),
     #[error("effective period conflicts with another version of the same charge")]
     PeriodConflict,
@@ -181,8 +240,10 @@ pub enum SupersedeChargeError {
 }
 
 /// Supersedes the currently open version of a charge definition with a new
-/// one: locks and verifies the existing row (must belong to this
-/// `contract_id`/`workspace_id` and still be open, i.e. `valid_to IS
+/// one: locks the parent contract ([`lock_and_check_contract`] — the same
+/// cancelled/currency guard [`create`] applies, since this also inserts a
+/// brand-new row), locks and verifies the existing row (must belong to
+/// this `contract_id`/`workspace_id` and still be open, i.e. `valid_to IS
 /// NULL`), closes it the day before `new_terms.valid_from`, and inserts a
 /// new row carrying the *same* identity (`contract_id`/category/
 /// `custom_label`) with the new terms — all in one transaction, so a
@@ -192,7 +253,11 @@ pub enum SupersedeChargeError {
 /// (`domain::recurring_charge::validate_supersession`), so the version
 /// being replaced always keeps at least one effective day rather than
 /// being backdated over entirely. Returns `Ok(None)` if no such charge
-/// exists for this contract in this workspace.
+/// exists for this contract in this workspace — including when the
+/// contract itself doesn't exist, since the API layer is expected to have
+/// already resolved it (see `api::recurring_charges::routes
+/// ::require_contract`) before ever calling this function; the contract
+/// lock here exists only to catch cancellation/currency, not existence.
 pub async fn supersede(
     pool: &PgPool,
     id: Uuid,
@@ -201,6 +266,20 @@ pub async fn supersede(
     new_terms: &ValidatedRecurringChargeVersion,
 ) -> Result<Option<(RecurringCharge, RecurringCharge)>, SupersedeChargeError> {
     let mut tx = pool.begin().await?;
+
+    if let Some((status, contract_currency_code, _)) =
+        lock_and_check_contract(&mut tx, contract_id, workspace_id).await?
+    {
+        if status == "cancelled" {
+            return Err(SupersedeChargeError::ContractCancelled);
+        }
+        if let Err(errors) = domain::recurring_charge::validate_charge_currency_matches_contract(
+            &contract_currency_code,
+            &new_terms.currency_code,
+        ) {
+            return Err(SupersedeChargeError::Validation(errors));
+        }
+    }
 
     let existing = sqlx::query_as::<_, RecurringCharge>(&format!(
         "SELECT {CHARGE_COLUMNS} FROM recurring_charges
@@ -236,11 +315,13 @@ pub async fn supersede(
 
     let previous = sqlx::query_as::<_, RecurringCharge>(&format!(
         "UPDATE recurring_charges SET valid_to = $1, updated_at = now()
-         WHERE id = $2
+         WHERE id = $2 AND contract_id = $3 AND workspace_id = $4
          RETURNING {CHARGE_COLUMNS}"
     ))
     .bind(closed_valid_to)
     .bind(existing.id)
+    .bind(contract_id)
+    .bind(workspace_id)
     .fetch_one(&mut *tx)
     .await?;
 
@@ -295,7 +376,12 @@ pub enum EndChargeError {
 /// (`valid_to IS NULL`) can be ended; an already-closed (historical or
 /// already-ended) version returns [`EndChargeError::InvalidTransition`].
 /// Returns `Ok(None)` if no such charge exists for this contract in this
-/// workspace.
+/// workspace. Unlike [`create`]/[`supersede`], this never checks the
+/// parent contract's status: ending a version never inserts a new row,
+/// so there is no new financial obligation for a cancelled contract to
+/// improperly acquire — closing out a charge that predates a
+/// since-cancelled contract is exactly the kind of cleanup this action
+/// should still allow.
 pub async fn end(
     pool: &PgPool,
     id: Uuid,
@@ -328,11 +414,13 @@ pub async fn end(
 
     let updated = sqlx::query_as::<_, RecurringCharge>(&format!(
         "UPDATE recurring_charges SET valid_to = $1, updated_at = now()
-         WHERE id = $2
+         WHERE id = $2 AND contract_id = $3 AND workspace_id = $4
          RETURNING {CHARGE_COLUMNS}"
     ))
     .bind(ending_valid_to)
     .bind(existing.id)
+    .bind(contract_id)
+    .bind(workspace_id)
     .fetch_one(&mut *tx)
     .await?;
 
@@ -517,6 +605,130 @@ mod tests {
         assert!(matches!(result, Err(CreateChargeError::ContractCancelled)));
     }
 
+    /// A `terminated` contract did occupy its unit for some real period,
+    /// unlike a cancelled one, so it must still be able to receive a
+    /// charge — e.g. a water charge backfilled for the months before
+    /// termination.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn create_allows_a_terminated_contract() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+        crate::rental_contracts::terminate(
+            &pool,
+            contract_id,
+            workspace_id,
+            NaiveDate::from_ymd_opt(2027, 6, 30).unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let charge = sample_charge(
+            contract_id,
+            "water",
+            None,
+            25_000,
+            NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+            None,
+        );
+        assert!(create(&pool, workspace_id, &charge).await.is_ok());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn create_rejects_a_currency_mismatch_with_the_contract() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        // create_contract's contract always uses CZK.
+        let contract_id = create_contract(&pool, workspace_id).await;
+
+        let charge = validate_new_recurring_charge(NewRecurringCharge {
+            contract_id,
+            category: "water".to_string(),
+            custom_label: None,
+            amount_minor: 25_000,
+            currency_code: "EUR".to_string(),
+            valid_from: NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+            valid_to: None,
+            due_day: 15,
+            participates_in_settlement: true,
+        })
+        .unwrap();
+
+        let result = create(&pool, workspace_id, &charge).await;
+        let Err(CreateChargeError::Validation(errors)) = result else {
+            panic!("expected a Validation error, got {result:?}");
+        };
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "currencyCode" && e.code == "must_match_contract_currency"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn create_rejects_a_valid_from_before_the_contracts_starts_on() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        // create_contract's contract always starts 2027-01-01.
+        let contract_id = create_contract(&pool, workspace_id).await;
+
+        let charge = sample_charge(
+            contract_id,
+            "water",
+            None,
+            25_000,
+            NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+            None,
+        );
+
+        let result = create(&pool, workspace_id, &charge).await;
+        let Err(CreateChargeError::Validation(errors)) = result else {
+            panic!("expected a Validation error, got {result:?}");
+        };
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "validFrom" && e.code == "before_contract_start"));
+    }
+
+    /// `custom_label` matching for the overlap constraint is
+    /// case-insensitive: 'Parking' and 'parking' are the same
+    /// definition, not two independent ones that could double-charge the
+    /// same thing.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn create_rejects_a_case_insensitive_duplicate_custom_label() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+
+        create(
+            &pool,
+            workspace_id,
+            &sample_charge(
+                contract_id,
+                "custom",
+                Some("Parking"),
+                5_000,
+                NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+
+        let overlapping = sample_charge(
+            contract_id,
+            "custom",
+            Some("parking"),
+            6_000,
+            NaiveDate::from_ymd_opt(2027, 6, 1).unwrap(),
+            None,
+        );
+        let result = create(&pool, workspace_id, &overlapping).await;
+        assert!(matches!(result, Err(CreateChargeError::PeriodConflict)));
+    }
+
     #[tokio::test]
     #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
     async fn create_rejects_overlapping_versions_of_the_same_definition() {
@@ -690,6 +902,211 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(listed.len(), 2, "history is preserved, not overwritten");
+    }
+
+    /// Superseding a `custom` charge must propagate its identity
+    /// (category *and* `custom_label`) to the new version, not just
+    /// `category` — this is the one path where a wrong bind in
+    /// `supersede`'s insert would actually be visible.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn supersede_propagates_a_custom_charges_identity() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+
+        let original = create(
+            &pool,
+            workspace_id,
+            &sample_charge(
+                contract_id,
+                "custom",
+                Some("Parking"),
+                5_000,
+                NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+
+        let new_terms = domain::recurring_charge::validate_new_recurring_charge_version(
+            domain::recurring_charge::NewRecurringChargeVersion {
+                amount_minor: 6_000,
+                currency_code: "CZK".to_string(),
+                valid_from: NaiveDate::from_ymd_opt(2027, 7, 1).unwrap(),
+                valid_to: None,
+                due_day: 15,
+                participates_in_settlement: false,
+            },
+        )
+        .unwrap();
+
+        let (previous, current) =
+            supersede(&pool, original.id, workspace_id, contract_id, &new_terms)
+                .await
+                .unwrap()
+                .unwrap();
+
+        assert_eq!(previous.category, "custom");
+        assert_eq!(previous.custom_label, Some("Parking".to_string()));
+        assert_eq!(current.category, "custom");
+        assert_eq!(current.custom_label, Some("Parking".to_string()));
+        assert_eq!(current.amount_minor, 6_000);
+    }
+
+    /// The previous round's cancelled-contract fix only covered `create`;
+    /// `supersede` also inserts a brand-new row and needs the identical
+    /// guard.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn supersede_rejects_a_cancelled_contract() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+
+        let original = create(
+            &pool,
+            workspace_id,
+            &sample_charge(
+                contract_id,
+                "water",
+                None,
+                25_000,
+                NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+
+        crate::rental_contracts::cancel(&pool, contract_id, workspace_id)
+            .await
+            .unwrap();
+
+        let new_terms = domain::recurring_charge::validate_new_recurring_charge_version(
+            domain::recurring_charge::NewRecurringChargeVersion {
+                amount_minor: 27_500,
+                currency_code: "CZK".to_string(),
+                valid_from: NaiveDate::from_ymd_opt(2027, 7, 1).unwrap(),
+                valid_to: None,
+                due_day: 15,
+                participates_in_settlement: true,
+            },
+        )
+        .unwrap();
+
+        let result = supersede(&pool, original.id, workspace_id, contract_id, &new_terms).await;
+        assert!(matches!(
+            result,
+            Err(SupersedeChargeError::ContractCancelled)
+        ));
+
+        // Nothing must have been inserted: still exactly one, still-open
+        // version (the one created before cancellation).
+        let listed = list_for_contract(&pool, contract_id, workspace_id)
+            .await
+            .unwrap();
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].valid_to.is_none());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn supersede_rejects_a_currency_mismatch_with_the_contract() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        // create_contract's contract always uses CZK.
+        let contract_id = create_contract(&pool, workspace_id).await;
+
+        let original = create(
+            &pool,
+            workspace_id,
+            &sample_charge(
+                contract_id,
+                "water",
+                None,
+                25_000,
+                NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+
+        let new_terms = domain::recurring_charge::validate_new_recurring_charge_version(
+            domain::recurring_charge::NewRecurringChargeVersion {
+                amount_minor: 27_500,
+                currency_code: "EUR".to_string(),
+                valid_from: NaiveDate::from_ymd_opt(2027, 7, 1).unwrap(),
+                valid_to: None,
+                due_day: 15,
+                participates_in_settlement: true,
+            },
+        )
+        .unwrap();
+
+        let result = supersede(&pool, original.id, workspace_id, contract_id, &new_terms).await;
+        let Err(SupersedeChargeError::Validation(errors)) = result else {
+            panic!("expected a Validation error, got {result:?}");
+        };
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "currencyCode" && e.code == "must_match_contract_currency"));
+    }
+
+    /// A `terminated` contract can still have its existing open charge
+    /// superseded — terminating occupancy doesn't retroactively freeze
+    /// the charges that already applied to it.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn supersede_allowed_on_a_terminated_contract() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+
+        let original = create(
+            &pool,
+            workspace_id,
+            &sample_charge(
+                contract_id,
+                "water",
+                None,
+                25_000,
+                NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+
+        crate::rental_contracts::terminate(
+            &pool,
+            contract_id,
+            workspace_id,
+            NaiveDate::from_ymd_opt(2027, 9, 30).unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let new_terms = domain::recurring_charge::validate_new_recurring_charge_version(
+            domain::recurring_charge::NewRecurringChargeVersion {
+                amount_minor: 27_500,
+                currency_code: "CZK".to_string(),
+                valid_from: NaiveDate::from_ymd_opt(2027, 7, 1).unwrap(),
+                valid_to: None,
+                due_day: 15,
+                participates_in_settlement: true,
+            },
+        )
+        .unwrap();
+
+        assert!(
+            supersede(&pool, original.id, workspace_id, contract_id, &new_terms)
+                .await
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[tokio::test]
