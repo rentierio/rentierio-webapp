@@ -131,7 +131,7 @@ initial implementation:
 ## Recurring charges
 
 The third tenant-management domain slice (`.agents/roadmap.md`'s Phase
-2, PR 2.1) — see `.agents/domain-overview.md` for the full entity
+2, PRs 2.1-2.2) — see `.agents/domain-overview.md` for the full entity
 model. Rules from this slice apply to all future work in this area, not
 just its initial implementation:
 
@@ -162,17 +162,58 @@ just its initial implementation:
   `domain::recurring_charge::validate_new_recurring_charge` and by the
   `recurring_charges_custom_label_matches_category` database check
   constraint.
-- Preventing overlapping effective periods for two versions of "the
-  same charge" (same contract, category, and custom label) is
-  deliberately not enforced yet — that invariant belongs to the PR that
-  adds the repository actually creating and superseding versions
-  (`.agents/roadmap.md`'s PR 2.2), which is also this table's first
-  reader/writer.
-- Out of scope for this slice, do not build speculatively: the
-  repository/API/UI that creates, lists, updates, or ends a charge, and
-  the monthly-obligation engine that would turn effective charges into
-  billable monthly rows. These land in later, focused PRs — see
-  `.agents/roadmap.md`.
+- **A charge version is never overwritten in place.** Changing an
+  existing charge's terms going forward always closes the currently
+  open version (`valid_to IS NULL`) and inserts a new one with the same
+  identity (`contract_id`/category/`custom_label`) — exposed as the
+  explicit `POST .../:charge_id/supersede` action
+  (`db::recurring_charges::supersede`), never a `PATCH`. Ending a charge
+  with no replacement is the separate `POST .../:charge_id/end` action
+  (`db::recurring_charges::end`). Both require the target version to
+  still be open; acting on an already-closed one is rejected
+  (`InvalidTransition`), not silently accepted.
+- **Non-overlapping effective periods for two versions of "the same
+  charge" (same contract, category, and custom label) is a PostgreSQL
+  exclusion constraint** (`recurring_charges_no_overlapping_effective_
+  period`), not only an application-level check — do not remove or
+  weaken it when touching charge creation/supersession. Different
+  categories, and different `custom_label`s within `custom`, are
+  independent definitions and may freely overlap. `custom_label`
+  matching is case-insensitive (`lower(custom_label)`) so `"Parking"`
+  and `"parking"` are the same definition, not two independent ones
+  that could double-charge the same thing.
+- **A cancelled contract can never receive a new charge.** Cancellation
+  means the tenancy never started (see `rental_contracts::cancel`'s doc
+  comment), so it can never owe rent or any other charge either —
+  both `db::recurring_charges::create` *and* `supersede` (which also
+  inserts a brand-new row) lock and check the contract's status before
+  inserting, not just its existence via the foreign key. `end` is
+  exempt: it only closes an existing version and never creates a new
+  one, so it remains allowed regardless of contract status (e.g.
+  closing out a charge that predates a since-cancelled contract). A
+  `confirmed` or `terminated` contract can still receive new charges via
+  `create`/`supersede`, including one backfilled for the period before
+  termination.
+- **A charge's `currencyCode` must match its contract's.** Every other
+  financial term on a tenancy (rent, deposit) already shares one
+  currency; `create` and `supersede` both validate this against the
+  contract row locked in their own transaction
+  (`domain::recurring_charge::validate_charge_currency_matches_contract`),
+  so a charge can never introduce a second currency for later phases
+  (obligations, settlements) to reconcile.
+- **A charge's `validFrom` cannot be before its contract's own
+  `startsOn`.** A charge cannot take effect before the tenancy it
+  belongs to has begun
+  (`domain::recurring_charge::validate_new_charge_starts_on_or_after_contract`,
+  checked only on `create` — a superseding version's `validFrom` is
+  already constrained to be after the version it replaces, which was
+  itself already on or after the contract's `startsOn`). The *upper*
+  bound (the contract's `endsOn`/`terminatedOn`) is deliberately left
+  unbounded for now — see `.agents/roadmap.md`'s PR 2.4.
+- Out of scope for this slice, do not build speculatively: the React
+  management UI, and the monthly-obligation engine that would turn
+  effective charges into billable monthly rows. These land in later,
+  focused PRs — see `.agents/roadmap.md`.
 
 ## Testing and validation
 

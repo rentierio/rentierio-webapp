@@ -59,10 +59,14 @@ spec.
   Rent changes over a contract's life are expressed as a new `rent`
   charge version, not by rewriting the contract's own rent field or an
   already-closed version — see "Resolved questions" below for the
-  single-source-of-truth decision this implies. *Implemented — only the
-  `domain` type and schema; the repository, API, and generated monthly
-  obligations are later, focused PRs (`.agents/roadmap.md`'s PR 2.2
-  onward).*
+  single-source-of-truth decision this implies. A charge version is
+  never overwritten in place: changing one going forward closes the
+  currently open version and inserts a new one with the same identity
+  (`RentalContract` + category + custom label), and non-overlapping
+  effective periods per identity are enforced by a PostgreSQL exclusion
+  constraint. *Implemented, including the repository and HTTP API
+  (`.agents/roadmap.md`'s PR 2.2); the React UI and generated monthly
+  obligations are later, focused PRs (PR 2.3 onward).*
 - **Payment** — a record of rent (and possibly other charges) paid by a
   tenant against a contract: amount, date, and what it covers (e.g. which
   billing period), including whether/when a deposit was actually

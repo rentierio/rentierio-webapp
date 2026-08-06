@@ -1,0 +1,1 @@
+ALTER TABLE recurring_charges DROP CONSTRAINT IF EXISTS recurring_charges_no_overlapping_effective_period;

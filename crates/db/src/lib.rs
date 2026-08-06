@@ -8,7 +8,8 @@
 //! CI's lint/build steps run before any migration step.
 //!
 //! `properties` and `units` are the first business repositories; `people`
-//! and `rental_contracts` are the second (Phase 1b).
+//! and `rental_contracts` are the second (Phase 1b); `recurring_charges`
+//! is the third (Phase 2, PR 2.2).
 
 use std::time::Duration;
 
@@ -21,6 +22,7 @@ pub mod magic_links;
 pub mod memberships;
 pub mod people;
 pub mod properties;
+pub mod recurring_charges;
 pub mod rental_contracts;
 pub mod sessions;
 #[cfg(test)]
