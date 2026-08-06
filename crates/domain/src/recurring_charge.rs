@@ -463,6 +463,57 @@ pub fn validate_charge_end(
     }
 }
 
+/// Validate that a charge's currency matches its parent contract's own
+/// `currency_code` — every other financial term on a tenancy (rent,
+/// deposit) already shares one currency, and a charge (also a financial
+/// term on that same contract) must not be able to introduce a second
+/// one, which later phases (obligations, settlements) would otherwise
+/// have to sum across incompatible currencies. Applies to both a brand
+/// new charge and a version superseding an existing one — the `db` crate
+/// is what actually loads `contract_currency_code` (from the contract row
+/// locked inside the same transaction as the insert).
+pub fn validate_charge_currency_matches_contract(
+    contract_currency_code: &str,
+    charge_currency_code: &str,
+) -> Result<(), Vec<FieldError>> {
+    if charge_currency_code == contract_currency_code {
+        Ok(())
+    } else {
+        Err(vec![FieldError::new(
+            "currencyCode",
+            "must_match_contract_currency",
+            format!("currencyCode must match the contract's currency ({contract_currency_code})."),
+        )])
+    }
+}
+
+/// Validate that a brand new charge's `valid_from` is not before its
+/// parent contract's own `starts_on` — a charge cannot take effect before
+/// the tenancy it belongs to has even begun. Only meant for a charge's
+/// first version (called from the `db` crate's `recurring_charges::create`):
+/// a version superseding an existing one is already constrained to start
+/// after that version's own `valid_from` ([`validate_supersession`]),
+/// which is itself already on or after the contract's `starts_on` by
+/// induction, so re-checking there would be redundant. Deliberately does
+/// not bound the *upper* end (the contract's `endsOn`/`terminatedOn`) —
+/// see `.agents/roadmap.md`'s PR 2.4, which decides how a charge period
+/// interacts with the end of a tenancy once the monthly-obligation engine
+/// actually needs the answer.
+pub fn validate_new_charge_starts_on_or_after_contract(
+    contract_starts_on: NaiveDate,
+    charge_valid_from: NaiveDate,
+) -> Result<(), Vec<FieldError>> {
+    if charge_valid_from < contract_starts_on {
+        Err(vec![FieldError::new(
+            "validFrom",
+            "before_contract_start",
+            "validFrom must not be before the contract's startsOn.",
+        )])
+    } else {
+        Ok(())
+    }
+}
+
 /// Whether a charge version with this `valid_from`/`valid_to` is the
 /// effective one on `on_date` — inclusive on both ends, mirroring
 /// [`crate::rental_contract`]'s inclusive `starts_on..=ends_on` semantics. A
@@ -836,5 +887,50 @@ mod tests {
         assert!(errors
             .iter()
             .any(|e| e.field == "validTo" && e.code == "before_valid_from"));
+    }
+
+    // -----------------------------------------------------------------
+    // validate_charge_currency_matches_contract
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn currency_matching_the_contract_is_accepted() {
+        assert!(validate_charge_currency_matches_contract("CZK", "CZK").is_ok());
+    }
+
+    #[test]
+    fn currency_not_matching_the_contract_is_rejected() {
+        let errors = validate_charge_currency_matches_contract("CZK", "EUR").unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "currencyCode" && e.code == "must_match_contract_currency"));
+    }
+
+    // -----------------------------------------------------------------
+    // validate_new_charge_starts_on_or_after_contract
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn a_valid_from_on_or_after_the_contracts_start_is_accepted() {
+        let starts_on = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+        assert!(validate_new_charge_starts_on_or_after_contract(starts_on, starts_on).is_ok());
+        assert!(validate_new_charge_starts_on_or_after_contract(
+            starts_on,
+            NaiveDate::from_ymd_opt(2027, 6, 1).unwrap()
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn a_valid_from_before_the_contracts_start_is_rejected() {
+        let starts_on = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+        let errors = validate_new_charge_starts_on_or_after_contract(
+            starts_on,
+            NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+        )
+        .unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "validFrom" && e.code == "before_contract_start"));
     }
 }
