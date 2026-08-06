@@ -227,3 +227,200 @@ pub async fn summary_for_contract(
     .fetch_optional(pool)
     .await
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::test_pool;
+    use domain::deposit::{validate_new_deposit_transaction, NewDepositTransaction};
+
+    async fn create_contract(pool: &PgPool) -> (Uuid, Uuid) {
+        let workspace_id: Uuid =
+            sqlx::query_scalar("INSERT INTO workspaces (name) VALUES ($1) RETURNING id")
+                .bind(format!("Deposit test {}", Uuid::new_v4()))
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        let property_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO properties
+               (workspace_id, name, street, house_number, city, postal_code, country_code)
+               VALUES ($1, 'Test property', 'Test street', '1', 'Prague', '11000', 'CZ')
+               RETURNING id"#,
+        )
+        .bind(workspace_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let unit_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO units (workspace_id, property_id, name, unit_type)
+               VALUES ($1, $2, $3, 'apartment') RETURNING id"#,
+        )
+        .bind(workspace_id)
+        .bind(property_id)
+        .bind(format!("Unit {}", Uuid::new_v4()))
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let contract_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO rental_contracts
+               (workspace_id, unit_id, starts_on, monthly_rent_amount_minor,
+                currency_code, payment_due_day, required_deposit_amount_minor)
+               VALUES ($1, $2, '2026-01-01', 100000, 'CZK', 15, 200000)
+               RETURNING id"#,
+        )
+        .bind(workspace_id)
+        .bind(unit_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        (workspace_id, contract_id)
+    }
+
+    fn movement(
+        kind: DepositTransactionKind,
+        amount_minor: i64,
+        related_transaction_id: Option<Uuid>,
+    ) -> ValidatedDepositTransaction {
+        validate_new_deposit_transaction(NewDepositTransaction {
+            kind,
+            amount_minor,
+            currency_code: "CZK".into(),
+            occurred_on: NaiveDate::from_ymd_opt(2026, 8, 6).unwrap(),
+            related_transaction_id,
+            note: None,
+        })
+        .unwrap()
+    }
+
+    #[tokio::test]
+    #[ignore = "requires migrated PostgreSQL; run via task test:integration"]
+    async fn records_all_movements_and_keeps_required_amount_separate() {
+        let pool = test_pool().await;
+        let (workspace_id, contract_id) = create_contract(&pool).await;
+
+        let receipt = create(
+            &pool,
+            contract_id,
+            workspace_id,
+            &movement(DepositTransactionKind::Receipt, 200_000, None),
+        )
+        .await
+        .unwrap();
+        create(
+            &pool,
+            contract_id,
+            workspace_id,
+            &movement(DepositTransactionKind::Increase, 50_000, None),
+        )
+        .await
+        .unwrap();
+        create(
+            &pool,
+            contract_id,
+            workspace_id,
+            &movement(DepositTransactionKind::Deduction, -20_000, None),
+        )
+        .await
+        .unwrap();
+        create(
+            &pool,
+            contract_id,
+            workspace_id,
+            &movement(DepositTransactionKind::PartialReturn, -30_000, None),
+        )
+        .await
+        .unwrap();
+        create(
+            &pool,
+            contract_id,
+            workspace_id,
+            &movement(
+                DepositTransactionKind::Correction,
+                10_000,
+                Some(receipt.id),
+            ),
+        )
+        .await
+        .unwrap();
+        let increase = list_for_contract(&pool, contract_id, workspace_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_iter()
+            .find(|row| row.kind == "increase")
+            .unwrap();
+        create(
+            &pool,
+            contract_id,
+            workspace_id,
+            &movement(
+                DepositTransactionKind::Reversal,
+                -increase.amount_minor,
+                Some(increase.id),
+            ),
+        )
+        .await
+        .unwrap();
+        create(
+            &pool,
+            contract_id,
+            workspace_id,
+            &movement(DepositTransactionKind::FinalReturn, -160_000, None),
+        )
+        .await
+        .unwrap();
+
+        let summary = summary_for_contract(&pool, contract_id, workspace_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(summary.required_deposit_amount_minor, 200_000);
+        assert_eq!(summary.held_amount_minor, 0);
+        assert_eq!(
+            list_for_contract(&pool, contract_id, workspace_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .len(),
+            7
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires migrated PostgreSQL; run via task test:integration"]
+    async fn rejects_over_return_and_hides_cross_workspace_contracts() {
+        let pool = test_pool().await;
+        let (workspace_id, contract_id) = create_contract(&pool).await;
+        let (other_workspace_id, _) = create_contract(&pool).await;
+
+        create(
+            &pool,
+            contract_id,
+            workspace_id,
+            &movement(DepositTransactionKind::Receipt, 100_000, None),
+        )
+        .await
+        .unwrap();
+        let result = create(
+            &pool,
+            contract_id,
+            workspace_id,
+            &movement(DepositTransactionKind::PartialReturn, -100_001, None),
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(CreateDepositTransactionError::InsufficientHeldAmount)
+        ));
+
+        assert!(summary_for_contract(&pool, contract_id, other_workspace_id)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(list_for_contract(&pool, contract_id, other_workspace_id)
+            .await
+            .unwrap()
+            .is_none());
+    }
+}
