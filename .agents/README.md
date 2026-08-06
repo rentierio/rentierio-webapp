@@ -14,26 +14,34 @@ this repository. Read these files before making non-trivial changes.
 ## Current state
 
 As of this commit, the repository has an **application runtime and local
-development foundation**, a **React frontend foundation**, and
-**passwordless magic-link authentication**: a Rust Cargo workspace that
-builds, lints, and runs a real HTTP server with `/health` and `/ready`,
-structured logging, typed configuration for three environments, a
-PostgreSQL connection pool, a `users`/`workspaces`/`workspace_memberships`/
-`magic_link_tokens`/`sessions` schema, and auth endpoints (magic-link
-request/verify, refresh, logout, current-user). The frontend (under
-`frontend/`) has a public landing page, a real login flow (email →
-magic-link → verify → session), and an `/app` application shell that now
-requires an authenticated session, with a dashboard connected to the real
-`/health` endpoint. See the root [`README.md`](../README.md) for the
-environment model, frontend stack, authentication flow, and local
-development workflow, and [`CLAUDE.md`](../CLAUDE.md) for repository-wide
-rules — this document set doesn't repeat either. There is still no
-tenant-management business logic or business database tables (no
-properties, tenants, contracts, payments), and no public self-registration
-— users are only ever created via the `provision_user` administrative
-binary. Do not assume anything beyond that has been started — check the
-crates and `frontend/` directly rather than inferring from this document
-set.
+development foundation**, a **React frontend foundation**,
+**passwordless magic-link authentication**, **property and rentable-unit
+management** (Phase 1a), and **people and rental contracts** (Phase 1b):
+a Rust Cargo workspace that builds, lints, and runs a real HTTP server
+with `/health` and `/ready`, structured logging, typed configuration for
+three environments, a PostgreSQL connection pool, and a schema covering
+`users`/`workspaces`/`workspace_memberships`/`magic_link_tokens`/
+`sessions` (auth), `properties`/`units` (Phase 1a), and `persons`/
+`rental_contracts`/`rental_contract_parties` (Phase 1b) — every business
+table scoped to a workspace via composite foreign keys, never a bare
+`WHERE id = $1`. The frontend (under `frontend/`) has a public landing
+page, a real login flow (email → magic-link → verify → session), and an
+`/app` application shell requiring an authenticated session, with
+property/unit management (a creation wizard, list/detail/edit, archive)
+and people/rental-contract management (a person CRUD, a unit-occupancy
+detail page, a 5-step rental-contract wizard, cancel/terminate) all
+wired in. See the root [`README.md`](../README.md) for the environment
+model, frontend stack, authentication flow, and local development
+workflow, and [`CLAUDE.md`](../CLAUDE.md) for repository-wide rules —
+this document set doesn't repeat either. There is still no `Payment`,
+utility meter, settlement, or document business logic/tables, and no
+public self-registration — users are only ever created via the
+`provision_user` administrative binary. There is deliberately no
+`Tenant` entity — a person becomes a tenant only through a
+`ContractParty` linking it to a `RentalContract`, never a direct
+reference on a unit. Do not assume anything beyond what's listed here
+has been started — check the crates and `frontend/` directly rather than
+inferring from this document set.
 
 ## How to use these docs
 

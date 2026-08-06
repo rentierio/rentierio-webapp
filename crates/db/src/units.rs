@@ -203,31 +203,80 @@ pub async fn update(
     .map_err(map_insert_error)
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum ArchiveUnitError {
+    /// The unit has a rental contract that occupies it now or will in the
+    /// future (a confirmed contract, or a terminated one whose effective
+    /// end is still in the future) — archiving a unit must never silently
+    /// strand (or worse, hide) a current/upcoming tenancy. See
+    /// `rental_contracts::unit_has_current_or_future_contract`.
+    #[error("unit has a current or future rental contract")]
+    HasCurrentOrFutureContract,
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+}
+
 /// Archive a unit. Idempotent: archiving an already-archived unit is a
 /// successful no-op that returns its current (already archived) row,
 /// rather than an error or a second `updated_at` bump.
+///
+/// The unit row is locked `FOR UPDATE` for the whole check-then-archive
+/// sequence, which is what closes the race against a concurrent rental
+/// contract creation: `rental_contracts::create_with_parties` locks the
+/// same row `FOR SHARE` before it ever inserts a contract, so the two
+/// transactions serialize against each other rather than racing — either
+/// this archive commits first (and the contract-creation attempt then
+/// sees an inactive unit), or the contract commits first (and this
+/// archive attempt then sees it and rejects with
+/// [`ArchiveUnitError::HasCurrentOrFutureContract`]).
 pub async fn archive(
     pool: &PgPool,
     id: Uuid,
     workspace_id: Uuid,
-) -> Result<Option<Unit>, sqlx::Error> {
-    let newly_archived = sqlx::query_as::<_, Unit>(&format!(
+) -> Result<Option<Unit>, ArchiveUnitError> {
+    let mut tx = pool.begin().await?;
+
+    let existing = sqlx::query_as::<_, Unit>(&format!(
+        "SELECT {UNIT_COLUMNS} FROM units WHERE id = $1 AND workspace_id = $2 FOR UPDATE"
+    ))
+    .bind(id)
+    .bind(workspace_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some(existing) = existing else {
+        return Ok(None);
+    };
+
+    if existing.status != "active" {
+        // Idempotent no-op: nothing more to check for an already-archived
+        // unit.
+        tx.commit().await?;
+        return Ok(Some(existing));
+    }
+
+    if crate::rental_contracts::unit_has_current_or_future_contract(
+        &mut *tx,
+        existing.id,
+        workspace_id,
+    )
+    .await?
+    {
+        return Err(ArchiveUnitError::HasCurrentOrFutureContract);
+    }
+
+    let archived = sqlx::query_as::<_, Unit>(&format!(
         "UPDATE units SET status = 'archived', updated_at = now()
-         WHERE id = $1 AND workspace_id = $2 AND status = 'active'
+         WHERE id = $1 AND workspace_id = $2
          RETURNING {UNIT_COLUMNS}"
     ))
     .bind(id)
     .bind(workspace_id)
-    .fetch_optional(pool)
+    .fetch_one(&mut *tx)
     .await?;
 
-    if newly_archived.is_some() {
-        return Ok(newly_archived);
-    }
-
-    // Either already archived, or it doesn't exist in this workspace at
-    // all — this lookup tells the two apart for the caller.
-    find_by_id_and_workspace(pool, id, workspace_id).await
+    tx.commit().await?;
+    Ok(Some(archived))
 }
 
 #[cfg(test)]

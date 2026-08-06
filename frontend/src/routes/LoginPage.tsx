@@ -4,7 +4,7 @@ import type { FormEvent } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 
 import { requestMagicLink } from "@/api/auth";
-import { useAuth } from "@/auth/AuthContext";
+import { useAuth } from "@/auth/useAuth";
 import { Button } from "@/components/ui/Button";
 import { TextInput } from "@/components/ui/TextInput";
 

@@ -1,11 +1,13 @@
 # Domain Overview
 
 This describes the business domain as currently understood. `Property`
-and `Unit` (Phase 1a, see `.agents/roadmap.md`) are implemented in
-`crates/domain/src/property.rs` and `unit.rs`; everything else below is
-still just the shared vocabulary to design toward and the first thing to
-translate into `domain` crate types when its phase starts. Treat the
-unimplemented parts as a starting point to refine, not a locked spec.
+and `Unit` (Phase 1a) are implemented in `crates/domain/src/property.rs`
+and `unit.rs`; `Person` and `RentalContract`/`ContractParty` (Phase 1b)
+are implemented in `person.rs` and `rental_contract.rs` — see
+`.agents/roadmap.md`. Everything else below is still just the shared
+vocabulary to design toward and the first thing to translate into
+`domain` crate types when its phase starts. Treat the unimplemented parts
+as a starting point to refine, not a locked spec.
 
 ## Core entities
 
@@ -18,20 +20,38 @@ unimplemented parts as a starting point to refine, not a locked spec.
   necessarily has multiple units (a single-unit property is still a
   property with one unit). *Implemented — but never with a tenant
   reference; see the rule below.*
-- **Tenant** — a person (or household) renting a unit. Has contact
-  details. A tenant may have a history of multiple contracts over time
-  (e.g. renewals), and in principle could rent more than one unit. *Not
-  implemented (Phase 1b).*
-- **Rental Contract** — the agreement linking a tenant to a unit for a
-  period: start date, optional end date, rent amount, payment due day,
-  deposit, and any special terms. Contracts have a lifecycle
-  (draft/active/ended) and a contract should be the anchor point for
-  payments and documents that relate to that tenancy. *Not implemented
-  (Phase 1b).*
+- **Person** (implemented as `Person`; earlier drafts of this doc called
+  it "Tenant") — a standalone workspace contact: name, email, phone,
+  date of birth, permanent address, note. Deliberately not a `Tenant`
+  entity — a person only becomes a tenant by participating in a rental
+  contract as a **Contract Party** (see below), and the same person can
+  be a party on more than one contract over time (renewals) or even
+  concurrently (unusual but not prevented). No identity verification is
+  attempted (no national ID/birth number collected). *Implemented.*
+- **Contract Party** (implemented as `ContractParty`) — the join between
+  a `Person` and a `RentalContract`: the only place a person and a unit
+  become connected, and the reason a unit never references a tenant
+  directly. Every party has a role (currently always `tenant`) and an
+  `is_primary_contact` flag; a contract needs at least one party and
+  exactly one primary contact. *Implemented.*
+- **Rental Contract** (implemented as `RentalContract`) — the agreement
+  linking one or more contract parties to a single unit for a period:
+  start date, optional end date (`None` means indefinite), monthly rent
+  and required deposit (integer minor units, never floats), payment due
+  day, currency, and an optional contract number/note. A contract has a
+  small stored lifecycle (`confirmed`/`cancelled`/`terminated`) plus a
+  temporal state (`upcoming`/`active`/`ended`/`terminated`/`cancelled`)
+  that is always *derived* from the lifecycle plus dates and "today" —
+  never stored, never kept in sync by a scheduled job. Two contracts on
+  the same unit can never overlap (enforced by a PostgreSQL exclusion
+  constraint, not just application code). *Implemented — deposit and
+  rent are recorded as terms, not as payments actually made; see
+  "Payment" below.*
 - **Payment** — a record of rent (and possibly other charges) paid by a
   tenant against a contract: amount, date, and what it covers (e.g. which
-  billing period). Needed to answer "who is current, who is behind." *Not
-  implemented.*
+  billing period), including whether/when a deposit was actually
+  received or returned. Needed to answer "who is current, who is behind."
+  *Not implemented.*
 - **Utility Meter** — a physical meter (water, electricity, gas, heat,
   ...) attached to a unit or property. Has a type and unit of measure.
   *Not implemented.*
@@ -48,33 +68,35 @@ unimplemented parts as a starting point to refine, not a locked spec.
   timestamp, and storage location/reference. *Not implemented.*
 
 A rentable unit must never directly reference a current tenant. A person
-connects to a unit through Person → Rental Contract → Unit — never a
-foreign key on the unit itself — so a unit's "current tenant" is always
-derived by querying active contracts, not stored on the unit. This stays
-true once `Tenant`/`RentalContract` are implemented in Phase 1b; see
-`CLAUDE.md`'s "Properties and units" section.
+connects to a unit through Person → Contract Party → Rental Contract →
+Unit — never a foreign key on the unit itself — so a unit's "current
+tenant" is always derived by querying active contracts, not stored on
+the unit. See `CLAUDE.md`'s "Properties and units" section.
 
-## Relationships (indicative, not final)
+## Relationships (Phase 1b onward reflects what's actually implemented)
 
 ```
 Property 1───* Unit
 Unit 1───* UtilityMeter
 UtilityMeter 1───* MeterReading
-Unit 1───* RentalContract *───1 Tenant
+Unit 1───* RentalContract *───* Person   (through ContractParty)
 RentalContract 1───* Payment
 RentalContract 1───* AnnualSettlement
-(Property | Unit | Tenant | RentalContract | AnnualSettlement) 1───* Document
+(Property | Unit | Person | RentalContract | AnnualSettlement) 1───* Document
 ```
 
-Cardinalities above are a starting hypothesis (e.g. whether a contract
-can cover multiple units, or a tenant have concurrent contracts) and
-should be validated against how the landlord actually operates before
-being locked into a schema.
+`RentalContract *───* Person` (via `ContractParty`) was resolved as a
+many-to-many, not the one-tenant-per-contract hypothesis this section
+used to show — see "Resolved questions" below.
 
 ## Domain rules to capture (examples, not exhaustive)
 
 - A contract's end date, if set, must not precede its start date.
-- Two active contracts should not overlap for the same unit.
+  *Implemented.*
+- Two contracts should not overlap for the same unit (`starts_on..=
+  ends_on`, with an indefinite contract's `ends_on` treated as unbounded).
+  *Implemented as a PostgreSQL exclusion constraint, not just an
+  application-level check.*
 - A payment should be attributable to a specific contract and period, so
   arrears can be computed (expected rent so far vs. paid so far).
 - A meter reading's value should not be lower than the previous reading
@@ -83,18 +105,25 @@ being locked into a schema.
 - An annual settlement is scoped to a contract and a calendar year (or
   the portion of the year the contract was active).
 
+## Resolved questions (Phase 1b)
+
+- **Can a single rental contract cover multiple units, or is it always
+  one contract per unit per tenant?** Resolved: one contract always
+  belongs to exactly one unit, but a contract can have *multiple*
+  parties (e.g. a couple renting together) — the many-to-many direction
+  is contract-to-person, not contract-to-unit.
+- **Do former tenants and ended contracts need to remain queryable
+  indefinitely?** Resolved: yes. Contracts are never deleted, only
+  transitioned to `cancelled`/`terminated`; archiving a person never
+  touches their contract history.
+
 ## Deliberately open questions
 
-These need answers (from the landlord/user, not invented) before they're
-worth encoding in the schema:
+These still need answers (from the landlord/user, not invented) before
+they're worth encoding in the schema:
 
-- Can a single rental contract cover multiple units, or is it always one
-  contract per unit per tenant?
 - How are utility costs actually billed to the landlord (per-property
   invoices to allocate, or direct per-unit metering)?
-- Do former tenants and ended contracts need to remain queryable
-  indefinitely (likely yes, for settlements/history) — implying soft
-  deletion or an explicit "ended" state rather than deletion.
 
 Resolve these with the user before building the schema; don't guess and
 bake in an assumption that's expensive to unwind later.

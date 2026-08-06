@@ -189,6 +189,15 @@ pub enum ArchivePropertyError {
     NotFound,
     #[error("property has {active_unit_count} active units")]
     HasActiveUnits { active_unit_count: i64 },
+    /// A unit in this property has a rental contract that occupies it now
+    /// or will in the future (a confirmed contract, or a terminated one
+    /// whose effective end is still in the future). This blocks archival
+    /// even with `cascade_archive_units` — a cascade confirmation
+    /// authorizes archiving *units*, not silently ending a live or
+    /// upcoming tenancy. See
+    /// `rental_contracts::property_has_current_or_future_contract`.
+    #[error("property has a unit with a current or future rental contract")]
+    HasCurrentOrFutureContract,
     #[error(transparent)]
     Database(#[from] sqlx::Error),
 }
@@ -198,11 +207,18 @@ pub enum ArchivePropertyError {
 /// [`ArchivePropertyError::HasActiveUnits`] is returned; the caller must
 /// either archive the units first or retry with the cascade flag. If
 /// `cascade_archive_units` is `true`, the property and all of its active
-/// units are archived together in one transaction.
+/// units are archived together in one transaction. Either way, if any
+/// unit in the property has a current-or-future confirmed rental
+/// contract, the whole archival is rejected with
+/// [`ArchivePropertyError::HasCurrentOrFutureContract`] — never silently
+/// skipped or worked around.
 ///
-/// The existence check, active-unit count, and the archival itself all run
-/// inside one transaction (with the property row locked via `FOR UPDATE`)
-/// so a concurrent request can't race the active-unit check.
+/// The existence check, unit locks, active-unit count, and the archival
+/// itself all run inside one transaction (with the property row and every
+/// one of its unit rows locked via `FOR UPDATE`) so a concurrent request
+/// can't race the active-unit or current/future-contract check — the same
+/// pairing as `units::archive` versus `rental_contracts::create_with_parties`'s
+/// `FOR SHARE` lock on a unit row.
 pub async fn archive(
     pool: &PgPool,
     id: Uuid,
@@ -219,6 +235,26 @@ pub async fn archive(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(ArchivePropertyError::NotFound)?;
+
+    // Lock every unit row of this property so a concurrent
+    // `rental_contracts::create_with_parties` (which locks a unit row
+    // `FOR SHARE` before inserting) cannot slip a new contract in between
+    // this check and the archival below.
+    sqlx::query("SELECT id FROM units WHERE property_id = $1 AND workspace_id = $2 FOR UPDATE")
+        .bind(existing.id)
+        .bind(workspace_id)
+        .fetch_all(&mut *tx)
+        .await?;
+
+    if crate::rental_contracts::property_has_current_or_future_contract(
+        &mut *tx,
+        existing.id,
+        workspace_id,
+    )
+    .await?
+    {
+        return Err(ArchivePropertyError::HasCurrentOrFutureContract);
+    }
 
     if cascade_archive_units {
         sqlx::query(

@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
 import { useQueryClient } from "@tanstack/react-query";
@@ -10,8 +10,10 @@ import {
   refreshSession,
   verifyMagicLinkToken,
 } from "@/api/auth";
+import type { AuthContextValue, AuthState } from "@/auth/context";
+import { AuthContext } from "@/auth/context";
 
-type AuthStatus = "loading" | "authenticated" | "unauthenticated";
+export type { AuthContextValue } from "@/auth/context";
 
 // A refresh attempt either yields a fresh access token, or fails for one
 // of two distinct reasons callers must not conflate: "unauthenticated" is
@@ -23,30 +25,6 @@ type AuthStatus = "loading" | "authenticated" | "unauthenticated";
 type SessionRefreshResult =
   | { ok: true; accessToken: string }
   | { ok: false; reason: "unauthenticated" | "transient" };
-
-interface AuthState {
-  status: AuthStatus;
-  user: CurrentUser | null;
-  workspace: CurrentWorkspace | null;
-}
-
-export interface AuthContextValue extends AuthState {
-  /** Submits a magic-link token and, on success, establishes the session. */
-  completeMagicLinkLogin: (token: string) => Promise<boolean>;
-  logout: () => Promise<void>;
-  /**
-   * Attaches the current access token as `Authorization: Bearer`, and on a
-   * single 401 attempts one refresh-and-retry before giving up — never
-   * more than one retry, so a persistently failing backend cannot cause an
-   * infinite loop. Only a definitive "the refresh token is invalid"
-   * answer clears the session; a transient network/server failure during
-   * that refresh leaves the session as-is and simply surfaces this
-   * request's original 401 to the caller.
-   */
-  authenticatedFetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
-}
-
-const AuthContext = createContext<AuthContextValue | null>(null);
 
 const INITIAL_STATE: AuthState = { status: "loading", user: null, workspace: null };
 
@@ -203,12 +181,4 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
-}
-
-export function useAuth(): AuthContextValue {
-  const context = useContext(AuthContext);
-  if (!context) {
-    throw new Error("useAuth must be used within an AuthProvider");
-  }
-  return context;
 }

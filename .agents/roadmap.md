@@ -82,49 +82,51 @@ change. A stale roadmap is more harmful than no roadmap.
   relationships.
 - No person or tenant reference on a unit.
 
-### Phase 1b — People and rental contracts (next)
-
-Goal: answer who rents which unit, during which period, and under which basic
-contractual terms.
+### Phase 1b — People and rental contracts (done)
 
 #### People
 
-- Add workspace-scoped `Person` records.
-- Store name, optional contact information, optional date of birth, optional
-  permanent address, note, and active/archived state.
-- Do not store national identification numbers, identity document scans, or
-  similarly sensitive data in the initial version.
-- Add people list, create, detail, edit, and archive flows.
-- Archived people remain visible in historical contracts but cannot be selected
-  for new contracts.
+- Workspace-scoped `Person` records (never a `Tenant` entity) with name,
+  optional contact information, optional date of birth, optional permanent
+  address, note, and active/archived state.
+- No national identification numbers, identity document scans, or similarly
+  sensitive data stored in this version.
+- People list, create, detail, edit, and archive flows.
+- Archived people remain visible in historical contracts but cannot be
+  selected for new contracts.
 
 #### Rental contracts
 
-- Model `Person -> RentalContractParty -> RentalContract -> Unit`.
-- Support multiple tenants on one contract and exactly one primary contact.
-- Store contract number, inclusive start/end dates, indefinite-term contracts,
-  base monthly rent, currency, payment due day, required deposit amount, and
-  note.
-- Store lifecycle state separately from date-derived display state.
-- Initial lifecycle states: confirmed, cancelled, and terminated.
-- Derived UI states: upcoming, active, ended, cancelled, and terminated.
-- Enforce non-overlapping occupancy-producing contracts per unit at the
-  PostgreSQL level, including concurrent creation.
-- Prevent current or future contracts from being invalidated by archiving their
-  unit or parent property.
+- `Person -> ContractParty -> RentalContract -> Unit` domain model — a
+  person becomes a tenant only through a contract, never a direct unit
+  reference.
+- Multiple tenants on one contract, exactly one primary contact.
+- Contract number, inclusive start/end dates, indefinite-term contracts,
+  base monthly rent, currency, payment due day, required deposit amount,
+  and note. Money stored as integer minor units, never floats.
+- Lifecycle state (confirmed/cancelled/terminated) stored separately from
+  the derived, date-based display state (upcoming/active/ended/cancelled/
+  terminated) — see `domain::rental_contract::derive_temporal_state`.
+- Non-overlapping occupancy-producing contracts enforced per unit at the
+  PostgreSQL level (`rental_contracts_no_overlapping_occupancy` GiST
+  exclusion constraint), including under concurrent creation.
+- A unit or property with a current-or-future contract cannot be archived.
+- REST endpoints under `/people` and `/rental-contracts` (full CRUD plus
+  cancel/terminate lifecycle actions), with atomic transactional contract
+  creation covering brand-new and existing people in one request.
 
 #### Contract wizard
 
-- Add a guided contract creation flow:
+- Guided contract creation flow:
   1. Select or confirm the unit.
   2. Select existing people or create new people inline.
   3. Enter the rental period.
   4. Enter base financial terms.
   5. Review and save atomically.
-- Inline people, the contract, and contract parties are persisted only after the
-  final confirmation.
-- Add contract list, detail, edit, cancel, and terminate flows.
-- Add a unit detail page showing current, future, and historical occupancy.
+- Inline people, the contract, and contract parties are persisted only after
+  the final confirmation.
+- Contract list, detail, edit, cancel, and terminate flows.
+- Unit detail page showing current, future, and historical occupancy.
 
 #### Explicitly deferred
 
@@ -456,15 +458,16 @@ Goal: move beyond one manually provisioned landlord while preserving isolation.
 
 ## Recommended immediate order
 
-1. Phase 1b — People and rental contracts.
-2. Phase 2 — Recurring charges and obligations.
-3. Phase 3 — Payments and arrears.
-4. Phase 4 — Security deposits.
-5. Phase 5 — Meters and readings.
-6. Phase 6 — Actual utility and service costs.
-7. Phase 7 — Settlements.
-8. Phase 8 — Markdown/Typst document templates and PDF generation.
-9. Phase 9 — File documents and attachments.
-10. Phase 10 — Keys and handover protocols.
-11. Phase 11 — Dashboard and reporting.
-12. Phase 12 — Collaboration and controlled test access.
+Phase 1b is done (see above). Next up:
+
+1. Phase 2 — Recurring charges and obligations.
+2. Phase 3 — Payments and arrears.
+3. Phase 4 — Security deposits.
+4. Phase 5 — Meters and readings.
+5. Phase 6 — Actual utility and service costs.
+6. Phase 7 — Settlements.
+7. Phase 8 — Markdown/Typst document templates and PDF generation.
+8. Phase 9 — File documents and attachments.
+9. Phase 10 — Keys and handover protocols.
+10. Phase 11 — Dashboard and reporting.
+11. Phase 12 — Collaboration and controlled test access.

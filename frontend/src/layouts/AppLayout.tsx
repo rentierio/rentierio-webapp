@@ -2,7 +2,7 @@ import { useEffect } from "react";
 
 import { Outlet, useNavigate } from "@tanstack/react-router";
 
-import { useAuth } from "@/auth/AuthContext";
+import { useAuth } from "@/auth/useAuth";
 import { AppHeader } from "@/components/app/AppHeader";
 import { AppSidebar } from "@/components/app/AppSidebar";
 

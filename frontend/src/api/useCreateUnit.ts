@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 import type { UnitInput } from "@/api/properties";
 import { createUnit, propertyKeys } from "@/api/properties";
-import { useAuth } from "@/auth/AuthContext";
+import { useAuth } from "@/auth/useAuth";
 
 export function useCreateUnit(propertyId: string) {
   const { authenticatedFetch } = useAuth();

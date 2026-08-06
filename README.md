@@ -12,17 +12,21 @@ today — rather than a general-purpose multi-tenant SaaS product.
 
 This repository currently contains the **application runtime and local
 development foundation**, a **React frontend foundation**,
-**passwordless magic-link authentication**, and **property and rentable
-unit management**: a Rust workspace that builds and runs, a `/health` and
-`/ready` HTTP surface, structured logging, a PostgreSQL connection pool, a
-Taskfile-driven workflow for development, staging, and production
-configuration, a public landing page, a working login flow (magic-link
-email → verify → session), an authenticated `/app` shell, and a wizard to
-create properties with their rentable units. There is still no tenant,
-rental contract, payment, utility meter, settlement, or document data, and
-no public self-registration — see [`Authentication`](#authentication) and
-[`Properties and units`](#properties-and-units) below for what exists and
-[`.agents/roadmap.md`](./.agents/roadmap.md) for what comes next.
+**passwordless magic-link authentication**, **property and rentable
+unit management**, and **people and rental contracts**: a Rust workspace
+that builds and runs, a `/health` and `/ready` HTTP surface, structured
+logging, a PostgreSQL connection pool, a Taskfile-driven workflow for
+development, staging, and production configuration, a public landing
+page, a working login flow (magic-link email → verify → session), an
+authenticated `/app` shell, a wizard to create properties with their
+rentable units, and a wizard to create rental contracts linking people to
+units. There is still no payment, utility meter, settlement, or document
+data, and no public self-registration — see
+[`Authentication`](#authentication),
+[`Properties and units`](#properties-and-units), and
+[`People and rental contracts`](#people-and-rental-contracts) below for
+what exists and [`.agents/roadmap.md`](./.agents/roadmap.md) for what
+comes next.
 
 ## Technology stack
 
@@ -263,6 +267,45 @@ the db crate's repository tests, and the api crate's HTTP-level
 integration suite (the latter two need PostgreSQL — see `task
 test:integration`).
 
+## People and rental contracts
+
+The second tenant-management domain slice: landlords manage **people**
+(standalone contacts — name, contact details, date of birth, permanent
+address) who become tenants only by being a **party** on a **rental
+contract** for a unit. There is deliberately no `Tenant` entity and a
+unit never references a person directly — a unit's "current tenant" (and
+a person's "current unit") is always derived by looking at its active
+contracts, never stored. A contract's stored lifecycle
+(confirmed/cancelled/terminated) is separate from its derived temporal
+state (upcoming/active/ended/terminated/cancelled), which is computed
+fresh from dates and today's date on every read. Money (rent, deposit)
+is always an integer count of minor units, never a float.
+
+From a unit's detail page (or `/app/contracts/new`), a 5-step wizard
+creates a rental contract: unit → tenants (existing people and/or
+brand-new people entered inline, with exactly one marked as the primary
+contact) → period (start date, optional end date — `None` means an
+indefinite contract) → financial terms (monthly rent, deposit, payment
+due day) → review and save, all in one atomic transaction. Two contracts
+on the same unit can never overlap (enforced by a PostgreSQL exclusion
+constraint). A confirmed contract can later be edited (period/financial
+terms only — parties and unit stay fixed), cancelled (for a tenancy that
+never took effect), or terminated early (preserving the originally
+planned end date in history). A unit or property with a current-or-future
+rental contract cannot be archived; archiving a person never touches
+their contract history.
+
+Local testing: `task contracts:e2e` runs the full Playwright wizard flow
+(new and existing tenants, derived occupancy, cancel/terminate, overlap
+rejection and adjacency, archived-person exclusion from the tenant
+selector, mobile usability, and an unauthenticated-redirect check)
+against real PostgreSQL, the API, and the Vite dev server — same
+prerequisites as `auth:e2e`. `task contracts:test` runs the backend
+counterpart: domain validation/derivation tests, the db crate's
+repository tests, and the api crate's HTTP-level integration suite
+(covers both `/people` and `/rental-contracts`; the latter two need
+PostgreSQL — see `task test:integration`).
+
 ## Frontend
 
 `frontend/` is a React + TypeScript + Vite application — see the stack
@@ -285,7 +328,17 @@ dev-server proxy.
 /app/properties/:propertyId            Property detail (units, archive)
 /app/properties/:propertyId/edit       Edit property
 /app/properties/:propertyId/units/new  Add a unit to a property
+/app/units/:unitId                     Unit detail (derived occupancy, contract history)
 /app/units/:unitId/edit                Edit a unit
+/app/units/:unitId/contracts/new       Rental-contract wizard, pre-scoped to this unit
+/app/people                            People list
+/app/people/new                        Add a person
+/app/people/:personId                  Person detail (contact info, contract history)
+/app/people/:personId/edit             Edit a person
+/app/contracts                         Rental contracts list
+/app/contracts/new                     Rental-contract wizard (unit chosen in-wizard)
+/app/contracts/:contractId             Contract detail (cancel/terminate)
+/app/contracts/:contractId/edit        Edit a confirmed contract's terms
 /*                                     Not-found page
 ```
 
@@ -327,9 +380,10 @@ task frontend:lint         # ESLint
 task frontend:test         # Vitest (unit/component), once, not watch mode
 task frontend:build        # production build → frontend/dist/
 task frontend:e2e          # Playwright smoke tests (Chromium)
-task frontend:screenshots  # regenerate docs/screenshots/pr-5/*.png
+task frontend:screenshots  # regenerate docs/screenshots/pr-5/*.png and pr-6/*.png
 task auth:e2e              # full Playwright login flow (see Authentication)
 task properties:e2e        # full Playwright property/unit wizard flow
+task contracts:e2e         # full Playwright people/rental-contract wizard flow
 ```
 
 `frontend:e2e` starts both the real Rust API and the real Vite dev server
@@ -344,9 +398,13 @@ change.
 
 ### Current limitations (by design)
 
-- No tenant, rental contract, payment, utility meter, settlement, or
-  document data or UI yet — only properties and rentable units (see
-  [Properties and units](#properties-and-units)). The `/app` dashboard
+- No payment, utility meter, settlement, or document data or UI yet —
+  only properties/rentable units and people/rental contracts (see
+  [Properties and units](#properties-and-units) and
+  [People and rental contracts](#people-and-rental-contracts)). Rent
+  prescriptions, service advances, deposits actually received/returned,
+  contract PDFs/amendments/signatures, key handover, and tenant
+  invitations/accounts are all still out of scope. The `/app` dashboard
   still shows only neutral placeholders (e.g. "Zatím bez dat") for
   anything beyond that, never fabricated counts.
 - No public self-registration; `/register` remains a presentation-only

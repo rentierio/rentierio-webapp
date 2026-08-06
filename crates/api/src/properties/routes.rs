@@ -453,6 +453,9 @@ pub async fn archive_property(
         db::properties::ArchivePropertyError::HasActiveUnits { active_unit_count } => {
             ApiError::PropertyHasActiveUnits { active_unit_count }
         }
+        db::properties::ArchivePropertyError::HasCurrentOrFutureContract => {
+            ApiError::PropertyHasCurrentOrFutureContract
+        }
         db::properties::ArchivePropertyError::Database(err) => {
             map_db_error("archiving property", err)
         }
@@ -573,7 +576,12 @@ pub async fn archive_unit(
 ) -> Result<Json<UnitSummary>, ApiError> {
     let unit = db::units::archive(&state.db_pool, unit_id, ctx.workspace_id)
         .await
-        .map_err(|err| map_db_error("archiving unit", err))?
+        .map_err(|err| match err {
+            db::units::ArchiveUnitError::HasCurrentOrFutureContract => {
+                ApiError::UnitHasCurrentOrFutureContract
+            }
+            db::units::ArchiveUnitError::Database(err) => map_db_error("archiving unit", err),
+        })?
         .ok_or(ApiError::UnitNotFound)?;
 
     Ok(Json(UnitSummary::from(unit)))

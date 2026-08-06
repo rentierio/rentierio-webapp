@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 
 import type { ApiRequestError, PropertySummary } from "@/api/properties";
 import { fetchProperties, propertyKeys } from "@/api/properties";
-import { useAuth } from "@/auth/AuthContext";
+import { useAuth } from "@/auth/useAuth";
 
 /** Active properties for the current workspace, used by the properties
  * list page. */
