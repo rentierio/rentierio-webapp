@@ -13,11 +13,18 @@
 -- PostgreSQL's `=` treats two NULLs as unrelated for exclusion-constraint
 -- purposes, so comparing the raw column would let two 'water' charges (both
 -- NULL custom_label) coexist with overlapping periods without ever being
--- checked against each other. COALESCE(custom_label, '') normalizes every
--- "no label" charge to the same comparable value, so charges are correctly
--- grouped into "the same definition" by (contract_id, category, label) —
--- 'custom' charges with different labels remain independent definitions,
--- each versioned on its own.
+-- checked against each other. COALESCE(lower(custom_label), '') normalizes
+-- every "no label" charge to the same comparable value, so charges are
+-- correctly grouped into "the same definition" by (contract_id, category,
+-- label) — 'custom' charges with different labels remain independent
+-- definitions, each versioned on its own. lower() also means two labels
+-- differing only by case (e.g. 'Parking' and 'parking') are treated as the
+-- same definition, not two independent ones that could double-charge the
+-- same thing — the same case-insensitive comparison
+-- units_property_id_active_name_normalized_unique already uses for
+-- sibling unit names (custom_label is already required to be trimmed by
+-- the recurring_charges_custom_label check constraint, so lower() alone
+-- is enough here, without an extra btrim()).
 --
 -- No WHERE clause: unlike rental_contracts (whose 'cancelled' status never
 -- occupies a unit), every recurring_charges row represents an actual
@@ -27,6 +34,6 @@ ALTER TABLE recurring_charges
     EXCLUDE USING gist (
         contract_id WITH =,
         category WITH =,
-        COALESCE(custom_label, '') WITH =,
+        COALESCE(lower(custom_label), '') WITH =,
         daterange(valid_from, valid_to, '[]') WITH &&
     );
