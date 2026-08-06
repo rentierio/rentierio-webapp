@@ -97,6 +97,21 @@ pub enum ApiError {
     /// same person referenced more than once. Carries field-level detail
     /// like [`ApiError::ValidationFailed`].
     InvalidContractParties(Vec<FieldError>),
+    /// No recurring charge with the requested id exists on the requested
+    /// contract in the authenticated workspace — including one that
+    /// exists but belongs to a *different* contract or workspace, which
+    /// must be indistinguishable from "does not exist at all".
+    RecurringChargeNotFound,
+    /// A recurring charge's requested effective period overlaps another
+    /// version of the same charge definition (same contract, category,
+    /// and custom label) — the database's exclusion constraint rejected
+    /// the insert.
+    RecurringChargePeriodConflict,
+    /// A supersede/end action was requested against a recurring charge
+    /// version that is not the currently open one (its `validTo` is
+    /// already set) — only the open version of a charge definition can be
+    /// superseded or ended.
+    InvalidRecurringChargeTransition,
 }
 
 impl ApiError {
@@ -107,7 +122,8 @@ impl ApiError {
             | ApiError::PropertyNotFound
             | ApiError::UnitNotFound
             | ApiError::PersonNotFound
-            | ApiError::ContractNotFound => StatusCode::NOT_FOUND,
+            | ApiError::ContractNotFound
+            | ApiError::RecurringChargeNotFound => StatusCode::NOT_FOUND,
             ApiError::InvalidCredentials
             | ApiError::AuthenticationRequired
             | ApiError::SessionExpired => StatusCode::UNAUTHORIZED,
@@ -123,7 +139,9 @@ impl ApiError {
             | ApiError::UnitHasCurrentOrFutureContract
             | ApiError::PropertyHasCurrentOrFutureContract
             | ApiError::PersonHasCurrentOrFutureContract
-            | ApiError::InvalidContractTransition => StatusCode::CONFLICT,
+            | ApiError::InvalidContractTransition
+            | ApiError::RecurringChargePeriodConflict
+            | ApiError::InvalidRecurringChargeTransition => StatusCode::CONFLICT,
         }
     }
 
@@ -153,6 +171,9 @@ impl ApiError {
             ApiError::PersonHasCurrentOrFutureContract => "person_has_current_or_future_contract",
             ApiError::InvalidContractTransition => "invalid_contract_transition",
             ApiError::InvalidContractParties(_) => "invalid_contract_parties",
+            ApiError::RecurringChargeNotFound => "recurring_charge_not_found",
+            ApiError::RecurringChargePeriodConflict => "recurring_charge_period_conflict",
+            ApiError::InvalidRecurringChargeTransition => "invalid_recurring_charge_transition",
         }
     }
 
@@ -196,6 +217,13 @@ impl ApiError {
                 "This action is not valid for the contract's current status."
             }
             ApiError::InvalidContractParties(_) => "The contract's tenant list is invalid.",
+            ApiError::RecurringChargeNotFound => "The requested recurring charge was not found.",
+            ApiError::RecurringChargePeriodConflict => {
+                "The requested effective period overlaps another version of this charge."
+            }
+            ApiError::InvalidRecurringChargeTransition => {
+                "This action is only valid for a recurring charge's currently open version."
+            }
         }
     }
 
@@ -356,6 +384,9 @@ mod tests {
                 "required",
                 "At least one tenant is required.",
             )]),
+            ApiError::RecurringChargeNotFound,
+            ApiError::RecurringChargePeriodConflict,
+            ApiError::InvalidRecurringChargeTransition,
         ] {
             let message = err.message();
             for forbidden in ["sqlx", "SELECT", "panic", "/home", "postgres://"] {
@@ -374,6 +405,10 @@ mod tests {
             (ApiError::UnitNotFound, "unit_not_found"),
             (ApiError::PersonNotFound, "person_not_found"),
             (ApiError::ContractNotFound, "contract_not_found"),
+            (
+                ApiError::RecurringChargeNotFound,
+                "recurring_charge_not_found",
+            ),
         ] {
             let response = err.into_response();
             assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -418,6 +453,14 @@ mod tests {
             (
                 ApiError::InvalidContractTransition,
                 "invalid_contract_transition",
+            ),
+            (
+                ApiError::RecurringChargePeriodConflict,
+                "recurring_charge_period_conflict",
+            ),
+            (
+                ApiError::InvalidRecurringChargeTransition,
+                "invalid_recurring_charge_transition",
             ),
         ] {
             let response = err.into_response();
