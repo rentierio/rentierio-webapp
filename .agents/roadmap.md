@@ -111,6 +111,9 @@ was split into smaller implementation units.
   permanent address, notes, active/archive behavior, and archive safety.
 - `Person -> ContractParty -> RentalContract -> Unit` model with multiple
   tenants per contract and exactly one primary contact.
+- Contract records include an optional contract number, inclusive start and
+  nullable end dates for indefinite terms, base monthly rent, currency, payment
+  due day, required contractual deposit, and an optional note.
 - Contract lifecycle, inclusive periods, non-overlap database constraint,
   atomic creation with inline people, editing, cancellation, and termination.
 - People and contract list/detail/edit flows, five-step contract wizard, and
@@ -490,9 +493,10 @@ cannot execute raw HTML or raw Typst.
 ### PR 9.2 — Generic attachment relationships
 
 - Attach files to properties, units, people, contracts, payments, meter readings,
-  costs, settlements, and handover events through explicit typed links.
+  costs, and settlements through explicit typed links.
 - Prevent cross-workspace attachment references.
-- Out of scope: entity-specific presentation polish.
+- Out of scope: handover-event attachments and entity-specific presentation
+  polish.
 
 ### PR 9.3 — Attachment UI
 
@@ -520,13 +524,15 @@ cannot execute raw HTML or raw Typst.
 
 - Add handover event lifecycle, date, present people, notes, and unit condition.
 - Keep move-in and move-out as separate records.
-- Out of scope: defects, photos, meter readings, and PDF.
+- Out of scope: defects, photos, meter readings, attachments, and PDF.
 
 ### PR 10.4 — Handover details
 
-- Add defects, attachment links, selected meter boundary readings, and key ledger
-  references to handover events.
-- Add guided handover UI.
+- Add the typed, workspace-safe attachment relationship now that handover events
+  exist, together with defects, selected meter boundary readings, and key ledger
+  references.
+- Add guided handover UI with attachment management for photos and supporting
+  documents.
 - Out of scope: PDF generation.
 
 ### PR 10.5 — Handover protocol PDF
@@ -567,19 +573,33 @@ cannot execute raw HTML or raw Typst.
 
 ## Phase 12 — Collaboration and controlled access
 
-### PR 12.1 — Workspace invitations
+### PR 12.1 — Public test-access requests
+
+- Replace the presentation-only public `/register` page with a real request
+  form and API for controlled test access.
+- Store request email, optional name/message, creation time, status, and review
+  metadata without creating a user or workspace automatically.
+- Add a workspace-owner or administrator review view with approve, reject, and
+  duplicate-request handling.
+- Approval must continue through an explicit invitation or provisioning flow;
+  submitting a request never grants access by itself.
+- Out of scope: public self-registration and role management.
+
+### PR 12.2 — Workspace invitations
 
 - Add owner-created email invitations with expiry, acceptance, and revocation.
+- Allow an approved test-access request to seed an invitation without bypassing
+  the ordinary invitation and membership invariants.
 - Keep public self-registration disabled.
 - Out of scope: roles beyond owner/member.
 
-### PR 12.2 — Workspace membership management
+### PR 12.3 — Workspace membership management
 
 - Add member list, removal, invitation status, and safe last-owner protection.
 - Add workspace switching only when the user belongs to multiple workspaces.
 - Out of scope: fine-grained permissions.
 
-### PR 12.3 — Minimal role authorization
+### PR 12.4 — Minimal role authorization
 
 - Add only roles justified by real workflows, initially owner, manager,
   accountant, and read-only.
