@@ -144,13 +144,28 @@ was split into smaller implementation units.
   repository that creates/lists/updates charges, and preventing
   overlapping versions of the same charge — all PR 2.2's job.
 
-### PR 2.2 — Recurring-charge CRUD
+### PR 2.2 — Recurring-charge CRUD (done)
 
-- Add repository and API create/list/update/end operations.
-- Preserve historical versions rather than overwriting effective amounts.
-- Enforce non-overlapping effective periods for the same charge definition.
-- Add workspace and contract isolation tests.
-- Out of scope: React management UI and obligation generation.
+- Added `db::recurring_charges` (create/list/supersede/end) and the HTTP
+  API nested under a contract (`/rental-contracts/:contract_id/
+  recurring-charges`, plus `/:charge_id/supersede` and `/:charge_id/end`).
+- "Update" is exposed as an explicit `/supersede` action, not a `PATCH`:
+  it never overwrites a version's terms in place — it closes the
+  currently open version and inserts a new one carrying the same
+  identity, both in one transaction, preserving history rather than
+  overwriting effective amounts.
+- Added `recurring_charges_no_overlapping_effective_period`, a PostgreSQL
+  exclusion constraint (mirroring `rental_contracts_no_overlapping_
+  occupancy`'s shape) enforcing non-overlapping effective periods for the
+  same charge definition (same contract, category, and custom label) —
+  the invariant PR 2.1 deliberately deferred.
+- Added workspace isolation (a charge/contract from another workspace is
+  always `..._not_found`, never a distinguishable forbidden response) and
+  contract isolation (a charge id from a different contract in the *same*
+  workspace also 404s) tests, at both the `db` and HTTP layers.
+- Out of scope, as planned: the React management UI and the
+  monthly-obligation engine that would turn effective charges into
+  billable monthly rows — both later, focused PRs.
 
 ### PR 2.3 — Contract charge management UI
 
@@ -633,8 +648,9 @@ cannot execute raw HTML or raw Typst.
 
 ## Immediate execution order
 
-1. Continue Phase 2 with PR 2.2 — recurring-charge CRUD (PR 2.1 — charge
-   category and recurring-charge domain — is done).
+1. Continue Phase 2 with PR 2.3 — contract charge management UI (PR 2.1 —
+   charge category and recurring-charge domain — and PR 2.2 —
+   recurring-charge CRUD — are done).
 2. Continue through the numbered PRs in order unless priorities or domain
    assumptions change.
 3. Update this roadmap whenever an item is completed, combined with a tightly

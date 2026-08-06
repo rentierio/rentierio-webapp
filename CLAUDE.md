@@ -131,7 +131,7 @@ initial implementation:
 ## Recurring charges
 
 The third tenant-management domain slice (`.agents/roadmap.md`'s Phase
-2, PR 2.1) — see `.agents/domain-overview.md` for the full entity
+2, PRs 2.1-2.2) — see `.agents/domain-overview.md` for the full entity
 model. Rules from this slice apply to all future work in this area, not
 just its initial implementation:
 
@@ -162,17 +162,27 @@ just its initial implementation:
   `domain::recurring_charge::validate_new_recurring_charge` and by the
   `recurring_charges_custom_label_matches_category` database check
   constraint.
-- Preventing overlapping effective periods for two versions of "the
-  same charge" (same contract, category, and custom label) is
-  deliberately not enforced yet — that invariant belongs to the PR that
-  adds the repository actually creating and superseding versions
-  (`.agents/roadmap.md`'s PR 2.2), which is also this table's first
-  reader/writer.
-- Out of scope for this slice, do not build speculatively: the
-  repository/API/UI that creates, lists, updates, or ends a charge, and
-  the monthly-obligation engine that would turn effective charges into
-  billable monthly rows. These land in later, focused PRs — see
-  `.agents/roadmap.md`.
+- **A charge version is never overwritten in place.** Changing an
+  existing charge's terms going forward always closes the currently
+  open version (`valid_to IS NULL`) and inserts a new one with the same
+  identity (`contract_id`/category/`custom_label`) — exposed as the
+  explicit `POST .../:charge_id/supersede` action
+  (`db::recurring_charges::supersede`), never a `PATCH`. Ending a charge
+  with no replacement is the separate `POST .../:charge_id/end` action
+  (`db::recurring_charges::end`). Both require the target version to
+  still be open; acting on an already-closed one is rejected
+  (`InvalidTransition`), not silently accepted.
+- **Non-overlapping effective periods for two versions of "the same
+  charge" (same contract, category, and custom label) is a PostgreSQL
+  exclusion constraint** (`recurring_charges_no_overlapping_effective_
+  period`), not only an application-level check — do not remove or
+  weaken it when touching charge creation/supersession. Different
+  categories, and different `custom_label`s within `custom`, are
+  independent definitions and may freely overlap.
+- Out of scope for this slice, do not build speculatively: the React
+  management UI, and the monthly-obligation engine that would turn
+  effective charges into billable monthly rows. These land in later,
+  focused PRs — see `.agents/roadmap.md`.
 
 ## Testing and validation
 
