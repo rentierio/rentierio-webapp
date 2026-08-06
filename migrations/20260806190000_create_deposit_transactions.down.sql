@@ -1,0 +1,5 @@
+DROP TRIGGER rental_contracts_deposit_currency_guard ON rental_contracts;
+DROP FUNCTION prevent_contract_currency_change_with_deposits();
+DROP TABLE deposit_transactions;
+DROP FUNCTION prevent_deposit_transaction_mutation();
+DROP FUNCTION enforce_deposit_transaction_reversal();

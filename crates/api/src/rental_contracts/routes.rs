@@ -620,6 +620,9 @@ pub async fn update_contract(
                 db::rental_contracts::UpdateContractError::PeriodConflict => {
                     ApiError::ContractPeriodConflict
                 }
+                db::rental_contracts::UpdateContractError::DepositCurrencyLocked => {
+                    ApiError::ContractDepositCurrencyLocked
+                }
                 db::rental_contracts::UpdateContractError::Database(err) => {
                     map_db_error("updating rental contract", err)
                 }

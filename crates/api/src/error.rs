@@ -92,6 +92,12 @@ pub enum ApiError {
     /// cancelling an already-terminated contract, or terminating a
     /// cancelled one).
     InvalidContractTransition,
+    /// The reversal target does not exist in this contract and workspace.
+    DepositTransactionNotFound,
+    /// An immutable ledger transaction can be reversed at most once.
+    DepositTransactionAlreadyReversed,
+    /// Deposit activity fixes the contract currency for ledger consistency.
+    ContractDepositCurrencyLocked,
     /// The rental contract's party list is structurally invalid: no
     /// parties, no primary contact, more than one primary contact, or the
     /// same person referenced more than once. Carries field-level detail
@@ -108,6 +114,7 @@ impl ApiError {
             | ApiError::UnitNotFound
             | ApiError::PersonNotFound
             | ApiError::ContractNotFound => StatusCode::NOT_FOUND,
+            ApiError::DepositTransactionNotFound => StatusCode::NOT_FOUND,
             ApiError::InvalidCredentials
             | ApiError::AuthenticationRequired
             | ApiError::SessionExpired => StatusCode::UNAUTHORIZED,
@@ -124,6 +131,8 @@ impl ApiError {
             | ApiError::PropertyHasCurrentOrFutureContract
             | ApiError::PersonHasCurrentOrFutureContract
             | ApiError::InvalidContractTransition => StatusCode::CONFLICT,
+            ApiError::DepositTransactionAlreadyReversed => StatusCode::CONFLICT,
+            ApiError::ContractDepositCurrencyLocked => StatusCode::CONFLICT,
         }
     }
 
@@ -152,6 +161,9 @@ impl ApiError {
             }
             ApiError::PersonHasCurrentOrFutureContract => "person_has_current_or_future_contract",
             ApiError::InvalidContractTransition => "invalid_contract_transition",
+            ApiError::DepositTransactionNotFound => "deposit_transaction_not_found",
+            ApiError::DepositTransactionAlreadyReversed => "deposit_transaction_already_reversed",
+            ApiError::ContractDepositCurrencyLocked => "contract_deposit_currency_locked",
             ApiError::InvalidContractParties(_) => "invalid_contract_parties",
         }
     }
@@ -195,6 +207,9 @@ impl ApiError {
             ApiError::InvalidContractTransition => {
                 "This action is not valid for the contract's current status."
             }
+            ApiError::DepositTransactionNotFound => "The requested deposit transaction was not found.",
+            ApiError::DepositTransactionAlreadyReversed => "This deposit transaction has already been reversed.",
+            ApiError::ContractDepositCurrencyLocked => "The contract currency cannot change after deposit activity has been recorded.",
             ApiError::InvalidContractParties(_) => "The contract's tenant list is invalid.",
         }
     }

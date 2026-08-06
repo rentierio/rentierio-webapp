@@ -1,0 +1,70 @@
+import { useState } from "react";
+
+import type { DepositTransaction, DepositTransactionInput, DepositTransactionKind } from "@/api/deposits";
+import { ApiRequestError } from "@/api/http";
+import { useCreateDepositTransaction, useDepositLedger } from "@/api/useDepositLedger";
+import { DepositTransactionDialog } from "@/components/contracts/DepositTransactionDialog";
+import { Alert } from "@/components/ui/Alert";
+import { Button } from "@/components/ui/Button";
+import { Card } from "@/components/ui/Card";
+import { Dialog } from "@/components/ui/Dialog";
+import { EmptyState } from "@/components/ui/EmptyState";
+import { TextareaInput } from "@/components/ui/TextareaInput";
+import { formatIsoDate, todayIsoDate } from "@/lib/date";
+import { formatMoney } from "@/lib/money";
+
+const LABELS: Record<DepositTransactionKind, string> = {
+  receipt: "Přijetí", increase: "Navýšení", partial_return: "Částečné vrácení",
+  final_return: "Konečné vrácení", deduction: "Srážka", reversal: "Storno", correction: "Oprava",
+};
+
+function total(rows: DepositTransaction[], kinds: DepositTransactionKind[]) {
+  return rows.filter((row) => kinds.includes(row.kind)).reduce((sum, row) => sum + row.amountMinor, 0);
+}
+
+function actionError(error: unknown) {
+  if (!(error instanceof ApiRequestError)) return "Pohyb kauce se nepodařilo uložit.";
+  if (error.code === "deposit_transaction_already_reversed") return "Tento pohyb už byl stornován. Historii jsme znovu načetli.";
+  if (error.code === "deposit_transaction_not_found") return "Původní pohyb už není dostupný. Historii jsme znovu načetli.";
+  if (error.code === "validation_failed") return "Zkontrolujte částku, datum a povinný důvod.";
+  return "Pohyb kauce se nepodařilo uložit.";
+}
+
+export function DepositLedgerSection({ contractId }: { contractId: string }) {
+  const ledger = useDepositLedger(contractId);
+  const create = useCreateDepositTransaction(contractId);
+  const [entryOpen, setEntryOpen] = useState(false);
+  const [reversalTarget, setReversalTarget] = useState<DepositTransaction | null>(null);
+  const [reversalReason, setReversalReason] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = (input: DepositTransactionInput, success: () => void) => {
+    setError(null);
+    create.mutate(input, { onSuccess: success, onError: (mutationError) => {
+      setError(actionError(mutationError));
+      if (["deposit_transaction_already_reversed", "deposit_transaction_not_found"].includes(mutationError.code)) void ledger.refetch();
+    } });
+  };
+
+  if (ledger.isPending) return <p className="text-sm text-slate-500">Načítáme kauci…</p>;
+  if (ledger.isError) return <Alert tone="warning" title="Kauci se nepodařilo načíst."><button className="font-medium underline" onClick={() => void ledger.refetch()}>Zkusit znovu</button></Alert>;
+
+  const data = ledger.data;
+  const reversedIds = new Set(data.transactions.map((row) => row.reversesTransactionId).filter(Boolean));
+  const activeTransactions = data.transactions.filter((row) => row.kind !== "reversal" && !reversedIds.has(row.id));
+  const received = total(activeTransactions, ["receipt", "increase"]);
+  const returned = total(activeTransactions, ["partial_return", "final_return"]);
+  const deducted = total(activeTransactions, ["deduction"]);
+
+  return <section className="flex flex-col gap-4" aria-labelledby="deposit-heading">
+    <div className="flex items-center justify-between gap-4"><div><h2 id="deposit-heading" className="text-lg font-semibold text-slate-900">Kauce</h2><p className="text-sm text-slate-500">Smluvní požadavek a skutečně evidované peníze jsou vedeny odděleně.</p></div><Button onClick={() => { setError(null); setEntryOpen(true); }}>Zapsat pohyb</Button></div>
+    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+      {[['Požadováno', data.requiredAmountMinor], ['Přijato', received], ['Sraženo', deducted], ['Vráceno', returned], ['Aktuálně drženo', data.heldAmountMinor]].map(([label, amount]) =>
+        <Card key={label as string} className={label === 'Aktuálně drženo' ? "border-brand-300 bg-brand-50" : ""}><p className="text-xs font-medium uppercase tracking-wide text-slate-500">{label}</p><p className="mt-1 text-lg font-semibold text-slate-900">{formatMoney(amount as number, data.currencyCode)}</p></Card>)}
+    </div>
+    {data.transactions.length === 0 ? <EmptyState title="Zatím bez pohybů kauce" description="Až přijmete nebo vrátíte kauci, záznam se zobrazí zde." /> :
+      <Card className="overflow-x-auto p-0"><table className="w-full text-left text-sm"><thead className="border-b bg-slate-50 text-slate-600"><tr><th className="px-4 py-3">Datum</th><th className="px-4 py-3">Pohyb</th><th className="px-4 py-3">Částka</th><th className="px-4 py-3">Důvod</th><th className="px-4 py-3"><span className="sr-only">Akce</span></th></tr></thead><tbody>{data.transactions.map((row) => { const target = row.reversesTransactionId ? data.transactions.find((candidate) => candidate.id === row.reversesTransactionId) : undefined; const isReversed = reversedIds.has(row.id); return <tr key={row.id} className="border-b last:border-0"><td className="px-4 py-3 whitespace-nowrap">{formatIsoDate(row.occurredOn)}</td><td className="px-4 py-3 font-medium">{LABELS[row.kind]}{isReversed ? <span className="ml-2 text-xs font-normal text-slate-500">(stornováno)</span> : null}{target ? <span className="block text-xs font-normal text-slate-500">Storno: {LABELS[target.kind]} z {formatIsoDate(target.occurredOn)}</span> : null}</td><td className="px-4 py-3 whitespace-nowrap">{row.balanceEffectMinor > 0 ? "+" : "−"}{formatMoney(Math.abs(row.balanceEffectMinor), row.currencyCode)}</td><td className="px-4 py-3 text-slate-600">{row.reason ?? "—"}</td><td className="px-4 py-3 text-right">{row.kind !== "reversal" && !isReversed ? <Button variant="secondary" aria-label={`Stornovat ${LABELS[row.kind].toLowerCase()} ze dne ${formatIsoDate(row.occurredOn)}`} onClick={() => { setError(null); setReversalReason(""); setReversalTarget(row); }}>Stornovat</Button> : null}</td></tr>; })}</tbody></table></Card>}
+    {entryOpen ? <DepositTransactionDialog open onClose={() => setEntryOpen(false)} isPending={create.isPending} errorMessage={error} onSubmit={(input) => submit(input, () => setEntryOpen(false))} /> : null}
+    <Dialog open={reversalTarget !== null} onClose={() => setReversalTarget(null)} title="Stornovat pohyb kauce?"><p>Storno původní záznam nesmaže. Přidá nový pohyb s přesně opačným dopadem, aby historie zůstala dohledatelná.</p><div className="mt-4"><TextareaInput label="Důvod storna (povinný)" value={reversalReason} onChange={(event) => setReversalReason(event.target.value)} /></div>{error ? <div className="mt-3"><Alert tone="warning">{error}</Alert></div> : null}<div className="mt-6 flex justify-end gap-3"><Button variant="secondary" onClick={() => setReversalTarget(null)}>Zrušit</Button><Button disabled={!reversalReason.trim() || create.isPending} onClick={() => reversalTarget && submit({ kind: "reversal", amountMinor: null, occurredOn: todayIsoDate(), reason: reversalReason.trim(), reversesTransactionId: reversalTarget.id }, () => setReversalTarget(null))}>{create.isPending ? "Ukládáme…" : "Potvrdit storno"}</Button></div></Dialog>
+  </section>;
+}

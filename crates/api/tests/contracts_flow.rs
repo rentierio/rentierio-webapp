@@ -1666,3 +1666,126 @@ async fn every_people_and_contract_endpoint_requires_authentication() {
         );
     }
 }
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn deposit_ledger_is_immutable_balanced_and_workspace_isolated() {
+    let (app, state) = test_app().await;
+    let (_workspace_a, token_a) = provision_workspace(&state, "deposit-a").await;
+    let (_workspace_b, token_b) = provision_workspace(&state, "deposit-b").await;
+    let (_, unit_id) = create_unit_via_http(&app, &token_a).await;
+    let contract_response = create_contract(
+        &app,
+        &token_a,
+        &unit_id,
+        "2026-08-01",
+        None,
+        json!([new_tenant_party("Kauce", true)]),
+    )
+    .await;
+    assert_eq!(contract_response.status(), StatusCode::CREATED);
+    let contract_id = json_body(contract_response).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let receipt_response = app.clone().oneshot(request(
+        "POST",
+        &format!("/rental-contracts/{contract_id}/deposit-transactions"),
+        &token_a,
+        Some(json!({ "kind": "receipt", "amountMinor": 2900000, "occurredOn": "2026-08-02", "reason": null, "reversesTransactionId": null })),
+    )).await.unwrap();
+    assert_eq!(receipt_response.status(), StatusCode::CREATED);
+    let receipt_id = json_body(receipt_response).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let return_response = app.clone().oneshot(request(
+        "POST",
+        &format!("/rental-contracts/{contract_id}/deposit-transactions"),
+        &token_a,
+        Some(json!({ "kind": "partial_return", "amountMinor": 400000, "occurredOn": "2027-08-02", "reason": null, "reversesTransactionId": null })),
+    )).await.unwrap();
+    assert_eq!(return_response.status(), StatusCode::CREATED);
+
+    let reversal_response = app.clone().oneshot(request(
+        "POST",
+        &format!("/rental-contracts/{contract_id}/deposit-transactions"),
+        &token_a,
+        Some(json!({ "kind": "reversal", "amountMinor": null, "occurredOn": "2027-08-03", "reason": "Entered in error", "reversesTransactionId": receipt_id })),
+    )).await.unwrap();
+    assert_eq!(reversal_response.status(), StatusCode::CREATED);
+
+    let duplicate_reversal = app.clone().oneshot(request(
+        "POST",
+        &format!("/rental-contracts/{contract_id}/deposit-transactions"),
+        &token_a,
+        Some(json!({ "kind": "reversal", "amountMinor": null, "occurredOn": "2027-08-04", "reason": "Duplicate", "reversesTransactionId": receipt_id })),
+    )).await.unwrap();
+    assert_eq!(duplicate_reversal.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        json_body(duplicate_reversal).await["error"]["code"],
+        "deposit_transaction_already_reversed"
+    );
+
+    let ledger = app
+        .clone()
+        .oneshot(request(
+            "GET",
+            &format!("/rental-contracts/{contract_id}/deposit-transactions"),
+            &token_a,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(ledger.status(), StatusCode::OK);
+    let ledger = json_body(ledger).await;
+    assert_eq!(ledger["requiredAmountMinor"], 2_900_000);
+    assert_eq!(ledger["heldAmountMinor"], -400_000);
+    assert_eq!(ledger["transactions"].as_array().unwrap().len(), 3);
+
+    let foreign = app
+        .clone()
+        .oneshot(request(
+            "GET",
+            &format!("/rental-contracts/{contract_id}/deposit-transactions"),
+            &token_b,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(foreign.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        json_body(foreign).await["error"]["code"],
+        "contract_not_found"
+    );
+
+    let foreign_create = app.clone().oneshot(request(
+        "POST",
+        &format!("/rental-contracts/{contract_id}/deposit-transactions"),
+        &token_b,
+        Some(json!({ "kind": "increase", "amountMinor": 10000, "occurredOn": "2027-08-05", "reason": null, "reversesTransactionId": null })),
+    )).await.unwrap();
+    assert_eq!(foreign_create.status(), StatusCode::NOT_FOUND);
+
+    let currency_change = app
+        .clone()
+        .oneshot(request(
+            "PATCH",
+            &format!("/rental-contracts/{contract_id}"),
+            &token_a,
+            Some(json!({
+                "unitId": unit_id, "contractNumber": "2027-001", "startsOn": "2026-08-01",
+                "endsOn": null, "monthlyRentAmountMinor": 1450000, "currencyCode": "EUR",
+                "paymentDueDay": 15, "requiredDepositAmountMinor": 2900000, "note": null
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(currency_change.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        json_body(currency_change).await["error"]["code"],
+        "contract_deposit_currency_locked"
+    );
+}
