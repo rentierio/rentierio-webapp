@@ -442,6 +442,50 @@ async fn create_rejects_a_charge_on_a_cancelled_contract() {
     );
 }
 
+/// A charge's currency must match its contract's — create_contract_via_http
+/// always uses CZK.
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn create_rejects_a_currency_mismatch_with_the_contract() {
+    let (app, state) = test_app().await;
+    let (_workspace, token) = provision_workspace(&state, "charges-currency-mismatch").await;
+    let contract_id = create_contract_via_http(&app, &token).await;
+
+    let mut payload = sample_charge_payload("water", None, 25_000, "2027-01-01", None);
+    payload["currencyCode"] = json!("EUR");
+
+    let response = create_charge(&app, &token, &contract_id, payload).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = json_body(response).await;
+    assert_eq!(body["error"]["code"], "validation_failed");
+    assert_eq!(
+        body["error"]["details"]["fields"][0]["field"],
+        "currencyCode"
+    );
+}
+
+/// A charge cannot take effect before the tenancy itself begins —
+/// create_contract_via_http always starts the contract on 2027-01-01.
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn create_rejects_a_valid_from_before_the_contracts_starts_on() {
+    let (app, state) = test_app().await;
+    let (_workspace, token) = provision_workspace(&state, "charges-before-start").await;
+    let contract_id = create_contract_via_http(&app, &token).await;
+
+    let response = create_charge(
+        &app,
+        &token,
+        &contract_id,
+        sample_charge_payload("water", None, 25_000, "2026-12-31", None),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = json_body(response).await;
+    assert_eq!(body["error"]["code"], "validation_failed");
+    assert_eq!(body["error"]["details"]["fields"][0]["field"], "validFrom");
+}
+
 #[tokio::test]
 #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
 async fn different_categories_and_custom_labels_never_conflict_even_overlapping() {
@@ -540,6 +584,61 @@ async fn supersedes_the_currently_open_version_and_returns_previous_and_current(
         listed["charges"].as_array().unwrap().len(),
         2,
         "history must be preserved, not overwritten"
+    );
+}
+
+/// The cancelled-contract rejection isn't specific to `create` — `supersede`
+/// also inserts a brand-new row and needs the identical guard.
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn supersede_rejects_a_charge_on_a_cancelled_contract() {
+    let (app, state) = test_app().await;
+    let (_workspace, token) = provision_workspace(&state, "charges-supersede-cancelled").await;
+    let contract_id = create_contract_via_http(&app, &token).await;
+
+    let created = json_body(
+        create_charge(
+            &app,
+            &token,
+            &contract_id,
+            sample_charge_payload("water", None, 25_000, "2027-01-01", None),
+        )
+        .await,
+    )
+    .await;
+    let charge_id = created["id"].as_str().unwrap();
+
+    let cancel_response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            &format!("/rental-contracts/{contract_id}/cancel"),
+            &token,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(cancel_response.status(), StatusCode::OK);
+
+    let response = supersede_charge(
+        &app,
+        &token,
+        &contract_id,
+        charge_id,
+        json!({
+            "amountMinor": 27_500,
+            "currencyCode": "CZK",
+            "validFrom": "2027-07-01",
+            "validTo": null,
+            "dueDay": 15,
+            "participatesInSettlement": true,
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        json_body(response).await["error"]["code"],
+        "contract_cancelled"
     );
 }
 
@@ -818,6 +917,10 @@ async fn every_recurring_charge_endpoint_requires_authentication() {
     for (method, uri) in [
         (
             "GET",
+            format!("/rental-contracts/{contract_id}/recurring-charges"),
+        ),
+        (
+            "POST",
             format!("/rental-contracts/{contract_id}/recurring-charges"),
         ),
         (
