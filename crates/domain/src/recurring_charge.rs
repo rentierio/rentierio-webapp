@@ -40,6 +40,22 @@
 //! contract from having overlapping `valid_from..=valid_to` ranges) — that
 //! invariant belongs to PR 2.2, which is what actually persists and
 //! supersedes versions.
+//!
+//! ## Update PR 2.2: creating, superseding, and ending versions
+//!
+//! [`validate_new_recurring_charge`] validates a charge definition's first
+//! version (identity — `contract_id`/[`ChargeCategory`]/`custom_label` —
+//! plus terms). Changing an *existing* charge going forward never mutates
+//! a version in place (see the module's opening paragraph): a caller
+//! either supersedes it — [`validate_new_recurring_charge_version`]
+//! validates the new terms, [`validate_supersession`] checks the new
+//! version's `valid_from` against the version it replaces — or ends it
+//! outright with no replacement ([`validate_charge_end`]). The `db` crate
+//! (`db::recurring_charges`) is what actually loads the version being
+//! superseded/ended, closes its `valid_to`, and — for a supersession —
+//! inserts the new row, inside one transaction; non-overlapping effective
+//! periods per charge definition are additionally enforced by a PostgreSQL
+//! exclusion constraint, not just these application-level checks.
 
 use chrono::NaiveDate;
 use uuid::Uuid;
@@ -168,6 +184,98 @@ pub struct ValidatedRecurringCharge {
     pub participates_in_settlement: bool,
 }
 
+/// The terms shared by a charge's first version ([`NewRecurringCharge`])
+/// and every version that later supersedes it
+/// ([`NewRecurringChargeVersion`]) — everything except the identity fields
+/// (`contract_id`/category/`custom_label`) that stay fixed for the life of
+/// a charge definition. Validated together by [`validate_terms`] so the
+/// two callers can never drift out of sync on amount/currency/period/
+/// due-day rules.
+struct RawTerms {
+    amount_minor: i64,
+    currency_code: String,
+    valid_from: NaiveDate,
+    valid_to: Option<NaiveDate>,
+    due_day: i32,
+}
+
+struct ValidatedTerms {
+    amount_minor: i64,
+    currency_code: String,
+    due_day: i32,
+}
+
+/// Validates `amount_minor`, `currency_code`, `valid_from`/`valid_to`
+/// ordering, and `due_day` — the fields both [`validate_new_recurring_charge`]
+/// and [`validate_new_recurring_charge_version`] need. Pushes onto the
+/// caller's shared `errors` list rather than returning its own, so a
+/// caller can combine these errors with identity-field errors (category,
+/// `custom_label`) before deciding whether the whole input is valid.
+fn validate_terms(errors: &mut Vec<FieldError>, input: &RawTerms) -> Option<ValidatedTerms> {
+    let amount_valid = if input.amount_minor <= 0 {
+        errors.push(FieldError::new(
+            "amountMinor",
+            "out_of_range",
+            "amountMinor must be a positive amount.",
+        ));
+        false
+    } else if input.amount_minor > MAX_AMOUNT_MINOR {
+        errors.push(FieldError::new(
+            "amountMinor",
+            "out_of_range",
+            format!("amountMinor must be at most {MAX_AMOUNT_MINOR}."),
+        ));
+        false
+    } else {
+        true
+    };
+
+    let currency_code = {
+        let upper = input.currency_code.trim().to_ascii_uppercase();
+        if SUPPORTED_CURRENCY_CODES.contains(&upper.as_str()) {
+            Some(upper)
+        } else {
+            errors.push(FieldError::new(
+                "currencyCode",
+                "invalid_choice",
+                format!(
+                    "currencyCode must be one of: {}.",
+                    SUPPORTED_CURRENCY_CODES.join(", ")
+                ),
+            ));
+            None
+        }
+    };
+
+    if let Some(valid_to) = input.valid_to {
+        if valid_to < input.valid_from {
+            errors.push(FieldError::new(
+                "validTo",
+                "before_valid_from",
+                "validTo must not be before validFrom.",
+            ));
+        }
+    }
+
+    let due_day_valid = (MIN_DUE_DAY..=MAX_DUE_DAY).contains(&input.due_day);
+    if !due_day_valid {
+        errors.push(FieldError::new(
+            "dueDay",
+            "out_of_range",
+            format!("dueDay must be between {MIN_DUE_DAY} and {MAX_DUE_DAY}."),
+        ));
+    }
+
+    match (amount_valid, currency_code, due_day_valid) {
+        (true, Some(currency_code), true) => Some(ValidatedTerms {
+            amount_minor: input.amount_minor,
+            currency_code,
+            due_day: input.due_day,
+        }),
+        _ => None,
+    }
+}
+
 /// Validate and normalize a single recurring charge's fields. This does not
 /// check the contract's existence/workspace/status, or any other charge
 /// already effective on the same contract — both need database access and
@@ -222,70 +330,137 @@ pub fn validate_new_recurring_charge(
         }
     }
 
-    if input.amount_minor <= 0 {
-        errors.push(FieldError::new(
-            "amountMinor",
-            "out_of_range",
-            "amountMinor must be a positive amount.",
-        ));
-    } else if input.amount_minor > MAX_AMOUNT_MINOR {
-        errors.push(FieldError::new(
-            "amountMinor",
-            "out_of_range",
-            format!("amountMinor must be at most {MAX_AMOUNT_MINOR}."),
-        ));
-    }
-
-    let currency_code = {
-        let upper = input.currency_code.trim().to_ascii_uppercase();
-        if SUPPORTED_CURRENCY_CODES.contains(&upper.as_str()) {
-            Some(upper)
-        } else {
-            errors.push(FieldError::new(
-                "currencyCode",
-                "invalid_choice",
-                format!(
-                    "currencyCode must be one of: {}.",
-                    SUPPORTED_CURRENCY_CODES.join(", ")
-                ),
-            ));
-            None
-        }
-    };
-
-    if let Some(valid_to) = input.valid_to {
-        if valid_to < input.valid_from {
-            errors.push(FieldError::new(
-                "validTo",
-                "before_valid_from",
-                "validTo must not be before validFrom.",
-            ));
-        }
-    }
-
-    if !(MIN_DUE_DAY..=MAX_DUE_DAY).contains(&input.due_day) {
-        errors.push(FieldError::new(
-            "dueDay",
-            "out_of_range",
-            format!("dueDay must be between {MIN_DUE_DAY} and {MAX_DUE_DAY}."),
-        ));
-    }
+    let terms = validate_terms(
+        &mut errors,
+        &RawTerms {
+            amount_minor: input.amount_minor,
+            currency_code: input.currency_code,
+            valid_from: input.valid_from,
+            valid_to: input.valid_to,
+            due_day: input.due_day,
+        },
+    );
 
     if !errors.is_empty() {
         return Err(errors);
     }
+    let terms = terms.expect("validated above: errors is empty");
 
     Ok(ValidatedRecurringCharge {
         contract_id: input.contract_id,
         category: category.expect("validated above: errors is empty"),
         custom_label: custom_label.expect("validated above: errors is empty"),
-        amount_minor: input.amount_minor,
-        currency_code: currency_code.expect("validated above: errors is empty"),
+        amount_minor: terms.amount_minor,
+        currency_code: terms.currency_code,
         valid_from: input.valid_from,
         valid_to: input.valid_to,
-        due_day: input.due_day,
+        due_day: terms.due_day,
         participates_in_settlement: input.participates_in_settlement,
     })
+}
+
+/// Terms for a new version that supersedes a charge definition's currently
+/// open version — every field an existing charge can change going forward,
+/// excluding its identity (`contract_id`/category/`custom_label`), which
+/// stays fixed for the life of the definition. See
+/// [`validate_new_recurring_charge_version`] and [`validate_supersession`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewRecurringChargeVersion {
+    pub amount_minor: i64,
+    pub currency_code: String,
+    pub valid_from: NaiveDate,
+    pub valid_to: Option<NaiveDate>,
+    pub due_day: i32,
+    pub participates_in_settlement: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedRecurringChargeVersion {
+    pub amount_minor: i64,
+    pub currency_code: String,
+    pub valid_from: NaiveDate,
+    pub valid_to: Option<NaiveDate>,
+    pub due_day: i32,
+    pub participates_in_settlement: bool,
+}
+
+/// Validate a new version's own terms — the same amount/currency/period/
+/// due-day rules [`validate_new_recurring_charge`] applies, minus the
+/// identity fields a supersession never changes. Does not check the
+/// version it would replace; see [`validate_supersession`] for that.
+pub fn validate_new_recurring_charge_version(
+    input: NewRecurringChargeVersion,
+) -> Result<ValidatedRecurringChargeVersion, Vec<FieldError>> {
+    let mut errors: Vec<FieldError> = Vec::new();
+
+    let terms = validate_terms(
+        &mut errors,
+        &RawTerms {
+            amount_minor: input.amount_minor,
+            currency_code: input.currency_code,
+            valid_from: input.valid_from,
+            valid_to: input.valid_to,
+            due_day: input.due_day,
+        },
+    );
+
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    let terms = terms.expect("validated above: errors is empty");
+
+    Ok(ValidatedRecurringChargeVersion {
+        amount_minor: terms.amount_minor,
+        currency_code: terms.currency_code,
+        valid_from: input.valid_from,
+        valid_to: input.valid_to,
+        due_day: terms.due_day,
+        participates_in_settlement: input.participates_in_settlement,
+    })
+}
+
+/// Validate that a new version may supersede the currently open version
+/// starting at `existing_valid_from`: the new version's `valid_from` must
+/// be strictly after it, so the version being replaced always keeps at
+/// least one day of effective history rather than being backdated over
+/// entirely. The `db` crate is what actually loads `existing_valid_from`
+/// (from the row being superseded, locked inside the same transaction that
+/// closes it and inserts the new one) — this function only checks the two
+/// dates against each other.
+pub fn validate_supersession(
+    existing_valid_from: NaiveDate,
+    new_valid_from: NaiveDate,
+) -> Result<(), Vec<FieldError>> {
+    if new_valid_from <= existing_valid_from {
+        Err(vec![FieldError::new(
+            "validFrom",
+            "not_after_current_version",
+            "validFrom must be strictly after the current version's validFrom.",
+        )])
+    } else {
+        Ok(())
+    }
+}
+
+/// Validate a request to end a charge definition's currently open version
+/// as of `ending_valid_to`, with no replacement version — the charge
+/// definition simply stops applying from that date on. Mirrors
+/// [`crate::rental_contract::validate_termination`]'s single bound check;
+/// unlike a contract, a charge version has no separate "originally
+/// planned end" to preserve, so there is nothing else to validate against.
+pub fn validate_charge_end(
+    existing_valid_from: NaiveDate,
+    ending_valid_to: NaiveDate,
+) -> Result<(), Vec<FieldError>> {
+    if ending_valid_to < existing_valid_from {
+        Err(vec![FieldError::new(
+            "validTo",
+            "before_valid_from",
+            "validTo must not be before the current version's validFrom.",
+        )])
+    } else {
+        Ok(())
+    }
 }
 
 /// Whether a charge version with this `valid_from`/`valid_to` is the
@@ -536,5 +711,130 @@ mod tests {
             None,
             NaiveDate::from_ymd_opt(2026, 12, 31).unwrap()
         ));
+    }
+
+    // -----------------------------------------------------------------
+    // validate_new_recurring_charge_version
+    // -----------------------------------------------------------------
+
+    fn valid_version_input() -> NewRecurringChargeVersion {
+        NewRecurringChargeVersion {
+            amount_minor: 27_500,
+            currency_code: "czk".to_string(),
+            valid_from: NaiveDate::from_ymd_opt(2027, 7, 1).unwrap(),
+            valid_to: None,
+            due_day: 15,
+            participates_in_settlement: true,
+        }
+    }
+
+    #[test]
+    fn version_accepts_valid_input_and_normalizes_currency() {
+        let validated = validate_new_recurring_charge_version(valid_version_input()).unwrap();
+        assert_eq!(validated.currency_code, "CZK");
+        assert_eq!(validated.amount_minor, 27_500);
+    }
+
+    #[test]
+    fn version_rejects_non_positive_amount() {
+        for bad in [0, -100] {
+            let mut input = valid_version_input();
+            input.amount_minor = bad;
+            let errors = validate_new_recurring_charge_version(input).unwrap_err();
+            assert!(errors.iter().any(|e| e.field == "amountMinor"));
+        }
+    }
+
+    #[test]
+    fn version_rejects_an_unsupported_currency() {
+        let mut input = valid_version_input();
+        input.currency_code = "XYZ".to_string();
+        let errors = validate_new_recurring_charge_version(input).unwrap_err();
+        assert!(errors.iter().any(|e| e.field == "currencyCode"));
+    }
+
+    #[test]
+    fn version_rejects_valid_to_before_valid_from() {
+        let mut input = valid_version_input();
+        input.valid_to = Some(NaiveDate::from_ymd_opt(2027, 1, 1).unwrap());
+        let errors = validate_new_recurring_charge_version(input).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "validTo" && e.code == "before_valid_from"));
+    }
+
+    #[test]
+    fn version_rejects_due_day_out_of_range() {
+        for bad in [0, 32] {
+            let mut input = valid_version_input();
+            input.due_day = bad;
+            let errors = validate_new_recurring_charge_version(input).unwrap_err();
+            assert!(errors.iter().any(|e| e.field == "dueDay"));
+        }
+    }
+
+    #[test]
+    fn version_reports_every_invalid_field_at_once() {
+        let mut input = valid_version_input();
+        input.amount_minor = 0;
+        input.currency_code = "XYZ".to_string();
+        input.due_day = 99;
+        let errors = validate_new_recurring_charge_version(input).unwrap_err();
+        assert!(errors.iter().any(|e| e.field == "amountMinor"));
+        assert!(errors.iter().any(|e| e.field == "currencyCode"));
+        assert!(errors.iter().any(|e| e.field == "dueDay"));
+    }
+
+    // -----------------------------------------------------------------
+    // validate_supersession
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn supersession_requires_the_new_version_to_start_strictly_after_the_old_one() {
+        let existing_valid_from = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+
+        assert!(validate_supersession(
+            existing_valid_from,
+            NaiveDate::from_ymd_opt(2027, 1, 2).unwrap()
+        )
+        .is_ok());
+
+        let same_day = validate_supersession(existing_valid_from, existing_valid_from).unwrap_err();
+        assert!(same_day
+            .iter()
+            .any(|e| e.field == "validFrom" && e.code == "not_after_current_version"));
+
+        let earlier = validate_supersession(
+            existing_valid_from,
+            NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+        )
+        .unwrap_err();
+        assert!(earlier
+            .iter()
+            .any(|e| e.field == "validFrom" && e.code == "not_after_current_version"));
+    }
+
+    // -----------------------------------------------------------------
+    // validate_charge_end
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn charge_end_accepts_a_date_on_or_after_valid_from() {
+        let valid_from = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+        assert!(validate_charge_end(valid_from, valid_from).is_ok());
+        assert!(
+            validate_charge_end(valid_from, NaiveDate::from_ymd_opt(2027, 6, 30).unwrap()).is_ok()
+        );
+    }
+
+    #[test]
+    fn charge_end_rejects_a_date_before_valid_from() {
+        let valid_from = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+        let errors =
+            validate_charge_end(valid_from, NaiveDate::from_ymd_opt(2026, 12, 31).unwrap())
+                .unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "validTo" && e.code == "before_valid_from"));
     }
 }
