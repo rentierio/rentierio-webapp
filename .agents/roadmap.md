@@ -1,446 +1,591 @@
 # Roadmap
 
-This roadmap describes the intended product order for Rentierio. Each phase
-should land as one or more focused vertical pull requests covering domain,
-database, API, frontend, tests, and documentation. Do not implement a later
-phase inside an earlier phase merely because it appears convenient.
+This roadmap describes the intended delivery order for Rentierio. It is an
+implementation plan, not only a list of product areas.
 
-Update this file whenever priorities, domain assumptions, or completed phases
-change. A stale roadmap is more harmful than no roadmap.
+Every numbered `PR x.y` section below represents one intended pull request.
+Bullets inside that section are acceptance criteria for that PR, not separate
+pull requests. Update this document whenever priorities, domain assumptions, or
+completed work change.
+
+## Pull-request sizing guidance
+
+The original roadmap grouped complete product areas into large vertical slices.
+That produced changes that were difficult to review, test, and safely adjust.
+Future work should prefer smaller, focused changes, but size is a planning
+heuristic rather than a merge gate:
+
+- Aim for roughly 800-3,000 changed lines when that produces a coherent,
+  independently reviewable capability.
+- Treat changed-line count as a signal, not an acceptance criterion. Count
+  additions and deletions across handwritten source, tests, migrations, and
+  documentation; report lockfiles and generated artifacts separately.
+- Larger pull requests are acceptable when splitting would create artificial
+  architectural seams, duplicate migrations, non-deployable intermediate
+  states, or more review risk than keeping tightly coupled work together.
+- Prefer one primary user capability, one migration set, and one main UI flow
+  per PR, but combine closely related pieces when they are clearer and safer as
+  one change.
+- Keep each PR independently buildable, migratable, testable, and deployable
+  whenever practical.
+- A PR may introduce a small backend seam before its UI when that is the cleanest
+  review boundary. The following PR should consume that seam; do not accumulate
+  unused infrastructure.
+- Do not include unrelated refactors, formatting churn, dependency upgrades, or
+  documentation rewrites merely because the same files are already open.
+- When a change becomes difficult to review, first consider splitting by
+  behavior rather than arbitrarily by crate. A small end-to-end capability is
+  generally preferred over a complete backend followed much later by a complete
+  frontend.
+- When a larger PR remains the better option, explain the coupling and provide a
+  review guide in the PR description.
+- Every PR should state what is deliberately out of scope.
+
+## Definition of done for every implementation PR
+
+- Workspace isolation is explicit in domain boundaries, SQL, API handlers, and
+  authorization-sensitive UI behavior.
+- Cross-workspace resources appear as not found.
+- Domain validation and PostgreSQL constraints remain authoritative; frontend
+  validation exists for user experience only.
+- Migrations have a reviewed down migration when reversal is safe.
+- New behavior has focused unit or component tests and integration coverage
+  where persistence or authorization is involved.
+- The relevant Rust, frontend, integration, and end-to-end checks pass.
+- User-facing text is Czech; code, comments, commits, PR text, and technical
+  documentation are English.
+- No known dead code, unused API shape, or placeholder path is left behind.
 
 ## Standing product and architecture rules
 
-- All business data belongs to a workspace and every read or mutation must be
-  explicitly scoped by the authenticated `workspace_id`.
-- Cross-workspace resources must appear as not found.
+- All business data belongs to a workspace and every read or mutation is scoped
+  by the authenticated `workspace_id`.
 - A rentable unit never directly references a current tenant. Occupancy is
-  always derived from rental contracts and their parties.
+  derived from rental contracts and their parties.
 - People are modeled as `Person`. A person becomes a tenant through a rental
-  contract, not through a separate permanent `Tenant` entity.
-- Historical business records are archived, cancelled, terminated, or closed;
-  they are not physically deleted when they may be required for contracts,
-  payments, settlements, or documents.
+  contract, not through a permanent `Tenant` entity.
+- Historical business records are archived, cancelled, terminated, finalized,
+  reversed, or replaced rather than physically deleted when they may be needed
+  for contracts, payments, settlements, or documents.
 - Money is stored as integer minor units with an explicit currency code.
-- Frontend validation is for user experience only. Rust domain validation and
-  PostgreSQL constraints remain authoritative.
-- Every phase includes its own UI. There is no separate late "build all UI"
-  phase.
+- Date-only rental concepts use one documented business timezone consistently
+  in SQL, Rust, and the frontend.
+- Every product area gains UI incrementally. There is no final phase that builds
+  all remaining UI at once.
 
-## Phase 0 — Foundation (done)
+## Completed foundations
+
+### Phase 0 — Repository foundation (done)
 
 - Cargo workspace with `domain`, `db`, and `api` crates.
 - CI, repository documentation, formatting, linting, tests, and repository
   conventions.
-- No business logic, schema, authentication, or frontend.
 
-## Phase 0.5 — Runtime and local development foundation (done)
+### Phase 0.5 — Runtime and local development (done)
 
-- Typed and validated development, staging, and production configuration.
-- `Taskfile.yml` as the standard workflow entry point.
-- Local PostgreSQL and Mailpit through `compose.dev.yml`.
-- Multi-stage Docker image.
-- `/health`, `/ready`, structured logging, request IDs, and graceful shutdown.
-- Staging and production defined only as a configuration contract; deployment
-  remains in the infrastructure repository.
+- Typed development, staging, and production configuration.
+- Taskfile workflow, PostgreSQL and Mailpit development services, Docker image,
+  health/readiness endpoints, structured logging, and graceful shutdown.
 
-## Phase 0.75 — Frontend foundation (done)
+### Phase 0.75 — Frontend foundation (done)
 
-- React, strict TypeScript, Vite, Tailwind CSS, TanStack Router, and TanStack
-  Query under `frontend/`.
-- Public landing page and separate `/app` application shell.
-- Login and registration presentation placeholders.
-- Vitest, React Testing Library, Playwright smoke tests, and screenshot
-  generation.
-- Development `/api` proxy to the Rust API.
+- React, strict TypeScript, Vite, Tailwind CSS, TanStack Router, TanStack Query,
+  Vitest, React Testing Library, Playwright, and screenshot generation.
 
-## Phase 0.9 — Authentication and workspace boundary (done)
+### Phase 0.9 — Authentication and workspace boundary (done)
 
-- Passwordless magic-link authentication.
-- `users`, `workspaces`, `workspace_memberships`, `magic_link_tokens`, and
-  revocable `sessions`.
-- Short-lived access JWTs and rotating HttpOnly refresh sessions with replay
-  detection.
-- Manual user provisioning only; no public registration.
-- Protected `/app` routes and complete React login flow.
-- End-to-end authentication through real Mailpit email delivery.
-
-## Phase 1 — Core rental domain
+- Passwordless magic-link authentication, revocable rotating sessions, manual
+  provisioning, protected application routes, and real Mailpit end-to-end tests.
 
 ### Phase 1a — Properties and rentable units (done)
 
-- Workspace-scoped `Property` and `Unit` domain models.
-- Supported unit types: apartment, house, room, garage, commercial, and other.
-- Property address, custom unit names, floors, disposition, and floor area.
-- Atomic five-step property creation wizard:
-  1. Basic information.
-  2. Address.
-  3. Unit count.
-  4. Unit configuration.
-  5. Review and save.
-- Property and unit list, detail, edit, add, and archive flows.
-- Composite database constraints preventing cross-workspace property/unit
-  relationships.
-- No person or tenant reference on a unit.
+- Workspace-scoped properties and units, property creation wizard, CRUD and
+  archival flows, and database-level cross-workspace relationship protection.
 
 ### Phase 1b — People and rental contracts (done)
 
-#### People
+Implemented in PR #7 as one larger coherent vertical slice before this roadmap
+was split into smaller implementation units.
 
-- Workspace-scoped `Person` records (never a `Tenant` entity) with name,
-  optional contact information, optional date of birth, optional permanent
-  address, note, and active/archived state.
-- No national identification numbers, identity document scans, or similarly
-  sensitive data stored in this version.
-- People list, create, detail, edit, and archive flows.
-- Archived people remain visible in historical contracts but cannot be
-  selected for new contracts.
+- Workspace-scoped `Person` records with contact details, date of birth,
+  permanent address, notes, active/archive behavior, and archive safety.
+- `Person -> ContractParty -> RentalContract -> Unit` model with multiple
+  tenants per contract and exactly one primary contact.
+- Contract lifecycle, inclusive periods, non-overlap database constraint,
+  atomic creation with inline people, editing, cancellation, and termination.
+- People and contract list/detail/edit flows, five-step contract wizard, and
+  unit occupancy history.
+- Current/future contracts block unit and property archival.
+- Lifecycle filters, current occupancy summaries, and contract actions were
+  aligned during review before merge.
 
-#### Rental contracts
+## Phase 2 — Recurring charges and obligations
 
-- `Person -> ContractParty -> RentalContract -> Unit` domain model — a
-  person becomes a tenant only through a contract, never a direct unit
-  reference.
-- Multiple tenants on one contract, exactly one primary contact.
-- Contract number, inclusive start/end dates, indefinite-term contracts,
-  base monthly rent, currency, payment due day, required deposit amount,
-  and note. Money stored as integer minor units, never floats.
-- Lifecycle state (confirmed/cancelled/terminated) stored separately from
-  the derived, date-based display state (upcoming/active/ended/cancelled/
-  terminated) — see `domain::rental_contract::derive_temporal_state`.
-- Non-overlapping occupancy-producing contracts enforced per unit at the
-  PostgreSQL level (`rental_contracts_no_overlapping_occupancy` GiST
-  exclusion constraint), including under concurrent creation.
-- A unit or property with a current-or-future contract cannot be archived.
-- REST endpoints under `/people` and `/rental-contracts` (full CRUD plus
-  cancel/terminate lifecycle actions), with atomic transactional contract
-  creation covering brand-new and existing people in one request.
+### PR 2.1 — Charge category and recurring-charge domain
 
-#### Contract wizard
+- Add recurring charge definitions linked to a rental contract.
+- Support rent, water, electricity, gas, heating, waste, cleaning, common-area
+  electricity, internet, and custom categories.
+- Store amount, currency, valid-from, optional valid-to, due day, and whether the
+  charge participates in settlement.
+- Decide and document the single source of truth for base rent.
+- Out of scope: API/UI and generated monthly obligations.
 
-- Guided contract creation flow:
-  1. Select or confirm the unit.
-  2. Select existing people or create new people inline.
-  3. Enter the rental period.
-  4. Enter base financial terms.
-  5. Review and save atomically.
-- Inline people, the contract, and contract parties are persisted only after
-  the final confirmation.
-- Contract list, detail, edit, cancel, and terminate flows.
-- Unit detail page showing current, future, and historical occupancy.
+### PR 2.2 — Recurring-charge CRUD
 
-#### Explicitly deferred
+- Add repository and API create/list/update/end operations.
+- Preserve historical versions rather than overwriting effective amounts.
+- Enforce non-overlapping effective periods for the same charge definition.
+- Add workspace and contract isolation tests.
+- Out of scope: React management UI and obligation generation.
 
-- Service advances.
-- Payment schedules and payment records.
-- Actual deposit receipts and returns.
-- Contract PDF generation.
-- Amendments and signatures.
+### PR 2.3 — Contract charge management UI
 
-## Phase 2 — Recurring charges and payment obligations
+- Add contract-level charge list, create, edit, and end-date flows.
+- Show fixed versus settleable charges and the currently effective monthly total.
+- Keep inactive historical versions visible.
+- Out of scope: monthly obligation rows and payments.
 
-Goal: define what should be paid for every contract and billing period before
-recording what was actually paid.
+### PR 2.4 — Monthly obligation engine
 
-### Phase 2a — Charge definitions
+- Add monthly obligation records or deterministic materialization rules from
+  effective recurring charges.
+- Define partial first/last month behavior and due-day behavior for short months.
+- Make generation idempotent and safe under concurrent execution.
+- Add calculation and integration tests.
+- Out of scope: obligation UI, payment allocation, and settlements.
 
-- Add versioned recurring charge definitions linked to a rental contract.
-- Supported charge categories should include at least:
-  - base rent,
-  - water advance,
-  - electricity advance,
-  - gas advance,
-  - heating advance,
-  - waste collection,
-  - cleaning,
-  - common-area electricity,
-  - internet or other service,
-  - custom charge.
-- Allow each contract to enable only the charges that apply.
-- Store amount, currency, valid-from date, optional valid-to date, due-day rule,
-  and settlement behavior.
-- Distinguish charges that are settled against actual costs from fixed charges
-  that are not reconciled.
-- Preserve historical versions when amounts change.
+### PR 2.5 — Obligation timeline and adjustments
 
-### Phase 2b — Monthly obligations
-
-- Generate or derive monthly obligations from active charge definitions.
-- Define behavior for partial first and last months.
-- Define due-date behavior when the selected day does not exist in a month.
-- Show a contract-level monthly breakdown and total expected amount.
-- Support manual one-off adjustments with a reason and audit-friendly history.
-- Do not generate annual utility settlements yet.
+- Add contract obligation timeline and monthly breakdown UI.
+- Add one-off debit/credit adjustments with reason and immutable history.
+- Show expected totals by month and as of a selected date.
+- Out of scope: recording incoming payments.
 
 ## Phase 3 — Payments, allocation, and arrears
 
-Goal: record incoming money and explain clearly which obligations it covers.
+### PR 3.1 — Manual payment records
 
-### Phase 3a — Payment records
+- Add workspace-scoped payment domain, schema, repository, and API.
+- Store contract, received date, amount, currency, method, reference, source, and
+  note.
+- Preserve corrections through reversal rather than destructive deletion.
+- Out of scope: allocation and frontend payment entry.
 
-- Add workspace-scoped payment records linked to a rental contract.
-- Store received date, amount, currency, payment method, reference, note, and
-  source.
-- Allow manual entry first.
-- Preserve corrections through explicit reversal or adjustment rather than
-  destructive edits where practical.
+### PR 3.2 — Manual payment UI
 
-### Phase 3b — Payment allocation
+- Add contract payment list, payment detail, and manual payment entry.
+- Display reversed payments clearly and exclude them from active totals.
+- Add focused component and real-stack E2E coverage.
+- Out of scope: automatic allocation and bank import.
 
-- Allocate a payment across one or more obligations.
-- Support automatic oldest-first allocation and manual correction.
-- Track unallocated overpayments and partial payments.
-- Compute expected, paid, overdue, and prepaid amounts for a contract as of a
+### PR 3.3 — Payment allocation engine
+
+- Add allocation rows from payments to obligations.
+- Support oldest-due-first automatic allocation, partial allocation, and
+  unallocated overpayment.
+- Make allocation transactional and deterministic.
+- Out of scope: manual allocation editor and arrears UI.
+
+### PR 3.4 — Allocation review and correction UI
+
+- Show how each payment is allocated.
+- Allow manual reallocation within the same contract while preserving an audit
+  trail.
+- Explain unallocated and partially covered amounts.
+- Out of scope: bank import.
+
+### PR 3.5 — Arrears and account balance
+
+- Compute expected, paid, overdue, prepaid, and unallocated amounts as of a
   selected date.
-- Add contract payment history, payment detail, and arrears views.
+- Add contract account summary and period ledger.
+- Add edge-case tests for reversals, adjustments, and partial allocations.
+- Out of scope: cross-contract household accounting.
 
-### Phase 3c — Bank import (later within Phase 3)
+### PR 3.6 — Bank statement file import
 
-- Import structured bank statement data, initially through a simple supported
-  file format.
-- Match payments using account, amount, variable symbol/reference, and date.
-- Require user confirmation for uncertain matches.
-- Do not build direct bank integrations before manual entry and import are
-  stable.
+- Add one documented CSV or structured statement format.
+- Parse and validate imports into staged payment candidates without immediately
+  mutating the ledger.
+- Reject duplicate import rows using stable source identifiers.
+- Out of scope: automatic matching confirmation UI and direct bank APIs.
+
+### PR 3.7 — Payment matching workflow
+
+- Suggest contract matches from amount, reference/variable symbol, account, and
+  date.
+- Require confirmation for uncertain matches.
+- Convert confirmed candidates into ordinary payment records through the same
+  API invariants as manual entry.
+- Out of scope: direct bank synchronization.
 
 ## Phase 4 — Security deposits
 
-Goal: distinguish the contractual deposit requirement from actual money held.
+### PR 4.1 — Deposit ledger backend
 
 - Add deposit transactions linked to a rental contract.
-- Support receipt, increase, partial return, final return, deduction, and manual
-  correction.
-- Store amount, date, reason, note, and resulting held balance.
-- Show required deposit, actually received amount, deductions, returned amount,
-  and current held balance separately.
-- Preserve deposit history after the contract ends.
-- Later document generation may use deposit transactions for settlement or
-  handover documents.
+- Support receipt, increase, partial return, final return, deduction, reversal,
+  and correction.
+- Keep required contractual deposit separate from actual money held.
+- Out of scope: deposit UI and generated confirmations.
 
-## Phase 5 — Utility meters, readings, and energy data
+### PR 4.2 — Deposit balance UI
 
-Goal: attach physical meters and consumption history to properties or units,
-not directly to people.
+- Add contract deposit summary and transaction history.
+- Show required, received, deducted, returned, and currently held amounts.
+- Add transaction entry dialogs with clear Czech explanations.
+- Out of scope: PDF confirmation.
 
-### Phase 5a — Meter registry
+### PR 4.3 — Deposit closing workflow
 
-- Add `UtilityMeter` linked to either a property or a rentable unit.
-- Initial meter types:
-  - electricity,
-  - cold water,
-  - hot water,
-  - gas,
-  - heat,
-  - custom.
-- Store user-facing name, meter identifier/serial number, unit of measure,
-  decimal precision, installation date, optional removal date, and status.
-- Support main property meters and sub-meters on individual units.
-- Preserve removed/replaced meters for history.
+- Add guided final return/deduction workflow when a contract ends.
+- Prevent returning more than the held balance.
+- Preserve reasons and links to later handover or settlement documents.
+- Out of scope: automatic accounting export.
 
-### Phase 5b — Meter readings
+## Phase 5 — Utility meters and readings
 
-- Add timestamped or date-based readings linked to a meter.
-- Store value, reading date, source, note, and optional evidence document/photo
-  reference later.
-- Prevent decreasing readings unless a meter replacement, rollover, or explicit
-  correction explains the change.
-- Calculate consumption between readings.
-- Add meter detail, reading history, and new-reading UI.
+Meters and readings belong to a property or unit. They never belong directly to
+one tenant. Contract links explain handover boundaries only.
 
-### Phase 5c — Handover readings
+### PR 5.1 — Meter registry backend
 
-- Allow readings to be associated with contract start, contract termination, or
-  unit handover events.
-- Use these boundaries later when splitting consumption between consecutive
-  contracts.
-- A reading remains owned by the meter/unit; the contract association only
-  explains the relevant boundary.
+- Add property/unit meter domain and schema.
+- Support electricity, cold water, hot water, gas, heat, and custom types.
+- Store name, serial number, measurement unit, precision, installation date,
+  optional removal date, and status.
+- Out of scope: meter UI and readings.
+
+### PR 5.2 — Meter registry UI
+
+- Add property/unit meter list, create, detail, edit, remove, and archive flows.
+- Distinguish property main meters from unit sub-meters.
+- Preserve replaced meters in history.
+- Out of scope: readings.
+
+### PR 5.3 — Meter reading backend
+
+- Add date-based readings with decimal-safe values, source, and note.
+- Calculate consumption between adjacent readings.
+- Reject unexplained decreases.
+- Add workspace, ordering, and precision tests.
+- Out of scope: reading UI and replacement exceptions.
+
+### PR 5.4 — Reading history and entry UI
+
+- Add meter reading history, consumption display, and new-reading form.
+- Highlight missing previous readings and suspicious values.
+- Add focused E2E coverage for a real meter and two readings.
+- Out of scope: rollover and replacement handling.
+
+### PR 5.5 — Meter replacement and rollover
+
+- Add explicit replacement, reset, and rollover events.
+- Allow a lower reading only when linked to one of these events.
+- Preserve continuity across old and new meters without rewriting history.
+- Out of scope: contract handover links.
+
+### PR 5.6 — Contract boundary readings
+
+- Associate existing meter readings with move-in, move-out, contract start, or
+  contract termination boundaries.
+- Keep ownership of the reading on the meter; the contract link is contextual.
+- Expose boundary readings on contract and unit detail.
+- Out of scope: complete handover protocols.
 
 ## Phase 6 — Actual utility and service costs
 
-Goal: record what the landlord was actually charged so advances can be
-reconciled.
+### PR 6.1 — Actual cost records
 
-- Add actual cost records scoped to a property, unit, meter, supplier invoice,
-  or allocation period as appropriate.
-- Support costs originating from:
-  - meter-based supplier invoices,
-  - property-level invoices allocated across units,
-  - fixed building services,
-  - waste and cleaning costs,
-  - custom service costs.
-- Store service category, covered period, total amount, tax-inclusive amount as
-  needed, allocation method, and source document reference.
-- Initial allocation methods may include:
-  - direct assignment to one unit,
-  - measured consumption,
-  - floor area,
-  - number of persons,
-  - equal split,
-  - manual allocation.
-- Allocation rules must remain explicit and reproducible.
-- Do not silently recalculate finalized historical settlements after source data
-  changes.
+- Add actual cost domain/schema for supplier invoices and manually entered
+  service costs.
+- Store service category, covered period, amount, source, and optional property,
+  unit, or meter scope.
+- Out of scope: document upload and allocation.
+
+### PR 6.2 — Actual cost CRUD UI
+
+- Add cost list, create, detail, edit-draft, and cancel flows.
+- Filter by property, category, and covered period.
+- Prevent destructive edits after a cost is used by a finalized settlement.
+- Out of scope: allocation calculations.
+
+### PR 6.3 — Direct and manual allocation
+
+- Allocate a cost directly to one unit or through explicit manual unit amounts.
+- Validate that allocated totals equal the source cost.
+- Store reproducible allocation rows and reasons.
+- Out of scope: calculated allocation methods.
+
+### PR 6.4 — Calculated allocation methods
+
+- Add equal split, floor-area, person-count, and measured-consumption methods.
+- Store the inputs and method version used for each allocation.
+- Preview results before confirming allocation.
+- Out of scope: settlement generation.
 
 ## Phase 7 — Settlements
 
-Goal: reconcile advances against actual allocated costs for a contract and a
-selected period.
+A settlement is anchored to a rental contract. All people on that contract are
+recipients through contract parties; it is not owned by one selected tenant.
 
-### Phase 7a — Settlement calculation
+### PR 7.1 — Settlement record and lifecycle
 
-- Add `Settlement` anchored to a rental contract and therefore indirectly to
-  its unit and contract parties.
-- A settlement is not linked directly to only one person; all tenants on the
-  contract are recipients through contract parties.
-- Support annual settlement and settlement to an arbitrary end date, including
-  tenant move-out.
-- Include:
-  - settlement period,
-  - advances charged or paid,
-  - actual allocated costs,
-  - consumption and relevant meter readings,
-  - category-level differences,
-  - total refund or additional amount due.
-- Split property or meter consumption between contracts using explicit boundary
-  readings and documented allocation rules.
-- Preserve the complete calculation input snapshot.
+- Add draft, calculated, finalized, and cancelled settlement states.
+- Store contract, period, creation metadata, and lifecycle transitions.
+- Enforce one active settlement for the same contract and period where needed.
+- Out of scope: calculations and UI.
 
-### Phase 7b — Settlement workflow
+### PR 7.2 — Settlement input snapshot
 
-- States should include draft, calculated, finalized, and cancelled.
-- Draft settlements may be recalculated.
-- Finalized settlements become immutable except through an explicit correction
-  or replacement flow.
-- Add settlement preview, validation warnings, finalization, and history.
-- Later payment phases may create an obligation or credit from the finalized
-  balance.
+- Build and persist a reproducible snapshot of advances, obligations, costs,
+  allocations, meter readings, contract parties, and period boundaries.
+- Return validation warnings for missing or inconsistent source data.
+- Out of scope: category totals and frontend preview.
+
+### PR 7.3 — Settlement calculation engine
+
+- Calculate category-level advances, actual costs, differences, and final refund
+  or additional amount due.
+- Support annual periods and settlement to an arbitrary end date.
+- Add deterministic calculation tests with multiple contracts and boundary
+  readings.
+- Out of scope: finalization and PDF.
+
+### PR 7.4 — Draft settlement UI
+
+- Add settlement creation wizard, missing-data warnings, category breakdown, and
+  recalculation of drafts.
+- Show all contract parties as recipients.
+- Out of scope: immutable finalization and document generation.
+
+### PR 7.5 — Finalization and correction
+
+- Make finalized settlements immutable.
+- Add explicit cancellation/replacement or correction flow.
+- Optionally create a resulting obligation or credit through a clearly defined
+  integration boundary.
+- Out of scope: PDF rendering.
 
 ## Phase 8 — Document templates and PDF generation
 
-Goal: generate consistent contracts, amendments, settlements, and protocols
-straight to PDF using Typst.
+Documents use Markdown for authoring and Typst for controlled PDF layout. Users
+cannot execute raw HTML or raw Typst.
 
-### Phase 8a — Template model
+### PR 8.1 — Landlord and workspace document profile
 
-- Add versioned document templates scoped either system-wide or to a workspace.
-- Initial template types:
-  - rental contract,
-  - contract amendment,
-  - settlement,
-  - handover protocol,
-  - deposit confirmation,
-  - custom document.
-- Start with system-provided templates that users may copy into workspace-owned
-  variants.
-- Never mutate a template version already used for a generated document.
+- Add workspace profile fields needed in documents: landlord/person or company
+  name, address, registration identifiers, contact data, bank account, default
+  signing place, and optional logo reference.
+- Add settings API and UI with workspace isolation.
+- Out of scope: templates and file upload implementation.
 
-### Phase 8b — Markdown editor with smart fields
+### PR 8.2 — Smart-field registry
 
-- Build a deliberately simple Markdown-based editor rather than a full word
-  processor.
-- Provide toolbar actions for headings, bold, italic, lists, tables, separator,
-  page break, and smart-field insertion.
-- Smart fields are stored using stable keys, for example:
-  - `{{property.full_address}}`,
-  - `{{unit.name}}`,
-  - `{{contract.starts_on}}`,
-  - `{{contract.monthly_rent}}`.
-- In the editor, render smart fields as readable non-editable chips such as:
-  - `<Adresa nemovitosti>`,
-  - `<Název jednotky>`,
-  - `<Měsíční nájem>`.
-- Chips may be inserted from a categorized picker and removed as a whole, but
-  not edited character by character.
-- For contract-party fields, allow binding a chip to a selected party slot or
-  concrete contract party when generating a document. Do not store a concrete
-  person UUID inside a reusable generic template.
-- Provide preview values and validation for missing or unsupported fields.
-- Do not allow raw HTML or raw Typst in user-authored Markdown.
+- Add a typed, versioned registry of stable smart-field keys, Czech labels,
+  value types, formatters, and supported document contexts.
+- Cover landlord, property, unit, contract, contract party, settlement, deposit,
+  and system date/place fields.
+- Define party-slot binding without storing concrete person UUIDs in reusable
+  templates.
+- Out of scope: editor UI and rendering.
 
-### Phase 8c — Markdown to Typst to PDF pipeline
+### PR 8.3 — Template persistence and versioning
 
-- Parse supported Markdown into a controlled intermediate representation.
-- Convert the supported structure safely into Typst content.
-- Insert it into a system-controlled Typst layout responsible for typography,
-  margins, headers, footers, page numbers, signature blocks, and page breaks.
-- Render PDF directly through Typst.
-- Support at least headings, paragraphs, bold, italic, lists, tables, links,
-  separators, and explicit page breaks.
-- Store generated PDF, template version, rendering input snapshot, generation
-  timestamp, and document metadata.
-- Previously generated PDFs never change when a template or business record is
-  edited later.
+- Add system and workspace-owned template metadata and immutable versions.
+- Support template type, title, Markdown source, status, and smart-field schema
+  version.
+- Never mutate a version already used to generate a document.
+- Out of scope: editor UI and PDF generation.
 
-### Phase 8d — Template management
+### PR 8.4 — Basic Markdown template editor
 
-- List, preview, copy, edit, archive, and version workspace templates.
-- Validate templates before activation.
-- Provide a PDF preview against fictional sample data and against a selected
-  real contract where authorized.
-- Add migration or compatibility handling when smart-field schemas evolve.
+- Add template list/create/edit pages with a simple Markdown editor.
+- Add toolbar actions for headings, bold, italic, lists, tables, separators, and
+  explicit page breaks.
+- Store valid Markdown without smart-field chips yet.
+- Out of scope: smart-field picker and PDF preview.
 
-## Phase 9 — File documents and attachments
+### PR 8.5 — Smart-field picker and chips
 
-Goal: manage uploaded and generated files consistently.
+- Add categorized smart-field insertion.
+- Render fields as readable atomic chips such as `<Jméno nájemníka>` while
+  preserving stable keys such as `{{party.primary.full_name}}`.
+- Chips are inserted and deleted as a whole and cannot be edited character by
+  character.
+- Out of scope: real-value resolution and PDF rendering.
 
-- Add document metadata and storage abstraction.
-- Start with a simple storage implementation suitable for the selected hosting
-  model; move to object storage only when justified.
-- Attach files to properties, units, people, contracts, payments, meter
-  readings, settlements, and handover events.
-- Distinguish uploaded files from generated immutable PDFs.
-- Enforce workspace isolation and safe download authorization.
-- Add file-size, type, and content-disposition controls.
+### PR 8.6 — Template validation and sample preview
 
-## Phase 10 — Keys, handover, and unit state
+- Validate missing, unknown, duplicate-context, and unsupported smart fields.
+- Resolve templates against fictional sample data.
+- Add a read-only HTML preview of supported Markdown and chip values.
+- Out of scope: Typst and real contract data.
 
-Goal: support the practical start and end of a tenancy.
+### PR 8.7 — Safe Markdown intermediate representation
 
-- Add key definitions per unit, including custom labels and quantities.
-- Record keys handed over and returned for a contract.
-- Add handover events for move-in and move-out.
-- Capture:
-  - event date,
-  - people present,
-  - unit condition notes,
-  - defects,
-  - meter readings,
-  - handed-over keys,
-  - optional photos/documents.
-- Generate a handover protocol through the document-template and Typst pipeline.
-- Preserve separate move-in and move-out records.
+- Parse the supported Markdown subset into a controlled internal AST.
+- Escape all text and resolved field values.
+- Support headings, paragraphs, emphasis, lists, tables, links, separators, and
+  page breaks.
+- Reject raw HTML, raw Typst, unsupported nodes, and unsafe links.
+- Out of scope: actual Typst compilation.
 
-## Phase 11 — Dashboard, reporting, and operational workflows
+### PR 8.8 — Typst layout and compilation service
 
-Goal: turn the accumulated domain data into a useful daily overview.
+- Convert the controlled AST to system-controlled Typst content.
+- Add one layout with fonts, margins, headers, footers, page numbers, signature
+  blocks, tables, and page breaks.
+- Compile a PDF from sample data in development and CI.
+- Out of scope: storing generated documents and contract-specific generation.
 
-- Dashboard cards based only on real data:
-  - active properties and units,
-  - occupied and vacant units,
-  - upcoming contract starts,
-  - contracts ending soon,
-  - overdue obligations,
-  - unallocated payments,
-  - missing meter readings,
-  - settlements awaiting completion,
-  - deposits not fully received or returned.
-- Add filters by property, unit, person, contract, and period.
-- Add exportable tables where useful.
-- Keep reporting queries workspace-scoped and performance-tested.
+### PR 8.9 — Generated document storage
 
-## Phase 12 — Test access, roles, and collaboration
+- Add minimal storage abstraction and generated-document metadata before any
+  real document workflow depends on it.
+- Store immutable PDF bytes, template version, input snapshot, generation time,
+  hash, and authorized workspace owner.
+- Add secure download endpoint.
+- Out of scope: arbitrary user uploads.
 
-Goal: move beyond one manually provisioned landlord while preserving isolation.
+### PR 8.10 — Rental-contract PDF generation
 
-- Replace the current registration placeholder with a controlled test-access
-  request or invitation workflow.
-- Support additional workspace members.
-- Introduce minimal roles only when required by real workflows, for example:
-  owner, manager, accountant, or read-only.
-- Add workspace switching only when a user can actually belong to multiple
-  workspaces.
-- Review authorization at endpoint and UI-action level.
-- Do not create tenant self-service accounts as part of landlord collaboration.
+- Resolve a selected contract, its unit, property, landlord profile, and bound
+  contract parties into smart fields.
+- Generate and store an immutable contract PDF.
+- Add generation action and document history on contract detail.
+- Out of scope: amendments and electronic signatures.
+
+### PR 8.11 — Contract amendment PDF
+
+- Add amendment-specific template context and generation flow.
+- Preserve reference to the original contract and amendment purpose/date.
+- Do not mutate original contract PDFs.
+- Out of scope: changing contract parties automatically.
+
+### PR 8.12 — Settlement and deposit PDFs
+
+- Generate settlement PDFs from finalized snapshots.
+- Generate deposit receipt/return confirmations from ledger transactions.
+- Keep each generated file immutable and linked to its source record.
+- Out of scope: handover protocol.
+
+### PR 8.13 — Template management and activation
+
+- Add copy, archive, activate, version history, and real-record preview.
+- Prevent activation of invalid templates.
+- Add compatibility handling when the smart-field schema changes.
+- Out of scope: collaborative editing.
+
+## Phase 9 — Uploaded files and attachments
+
+### PR 9.1 — Safe file upload backend
+
+- Extend the storage abstraction for uploaded files.
+- Enforce workspace ownership, size limits, allowed types, generated filenames,
+  content disposition, and secure download authorization.
+- Out of scope: attachment UI and virus-scanning service integration.
+
+### PR 9.2 — Generic attachment relationships
+
+- Attach files to properties, units, people, contracts, payments, meter readings,
+  costs, settlements, and handover events through explicit typed links.
+- Prevent cross-workspace attachment references.
+- Out of scope: entity-specific presentation polish.
+
+### PR 9.3 — Attachment UI
+
+- Add upload, list, download, rename-metadata, and archive actions to the first
+  supported entity pages.
+- Reuse one attachment component and add other entity placements incrementally.
+- Out of scope: OCR and automatic invoice extraction.
+
+## Phase 10 — Keys and handover
+
+### PR 10.1 — Unit key registry
+
+- Add key definitions per unit with label, quantity, status, and history.
+- Add unit key management API and UI.
+- Out of scope: assigning keys to contracts.
+
+### PR 10.2 — Contract key handover ledger
+
+- Record quantities handed over and returned for a contract.
+- Prevent returning more keys than were handed over.
+- Show outstanding keys on contract detail.
+- Out of scope: complete handover event.
+
+### PR 10.3 — Move-in and move-out events
+
+- Add handover event lifecycle, date, present people, notes, and unit condition.
+- Keep move-in and move-out as separate records.
+- Out of scope: defects, photos, meter readings, and PDF.
+
+### PR 10.4 — Handover details
+
+- Add defects, attachment links, selected meter boundary readings, and key ledger
+  references to handover events.
+- Add guided handover UI.
+- Out of scope: PDF generation.
+
+### PR 10.5 — Handover protocol PDF
+
+- Add handover smart-field context and template type.
+- Generate immutable move-in and move-out protocol PDFs through the existing
+  Markdown/Typst pipeline.
+- Out of scope: digital signatures.
+
+## Phase 11 — Dashboard and reporting
+
+### PR 11.1 — Occupancy dashboard
+
+- Add real-data cards for active properties/units, occupied/vacant units,
+  upcoming starts, and contracts ending soon.
+- Add links to the filtered source views.
+- Out of scope: financial metrics.
+
+### PR 11.2 — Financial dashboard
+
+- Add overdue obligations, unallocated payments, account balances, and incomplete
+  deposits.
+- Keep all calculations consistent with contract ledgers.
+- Out of scope: utility operations.
+
+### PR 11.3 — Utility and settlement dashboard
+
+- Add missing meter readings, unallocated costs, and settlements awaiting data,
+  calculation, or finalization.
+- Out of scope: generic report builder.
+
+### PR 11.4 — Filters and exports
+
+- Add shared property/unit/person/contract/period filters to reporting views.
+- Add CSV exports for selected tabular reports.
+- Performance-test workspace-scoped reporting queries.
+- Out of scope: scheduled reports.
+
+## Phase 12 — Collaboration and controlled access
+
+### PR 12.1 — Workspace invitations
+
+- Add owner-created email invitations with expiry, acceptance, and revocation.
+- Keep public self-registration disabled.
+- Out of scope: roles beyond owner/member.
+
+### PR 12.2 — Workspace membership management
+
+- Add member list, removal, invitation status, and safe last-owner protection.
+- Add workspace switching only when the user belongs to multiple workspaces.
+- Out of scope: fine-grained permissions.
+
+### PR 12.3 — Minimal role authorization
+
+- Add only roles justified by real workflows, initially owner, manager,
+  accountant, and read-only.
+- Enforce permissions in backend policies before hiding UI actions.
+- Add an endpoint-by-role authorization test matrix.
+- Out of scope: tenant self-service accounts.
 
 ## Later / not yet scheduled
 
@@ -456,18 +601,16 @@ Goal: move beyond one manually provisioned landlord while preserving isolation.
 - Public commercial onboarding and billing.
 - Advanced audit trail and data-retention controls.
 
-## Recommended immediate order
+## Immediate execution order
 
-Phase 1b is done (see above). Next up:
+1. Start Phase 2 with PR 2.1 — charge category and recurring-charge domain.
+2. Continue through the numbered PRs in order unless priorities or domain
+   assumptions change.
+3. Update this roadmap whenever an item is completed, combined with a tightly
+   coupled neighbor, split further, or reprioritized.
 
-1. Phase 2 — Recurring charges and obligations.
-2. Phase 3 — Payments and arrears.
-3. Phase 4 — Security deposits.
-4. Phase 5 — Meters and readings.
-5. Phase 6 — Actual utility and service costs.
-6. Phase 7 — Settlements.
-7. Phase 8 — Markdown/Typst document templates and PDF generation.
-8. Phase 9 — File documents and attachments.
-9. Phase 10 — Keys and handover protocols.
-10. Phase 11 — Dashboard and reporting.
-11. Phase 12 — Collaboration and controlled test access.
+Do not begin a later numbered PR inside an earlier one merely because it is
+convenient. When a PR becomes substantially harder to review, reconsider its
+boundaries. A larger coherent PR may still proceed when splitting would create
+worse intermediate states; document that reasoning and guide reviewers through
+the change.
