@@ -16,26 +16,30 @@ this repository. Read these files before making non-trivial changes.
 As of this commit, the repository has an **application runtime and local
 development foundation**, a **React frontend foundation**,
 **passwordless magic-link authentication**, **property and rentable-unit
-management** (Phase 1a), and **people and rental contracts** (Phase 1b):
-a Rust Cargo workspace that builds, lints, and runs a real HTTP server
-with `/health` and `/ready`, structured logging, typed configuration for
+management** (Phase 1a), **people and rental contracts** (Phase 1b), and
+the **recurring-charge domain and schema** (Phase 2, PR 2.1): a Rust
+Cargo workspace that builds, lints, and runs a real HTTP server with
+`/health` and `/ready`, structured logging, typed configuration for
 three environments, a PostgreSQL connection pool, and a schema covering
 `users`/`workspaces`/`workspace_memberships`/`magic_link_tokens`/
-`sessions` (auth), `properties`/`units` (Phase 1a), and `persons`/
-`rental_contracts`/`rental_contract_parties` (Phase 1b) — every business
-table scoped to a workspace via composite foreign keys, never a bare
-`WHERE id = $1`. The frontend (under `frontend/`) has a public landing
-page, a real login flow (email → magic-link → verify → session), and an
-`/app` application shell requiring an authenticated session, with
-property/unit management (a creation wizard, list/detail/edit, archive)
-and people/rental-contract management (a person CRUD, a unit-occupancy
-detail page, a 5-step rental-contract wizard, cancel/terminate) all
-wired in. See the root [`README.md`](../README.md) for the environment
-model, frontend stack, authentication flow, and local development
-workflow, and [`CLAUDE.md`](../CLAUDE.md) for repository-wide rules —
-this document set doesn't repeat either. There is still no `Payment`,
-utility meter, settlement, or document business logic/tables, and no
-public self-registration — users are only ever created via the
+`sessions` (auth), `properties`/`units` (Phase 1a), `persons`/
+`rental_contracts`/`rental_contract_parties` (Phase 1b), and
+`recurring_charges` (Phase 2, PR 2.1) — every business table scoped to a
+workspace via composite foreign keys, never a bare `WHERE id = $1`. The
+frontend (under `frontend/`) has a public landing page, a real login flow
+(email → magic-link → verify → session), and an `/app` application shell
+requiring an authenticated session, with property/unit management (a
+creation wizard, list/detail/edit, archive) and people/rental-contract
+management (a person CRUD, a unit-occupancy detail page, a 5-step
+rental-contract wizard, cancel/terminate) all wired in. See the root
+[`README.md`](../README.md) for the environment model, frontend stack,
+authentication flow, and local development workflow, and
+[`CLAUDE.md`](../CLAUDE.md) for repository-wide rules — this document set
+doesn't repeat either. Recurring charges so far exist only as a `domain`
+type and migration (see `CLAUDE.md`'s "Recurring charges" section) —
+there is no repository, API, or UI for them yet, and no `Payment`,
+utility meter, settlement, or document business logic/tables either, and
+no public self-registration — users are only ever created via the
 `provision_user` administrative binary. There is deliberately no
 `Tenant` entity — a person becomes a tenant only through a
 `ContractParty` linking it to a `RentalContract`, never a direct

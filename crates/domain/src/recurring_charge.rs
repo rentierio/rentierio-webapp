@@ -1,0 +1,540 @@
+//! Recurring charge domain types and validation.
+//!
+//! A recurring charge is a versioned, effective-dated term attached to a
+//! [`crate::rental_contract::ValidatedRentalContract`] (referenced here only
+//! by its `contract_id` — the `db` crate resolves and locks the actual
+//! contract row): "this contract owes `amount_minor` `currency_code` for
+//! `category`, due on `due_day` of the month, from `valid_from` (until
+//! `valid_to`, or indefinitely)". Rent, every supported utility/service
+//! category, and a free-form `custom` category all share this one shape —
+//! see [`ChargeCategory`].
+//!
+//! ## Single source of truth for base rent
+//!
+//! [`crate::rental_contract::ValidatedRentalContract::monthly_rent_amount_minor`]
+//! remains the contractual rent *as agreed at signing* — like
+//! `required_deposit_amount_minor`, it is a historical term of the contract
+//! and this PR does not change how or when it is written. Once a contract
+//! has recurring charges, however, the [`ChargeCategory::Rent`] charge
+//! effective on a given date (via [`is_effective_on`]) is the single source
+//! of truth for what rent is actually due on that date — not the contract's
+//! stored field. Rent changes over the life of a contract (e.g. an
+//! indexation increase) are expressed as a new `Rent` charge version with
+//! its own `valid_from`/`valid_to`, never by mutating the contract row or an
+//! already-closed charge version. Any later phase that needs "the current
+//! monthly rent" (the monthly-obligation engine, settlements, dashboards)
+//! must read the effective `Rent` charge as of the relevant date once one
+//! exists, and fall back to the contract's own field whenever *no* `Rent`
+//! charge is effective on that specific date — whether because the
+//! contract has none at all yet, its first version starts later than the
+//! date in question, or an uncovered gap exists between two versions'
+//! `valid_from..=valid_to` ranges. This PR only establishes that rule and
+//! the type that carries it; creating, listing, and superseding charge
+//! versions is the `db`-crate repository work planned for the next PR
+//! (`.agents/roadmap.md`'s PR 2.2), and is also where "every contract has a
+//! `Rent` charge" or "no gaps between a contract's `Rent` versions" would
+//! be enforced, if either ever needs to be.
+//!
+//! This module deliberately has no notion of "the same charge definition
+//! across versions" (e.g. preventing two `Rent` versions on the same
+//! contract from having overlapping `valid_from..=valid_to` ranges) — that
+//! invariant belongs to PR 2.2, which is what actually persists and
+//! supersedes versions.
+
+use chrono::NaiveDate;
+use uuid::Uuid;
+
+use crate::rental_contract::{MAX_AMOUNT_MINOR, SUPPORTED_CURRENCY_CODES};
+use crate::validation::{push_optional, FieldError};
+
+pub const CUSTOM_LABEL_MAX_LEN: usize = 100;
+
+/// Reuses the same day-of-month bounds as
+/// `rental_contract::{MIN,MAX}_PAYMENT_DUE_DAY` — a charge's due day is the
+/// same "day of month, 1-31" concept, just scoped to one charge rather than
+/// a whole contract's rent. What a value of 29-31 resolves to in a shorter
+/// month is deliberately left undefined by this PR (no code here reads or
+/// interprets `due_day` at all) — deciding and documenting that calendar
+/// behavior is explicitly PR 2.4's job once a monthly-obligation engine
+/// exists to need the answer (`.agents/roadmap.md`: "Define ... due-day
+/// behavior for short months"). The range is not restricted to a
+/// same-in-every-month value (e.g. 1-28) because a due day of 30 or 31 is
+/// a real, common billing choice, the same reason
+/// `rental_contract::MAX_PAYMENT_DUE_DAY` already allows it.
+pub const MIN_DUE_DAY: i32 = 1;
+pub const MAX_DUE_DAY: i32 = 31;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("unsupported charge category")]
+pub struct ChargeCategoryParseError;
+
+/// The kind of recurring charge. `Custom` is the only category paired with
+/// a free-text label (see [`NewRecurringCharge::custom_label`]) — every
+/// other category is already a stable, named concept on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChargeCategory {
+    Rent,
+    Water,
+    Electricity,
+    Gas,
+    Heating,
+    Waste,
+    Cleaning,
+    CommonAreaElectricity,
+    Internet,
+    Custom,
+}
+
+impl ChargeCategory {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ChargeCategory::Rent => "rent",
+            ChargeCategory::Water => "water",
+            ChargeCategory::Electricity => "electricity",
+            ChargeCategory::Gas => "gas",
+            ChargeCategory::Heating => "heating",
+            ChargeCategory::Waste => "waste",
+            ChargeCategory::Cleaning => "cleaning",
+            ChargeCategory::CommonAreaElectricity => "common_area_electricity",
+            ChargeCategory::Internet => "internet",
+            ChargeCategory::Custom => "custom",
+        }
+    }
+
+    pub fn is_custom(self) -> bool {
+        matches!(self, ChargeCategory::Custom)
+    }
+}
+
+impl std::fmt::Display for ChargeCategory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for ChargeCategory {
+    type Err = ChargeCategoryParseError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "rent" => Ok(ChargeCategory::Rent),
+            "water" => Ok(ChargeCategory::Water),
+            "electricity" => Ok(ChargeCategory::Electricity),
+            "gas" => Ok(ChargeCategory::Gas),
+            "heating" => Ok(ChargeCategory::Heating),
+            "waste" => Ok(ChargeCategory::Waste),
+            "cleaning" => Ok(ChargeCategory::Cleaning),
+            "common_area_electricity" => Ok(ChargeCategory::CommonAreaElectricity),
+            "internet" => Ok(ChargeCategory::Internet),
+            "custom" => Ok(ChargeCategory::Custom),
+            _ => Err(ChargeCategoryParseError),
+        }
+    }
+}
+
+/// Raw, unvalidated recurring-charge fields as received from an API
+/// request. `contract_id` is not itself validated here (it's already a
+/// well-formed UUID by the time it reaches this type) — its existence,
+/// workspace, and status are checked by the `db` layer, same as
+/// `NewRentalContract::unit_id`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewRecurringCharge {
+    pub contract_id: Uuid,
+    pub category: String,
+    /// Required (non-blank) if and only if `category` parses to
+    /// [`ChargeCategory::Custom`] — every other category already has a
+    /// stable name and must not carry one. See
+    /// [`validate_new_recurring_charge`].
+    pub custom_label: Option<String>,
+    pub amount_minor: i64,
+    pub currency_code: String,
+    pub valid_from: NaiveDate,
+    pub valid_to: Option<NaiveDate>,
+    pub due_day: i32,
+    pub participates_in_settlement: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedRecurringCharge {
+    pub contract_id: Uuid,
+    pub category: ChargeCategory,
+    pub custom_label: Option<String>,
+    pub amount_minor: i64,
+    pub currency_code: String,
+    pub valid_from: NaiveDate,
+    pub valid_to: Option<NaiveDate>,
+    pub due_day: i32,
+    pub participates_in_settlement: bool,
+}
+
+/// Validate and normalize a single recurring charge's fields. This does not
+/// check the contract's existence/workspace/status, or any other charge
+/// already effective on the same contract — both need database access and
+/// belong to the `db` layer (see the module doc comment).
+pub fn validate_new_recurring_charge(
+    input: NewRecurringCharge,
+) -> Result<ValidatedRecurringCharge, Vec<FieldError>> {
+    let mut errors: Vec<FieldError> = Vec::new();
+
+    let category = match input.category.trim().parse::<ChargeCategory>() {
+        Ok(category) => Some(category),
+        Err(_) => {
+            errors.push(FieldError::new(
+                "category",
+                "invalid_choice",
+                "category must be one of: rent, water, electricity, gas, heating, waste, \
+                 cleaning, common_area_electricity, internet, custom.",
+            ));
+            None
+        }
+    };
+
+    // `push_optional` returns the outer `None` only when it already pushed
+    // its own `too_long` error — in that case the category/label pairing
+    // below must not run at all, or a too-long label would additionally
+    // (and wrongly) be reported as "required"/"not_allowed" on top of
+    // "too_long". Only a `Some(_)` (normalization succeeded, blank treated
+    // as absent) is a real "was a label given or not" signal.
+    let custom_label = push_optional(
+        &mut errors,
+        "customLabel",
+        input.custom_label.as_deref(),
+        CUSTOM_LABEL_MAX_LEN,
+    );
+    if let Some(custom_label_value) = &custom_label {
+        match (category, custom_label_value) {
+            (Some(ChargeCategory::Custom), None) => {
+                errors.push(FieldError::new(
+                    "customLabel",
+                    "required",
+                    "customLabel is required when category is custom.",
+                ));
+            }
+            (Some(category), Some(_)) if !category.is_custom() => {
+                errors.push(FieldError::new(
+                    "customLabel",
+                    "not_allowed",
+                    "customLabel is only allowed when category is custom.",
+                ));
+            }
+            _ => {}
+        }
+    }
+
+    if input.amount_minor <= 0 {
+        errors.push(FieldError::new(
+            "amountMinor",
+            "out_of_range",
+            "amountMinor must be a positive amount.",
+        ));
+    } else if input.amount_minor > MAX_AMOUNT_MINOR {
+        errors.push(FieldError::new(
+            "amountMinor",
+            "out_of_range",
+            format!("amountMinor must be at most {MAX_AMOUNT_MINOR}."),
+        ));
+    }
+
+    let currency_code = {
+        let upper = input.currency_code.trim().to_ascii_uppercase();
+        if SUPPORTED_CURRENCY_CODES.contains(&upper.as_str()) {
+            Some(upper)
+        } else {
+            errors.push(FieldError::new(
+                "currencyCode",
+                "invalid_choice",
+                format!(
+                    "currencyCode must be one of: {}.",
+                    SUPPORTED_CURRENCY_CODES.join(", ")
+                ),
+            ));
+            None
+        }
+    };
+
+    if let Some(valid_to) = input.valid_to {
+        if valid_to < input.valid_from {
+            errors.push(FieldError::new(
+                "validTo",
+                "before_valid_from",
+                "validTo must not be before validFrom.",
+            ));
+        }
+    }
+
+    if !(MIN_DUE_DAY..=MAX_DUE_DAY).contains(&input.due_day) {
+        errors.push(FieldError::new(
+            "dueDay",
+            "out_of_range",
+            format!("dueDay must be between {MIN_DUE_DAY} and {MAX_DUE_DAY}."),
+        ));
+    }
+
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+
+    Ok(ValidatedRecurringCharge {
+        contract_id: input.contract_id,
+        category: category.expect("validated above: errors is empty"),
+        custom_label: custom_label.expect("validated above: errors is empty"),
+        amount_minor: input.amount_minor,
+        currency_code: currency_code.expect("validated above: errors is empty"),
+        valid_from: input.valid_from,
+        valid_to: input.valid_to,
+        due_day: input.due_day,
+        participates_in_settlement: input.participates_in_settlement,
+    })
+}
+
+/// Whether a charge version with this `valid_from`/`valid_to` is the
+/// effective one on `on_date` — inclusive on both ends, mirroring
+/// [`crate::rental_contract`]'s inclusive `starts_on..=ends_on` semantics. A
+/// `None` `valid_to` means the version has no planned end yet. This is the
+/// mechanism the module doc comment's "single source of truth for base
+/// rent" rule refers to: a caller looking for "the rent due on date X"
+/// filters a contract's `Rent`-category charges down to the one where this
+/// returns `true` for `X`.
+pub fn is_effective_on(
+    valid_from: NaiveDate,
+    valid_to: Option<NaiveDate>,
+    on_date: NaiveDate,
+) -> bool {
+    valid_from <= on_date && valid_to.is_none_or(|valid_to| on_date <= valid_to)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn valid_input() -> NewRecurringCharge {
+        NewRecurringCharge {
+            contract_id: Uuid::new_v4(),
+            category: "water".to_string(),
+            custom_label: None,
+            amount_minor: 25_000,
+            currency_code: "czk".to_string(),
+            valid_from: NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+            valid_to: None,
+            due_day: 15,
+            participates_in_settlement: true,
+        }
+    }
+
+    #[test]
+    fn round_trips_every_category_through_str() {
+        for category in [
+            ChargeCategory::Rent,
+            ChargeCategory::Water,
+            ChargeCategory::Electricity,
+            ChargeCategory::Gas,
+            ChargeCategory::Heating,
+            ChargeCategory::Waste,
+            ChargeCategory::Cleaning,
+            ChargeCategory::CommonAreaElectricity,
+            ChargeCategory::Internet,
+            ChargeCategory::Custom,
+        ] {
+            assert_eq!(
+                category.as_str().parse::<ChargeCategory>().unwrap(),
+                category
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_an_unknown_category() {
+        assert!("rates".parse::<ChargeCategory>().is_err());
+    }
+
+    #[test]
+    fn serde_representation_matches_as_str() {
+        for category in [ChargeCategory::Rent, ChargeCategory::CommonAreaElectricity] {
+            let json = serde_json::to_string(&category).unwrap();
+            assert_eq!(json, format!("\"{}\"", category.as_str()));
+        }
+    }
+
+    #[test]
+    fn accepts_valid_input_and_normalizes_currency() {
+        let validated = validate_new_recurring_charge(valid_input()).unwrap();
+        assert_eq!(validated.currency_code, "CZK");
+        assert_eq!(validated.category, ChargeCategory::Water);
+    }
+
+    #[test]
+    fn rejects_an_invalid_category() {
+        let mut input = valid_input();
+        input.category = "rates".to_string();
+        let errors = validate_new_recurring_charge(input).unwrap_err();
+        assert!(errors.iter().any(|e| e.field == "category"));
+    }
+
+    #[test]
+    fn requires_a_custom_label_when_category_is_custom() {
+        let mut input = valid_input();
+        input.category = "custom".to_string();
+        input.custom_label = None;
+        let errors = validate_new_recurring_charge(input).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "customLabel" && e.code == "required"));
+    }
+
+    #[test]
+    fn accepts_a_custom_category_with_a_label() {
+        let mut input = valid_input();
+        input.category = "custom".to_string();
+        input.custom_label = Some("Parking".to_string());
+        let validated = validate_new_recurring_charge(input).unwrap();
+        assert_eq!(validated.category, ChargeCategory::Custom);
+        assert_eq!(validated.custom_label, Some("Parking".to_string()));
+    }
+
+    #[test]
+    fn rejects_a_custom_label_on_a_non_custom_category() {
+        let mut input = valid_input();
+        input.custom_label = Some("Parking".to_string());
+        let errors = validate_new_recurring_charge(input).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "customLabel" && e.code == "not_allowed"));
+    }
+
+    #[test]
+    fn a_blank_custom_label_is_treated_as_absent() {
+        let mut input = valid_input();
+        input.category = "custom".to_string();
+        input.custom_label = Some("   ".to_string());
+        let errors = validate_new_recurring_charge(input).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "customLabel" && e.code == "required"));
+    }
+
+    /// A too-long label on a `custom` charge must be reported once, as
+    /// `too_long` — not also as `required` (a label *was* supplied, just
+    /// an invalid one; treating the failed normalization as "absent" would
+    /// wrongly add a second, contradictory error).
+    #[test]
+    fn a_too_long_custom_label_reports_only_too_long_not_also_required() {
+        let mut input = valid_input();
+        input.category = "custom".to_string();
+        input.custom_label = Some("a".repeat(CUSTOM_LABEL_MAX_LEN + 1));
+        let errors = validate_new_recurring_charge(input).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "customLabel" && e.code == "too_long"));
+        assert!(!errors
+            .iter()
+            .any(|e| e.field == "customLabel" && e.code == "required"));
+    }
+
+    #[test]
+    fn rejects_non_positive_amount() {
+        for bad in [0, -100] {
+            let mut input = valid_input();
+            input.amount_minor = bad;
+            let errors = validate_new_recurring_charge(input).unwrap_err();
+            assert!(errors.iter().any(|e| e.field == "amountMinor"));
+        }
+    }
+
+    #[test]
+    fn rejects_amount_over_the_upper_bound() {
+        let mut input = valid_input();
+        input.amount_minor = MAX_AMOUNT_MINOR + 1;
+        let errors = validate_new_recurring_charge(input).unwrap_err();
+        assert!(errors.iter().any(|e| e.field == "amountMinor"));
+    }
+
+    #[test]
+    fn rejects_an_unsupported_currency() {
+        let mut input = valid_input();
+        input.currency_code = "XYZ".to_string();
+        let errors = validate_new_recurring_charge(input).unwrap_err();
+        assert!(errors.iter().any(|e| e.field == "currencyCode"));
+    }
+
+    #[test]
+    fn rejects_valid_to_before_valid_from() {
+        let mut input = valid_input();
+        input.valid_to = Some(NaiveDate::from_ymd_opt(2026, 12, 31).unwrap());
+        let errors = validate_new_recurring_charge(input).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "validTo" && e.code == "before_valid_from"));
+    }
+
+    #[test]
+    fn accepts_an_open_ended_charge_and_one_with_a_valid_to_on_or_after_valid_from() {
+        let mut input = valid_input();
+        input.valid_to = None;
+        assert!(validate_new_recurring_charge(input).is_ok());
+
+        let mut input = valid_input();
+        input.valid_to = Some(input.valid_from);
+        assert!(validate_new_recurring_charge(input).is_ok());
+    }
+
+    #[test]
+    fn rejects_due_day_out_of_range() {
+        for bad in [0, 32] {
+            let mut input = valid_input();
+            input.due_day = bad;
+            let errors = validate_new_recurring_charge(input).unwrap_err();
+            assert!(errors.iter().any(|e| e.field == "dueDay"));
+        }
+    }
+
+    #[test]
+    fn accepts_due_day_boundaries() {
+        for boundary in [MIN_DUE_DAY, MAX_DUE_DAY] {
+            let mut input = valid_input();
+            input.due_day = boundary;
+            assert!(validate_new_recurring_charge(input).is_ok());
+        }
+    }
+
+    #[test]
+    fn is_effective_on_bounds_checks_a_closed_version_inclusively() {
+        let valid_from = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+        let valid_to_date = NaiveDate::from_ymd_opt(2027, 6, 30).unwrap();
+        let valid_to = Some(valid_to_date);
+
+        assert!(!is_effective_on(
+            valid_from,
+            valid_to,
+            NaiveDate::from_ymd_opt(2026, 12, 31).unwrap()
+        ));
+        assert!(is_effective_on(valid_from, valid_to, valid_from));
+        assert!(is_effective_on(
+            valid_from,
+            valid_to,
+            NaiveDate::from_ymd_opt(2027, 3, 15).unwrap()
+        ));
+        assert!(is_effective_on(valid_from, valid_to, valid_to_date));
+        assert!(!is_effective_on(
+            valid_from,
+            valid_to,
+            NaiveDate::from_ymd_opt(2027, 7, 1).unwrap()
+        ));
+    }
+
+    #[test]
+    fn is_effective_on_an_open_ended_version_is_effective_indefinitely_after_it_starts() {
+        let valid_from = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+        assert!(is_effective_on(valid_from, None, valid_from));
+        assert!(is_effective_on(
+            valid_from,
+            None,
+            NaiveDate::from_ymd_opt(2099, 1, 1).unwrap()
+        ));
+        assert!(!is_effective_on(
+            valid_from,
+            None,
+            NaiveDate::from_ymd_opt(2026, 12, 31).unwrap()
+        ));
+    }
+}

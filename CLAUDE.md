@@ -128,6 +128,52 @@ initial implementation:
   reminders, and audit-log infrastructure. These land in later, focused
   PRs — see `.agents/roadmap.md`.
 
+## Recurring charges
+
+The third tenant-management domain slice (`.agents/roadmap.md`'s Phase
+2, PR 2.1) — see `.agents/domain-overview.md` for the full entity
+model. Rules from this slice apply to all future work in this area, not
+just its initial implementation:
+
+- A recurring charge is a versioned, effective-dated term
+  (`domain::recurring_charge::ValidatedRecurringCharge`) linked to a
+  rental contract, never to a unit or a person directly — the same
+  `contract_id`-only linkage every other financial term on a tenancy
+  uses.
+- **Single source of truth for base rent**: `rental_contracts
+  .monthly_rent_amount_minor` remains the contractual rent as agreed at
+  signing — a historical term of the contract, never rewritten when
+  rent later changes, exactly like `required_deposit_amount_minor`. For
+  any given date, the `rent`-category recurring charge version
+  effective on that date (see `domain::recurring_charge::is_effective_on`)
+  is the single source of truth for what rent is actually due. A rent
+  change is always a new `rent` charge version with its own
+  `valid_from`/`valid_to`, never a mutation of the contract row or of an
+  already-closed version. Any later code that needs "the current
+  monthly rent" (the monthly-obligation engine, settlements,
+  dashboards) must read the effective `rent` charge for that date, and
+  fall back to the contract's own field whenever *no* `rent` charge is
+  effective on that specific date — whether the contract has none at
+  all yet, its first version starts later, or a gap exists between two
+  versions.
+- `ChargeCategory::Custom` is the only category that carries a free-text
+  label (`custom_label`); every other category is already a stable,
+  named concept and must not carry one — enforced both in
+  `domain::recurring_charge::validate_new_recurring_charge` and by the
+  `recurring_charges_custom_label_matches_category` database check
+  constraint.
+- Preventing overlapping effective periods for two versions of "the
+  same charge" (same contract, category, and custom label) is
+  deliberately not enforced yet — that invariant belongs to the PR that
+  adds the repository actually creating and superseding versions
+  (`.agents/roadmap.md`'s PR 2.2), which is also this table's first
+  reader/writer.
+- Out of scope for this slice, do not build speculatively: the
+  repository/API/UI that creates, lists, updates, or ends a charge, and
+  the monthly-obligation engine that would turn effective charges into
+  billable monthly rows. These land in later, focused PRs — see
+  `.agents/roadmap.md`.
+
 ## Testing and validation
 
 - Add tests for new behavior. Prefer a real PostgreSQL instance

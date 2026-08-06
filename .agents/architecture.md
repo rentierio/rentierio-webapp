@@ -37,10 +37,12 @@ concerns:
 - **`domain`** defines entities and the business rules that operate on
   them, with no dependency beyond general-purpose crates (`serde`,
   `chrono`, `uuid`, `thiserror`) — no `axum`, no `sqlx`. `Property` and
-  `Unit` (`property.rs`, `unit.rs`) and `Person`/`RentalContract`/
-  `ContractParty` (`person.rs`, `rental_contract.rs`) are implemented
+  `Unit` (`property.rs`, `unit.rs`), `Person`/`RentalContract`/
+  `ContractParty` (`person.rs`, `rental_contract.rs`), and
+  `RecurringCharge` (`recurring_charge.rs`) are implemented
   (status/type enums, address/floor/area validation, contract
-  lifecycle-vs-temporal-state derivation, party-list validation);
+  lifecycle-vs-temporal-state derivation, party-list validation,
+  charge-category validation and effective-date derivation);
   `Payment`, `MeterReading`, `Settlement`, and `Document` are still just
   the planned vocabulary in `.agents/domain-overview.md`.
 - **`db`** implements persistence for `domain` types: the connection
@@ -293,6 +295,38 @@ Points worth knowing when touching this code:
   frontend (`frontend/src/lib/money.ts`'s `parseMoneyToMinor`/
   `formatMinorAsMoney` are the only place the frontend converts between
   that integer and a typed/displayed decimal string).
+
+## Recurring charges
+
+The third tenant-management domain slice, and so far only its `domain`
+type and schema (`.agents/roadmap.md`'s PR 2.1) — see
+`crates/domain/src/recurring_charge.rs` and the `recurring_charges`
+migration. There is no repository, API, or UI yet; that starts with PR
+2.2. Points worth knowing when touching this code:
+
+- **Linked to a contract, not a unit or a person.** A `RecurringCharge`
+  carries only a `contract_id`, resolved and workspace-checked by the
+  `db` layer once a repository exists — the same pattern
+  `NewRentalContract::unit_id` uses today.
+- **Single source of truth for base rent.** `rental_contracts
+  .monthly_rent_amount_minor` stays the contractual rent as agreed at
+  signing; the effective `rent`-category charge
+  (`domain::recurring_charge::is_effective_on`) becomes the source of
+  truth for what rent is actually due once a contract has one. See
+  `CLAUDE.md`'s "Recurring charges" section and
+  `.agents/domain-overview.md`'s "Resolved questions (Phase 2, PR 2.1)"
+  for the full decision.
+- **`custom` is the only category with a free-text label.** Every other
+  category is already a stable, named concept; the database's
+  `recurring_charges_custom_label_matches_category` check constraint
+  backs up the same rule `domain::recurring_charge
+  ::validate_new_recurring_charge` enforces.
+- **No cross-version overlap prevention yet.** Unlike
+  `rental_contracts_no_overlapping_occupancy`, this PR's migration does
+  not stop two versions of "the same charge" (same contract, category,
+  and custom label) from having overlapping `valid_from..=valid_to`
+  ranges — that is PR 2.2's job, once a repository actually creates and
+  supersedes versions.
 
 ## What not to build yet
 

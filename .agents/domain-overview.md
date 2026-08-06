@@ -3,11 +3,13 @@
 This describes the business domain as currently understood. `Property`
 and `Unit` (Phase 1a) are implemented in `crates/domain/src/property.rs`
 and `unit.rs`; `Person` and `RentalContract`/`ContractParty` (Phase 1b)
-are implemented in `person.rs` and `rental_contract.rs` — see
-`.agents/roadmap.md`. Everything else below is still just the shared
-vocabulary to design toward and the first thing to translate into
-`domain` crate types when its phase starts. Treat the unimplemented parts
-as a starting point to refine, not a locked spec.
+are implemented in `person.rs` and `rental_contract.rs`; `RecurringCharge`
+(Phase 2, PR 2.1) is implemented in `recurring_charge.rs`, together with
+the `recurring_charges` migration — see `.agents/roadmap.md`. Everything
+else below is still just the shared vocabulary to design toward and the
+first thing to translate into `domain` crate types when its phase starts.
+Treat the unimplemented parts as a starting point to refine, not a locked
+spec.
 
 ## Core entities
 
@@ -47,6 +49,20 @@ as a starting point to refine, not a locked spec.
   constraint, not just application code). *Implemented — deposit and
   rent are recorded as terms, not as payments actually made; see
   "Payment" below.*
+- **Recurring Charge** (implemented as `RecurringCharge`) — a versioned,
+  effective-dated charge term linked to a `RentalContract`: category
+  (rent, water, electricity, gas, heating, waste, cleaning, common-area
+  electricity, internet, or a free-form custom category with its own
+  label), amount and currency (integer minor units, never floats),
+  inclusive `valid_from`/optional `valid_to`, a due day of the month,
+  and whether the charge participates in annual settlement (Phase 7).
+  Rent changes over a contract's life are expressed as a new `rent`
+  charge version, not by rewriting the contract's own rent field or an
+  already-closed version — see "Resolved questions" below for the
+  single-source-of-truth decision this implies. *Implemented — only the
+  `domain` type and schema; the repository, API, and generated monthly
+  obligations are later, focused PRs (`.agents/roadmap.md`'s PR 2.2
+  onward).*
 - **Payment** — a record of rent (and possibly other charges) paid by a
   tenant against a contract: amount, date, and what it covers (e.g. which
   billing period), including whether/when a deposit was actually
@@ -80,6 +96,7 @@ Property 1───* Unit
 Unit 1───* UtilityMeter
 UtilityMeter 1───* MeterReading
 Unit 1───* RentalContract *───* Person   (through ContractParty)
+RentalContract 1───* RecurringCharge
 RentalContract 1───* Payment
 RentalContract 1───* AnnualSettlement
 (Property | Unit | Person | RentalContract | AnnualSettlement) 1───* Document
@@ -104,6 +121,11 @@ used to show — see "Resolved questions" below.
   handling).
 - An annual settlement is scoped to a contract and a calendar year (or
   the portion of the year the contract was active).
+- A recurring charge version's `valid_to`, if set, must not precede its
+  `valid_from`. *Implemented.*
+- Only a `custom`-category recurring charge carries a free-text label;
+  every other category is already a stable, named concept and must not
+  carry one. *Implemented.*
 
 ## Resolved questions (Phase 1b)
 
@@ -116,6 +138,25 @@ used to show — see "Resolved questions" below.
   indefinitely?** Resolved: yes. Contracts are never deleted, only
   transitioned to `cancelled`/`terminated`; archiving a person never
   touches their contract history.
+
+## Resolved questions (Phase 2, PR 2.1)
+
+- **Once recurring charges exist, is a contract's own
+  `monthly_rent_amount_minor` or a `rent`-category recurring charge the
+  single source of truth for base rent?** Resolved: `RentalContract
+  .monthly_rent_amount_minor` stays the contractual rent as agreed at
+  signing — a historical term, never rewritten when rent later changes,
+  the same treatment as `required_deposit_amount_minor`. The
+  `rent`-category `RecurringCharge` version effective on a given date
+  (`domain::recurring_charge::is_effective_on`) is the source of truth
+  for what rent is actually due on that date; code falls back to the
+  contract's own field whenever no `rent` charge is effective on that
+  specific date (none yet, a first version starting later, or a gap
+  between versions). A rent change is always a new `rent` charge
+  version, never a mutation of the contract row or an already-closed
+  version. See `CLAUDE.md`'s "Recurring charges" section for the
+  durable rule this implies for every later PR that needs "the current
+  monthly rent".
 
 ## Deliberately open questions
 

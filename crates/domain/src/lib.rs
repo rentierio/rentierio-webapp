@@ -11,6 +11,10 @@
 //! [`rental_contract`] are the second (Phase 1b): standalone people and the
 //! rental contracts that link them to units. A unit never references a
 //! tenant directly — see [`unit`](mod@unit)'s and [`rental_contract`]'s module docs.
+//! [`recurring_charge`] is the third (Phase 2, PR 2.1): versioned,
+//! effective-dated charge terms (rent and utility/service categories)
+//! linked to a rental contract — see that module's doc comment for how it
+//! relates to a contract's own stored rent field.
 //! The [`crypto`], [`email`], [`user`], and [`workspace`] modules hold the
 //! authentication and workspace-boundary vocabulary shared between `db` and
 //! `api`. No I/O, no `sqlx`, no `axum` anywhere in this crate — that's what
@@ -20,6 +24,7 @@ pub mod crypto;
 pub mod email;
 pub mod person;
 pub mod property;
+pub mod recurring_charge;
 pub mod rental_contract;
 pub mod unit;
 pub mod user;
