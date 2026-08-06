@@ -5,6 +5,7 @@
 //! binding a real TCP listener.
 
 pub mod auth;
+pub mod deposits;
 pub mod config;
 pub mod error;
 pub mod people;
@@ -27,6 +28,7 @@ use tower_http::trace::{DefaultOnFailure, DefaultOnResponse, TraceLayer};
 use tracing::Level;
 
 use auth::routes as auth_routes;
+use deposits::routes as deposit_routes;
 use people::routes as people_routes;
 use properties::routes as properties_routes;
 use rate_limit::AuthGovernorConfig;
@@ -134,6 +136,10 @@ pub fn build_router(state: AppState, auth_governor_config: Arc<AuthGovernorConfi
         .route(
             "/rental-contracts/:contract_id/terminate",
             post(rental_contracts_routes::terminate_contract),
+        )
+        .route(
+            "/rental-contracts/:contract_id/deposit",
+            get(deposit_routes::get_ledger).post(deposit_routes::create_transaction),
         );
 
     Router::new()
