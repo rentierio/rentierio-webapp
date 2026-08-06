@@ -174,6 +174,7 @@ fn map_create_charge_error(err: db::recurring_charges::CreateChargeError) -> Api
     match err {
         CreateChargeError::ContractNotFound => ApiError::ContractNotFound,
         CreateChargeError::ContractCancelled => ApiError::ContractCancelled,
+        CreateChargeError::Validation(errors) => ApiError::ValidationFailed(errors),
         CreateChargeError::PeriodConflict => ApiError::RecurringChargePeriodConflict,
         CreateChargeError::Database(err) => map_db_error("creating recurring charge", err),
     }
@@ -244,6 +245,7 @@ pub async fn supersede_recurring_charge(
 fn map_supersede_error(err: db::recurring_charges::SupersedeChargeError) -> ApiError {
     use db::recurring_charges::SupersedeChargeError;
     match err {
+        SupersedeChargeError::ContractCancelled => ApiError::ContractCancelled,
         SupersedeChargeError::InvalidTransition => ApiError::InvalidRecurringChargeTransition,
         SupersedeChargeError::Validation(errors) => ApiError::ValidationFailed(errors),
         SupersedeChargeError::PeriodConflict => ApiError::RecurringChargePeriodConflict,
