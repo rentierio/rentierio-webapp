@@ -144,6 +144,10 @@ pub fn build_router(state: AppState, auth_governor_config: Arc<AuthGovernorConfi
         .route(
             "/rental-contracts/:contract_id/deposit-transactions",
             get(deposit_routes::get_ledger).post(deposit_routes::create_transaction),
+        )
+        .route(
+            "/rental-contracts/:contract_id/deposit-close",
+            post(deposit_routes::close_deposit),
         );
 
     // Recurring charges (Phase 2, PR 2.2) — always nested under their
