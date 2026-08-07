@@ -216,12 +216,33 @@ was split into smaller implementation units.
 - Out of scope, as planned: obligation UI, payment allocation, and
   settlements — all later, focused PRs.
 
-### PR 2.5 — Obligation timeline and adjustments
+### PR 2.5 — Obligation timeline and adjustments (done)
 
-- Add contract obligation timeline and monthly breakdown UI.
-- Add one-off debit/credit adjustments with reason and immutable history.
-- Show expected totals by month and as of a selected date.
-- Out of scope: recording incoming payments.
+- Added `domain::adjustment` (`NewAdjustment`/`ValidatedAdjustment`,
+  `AdjustmentKind::Debit`/`Credit`) and the `adjustments` migration/
+  `db::adjustments` repository, plus the HTTP API nested under a contract
+  (`/rental-contracts/:contract_id/adjustments`) — deliberately simpler than
+  the security-deposit ledger: append-only, no reversal/correction kind, a
+  mistake is corrected by recording a new, opposite adjustment with a reason
+  instead.
+- Reused the same cross-cutting rules PR 2.1-2.4 already established:
+  workspace-isolated queries, a cancelled contract rejected outright
+  (a tenancy that never started can't owe an adjustment either), the
+  adjustment's currency must match its contract's, and `effectiveOn` cannot
+  be before the contract's own `startsOn` (deliberately unbounded above,
+  unlike a charge's `validFrom` window, since a late fee for the tenancy's
+  final days is still meaningful to record shortly after it ends).
+- Added the contract obligation timeline UI (`ObligationTimelineSection`: a
+  month picker plus the existing PR 2.4 generate/list API, a breakdown of
+  the selected month's rows) and the adjustments UI (`AdjustmentsSection`:
+  list plus an add-adjustment dialog), both wired into `ContractDetailPage`.
+- "Expected totals by month" and "as of a selected date" (`lib/
+  obligationTotals.ts`) are computed entirely client-side from the two lists
+  already fetched for the page, not a new backend aggregation endpoint — the
+  same "small system" rationale `.agents/architecture.md` already applies
+  elsewhere.
+- Out of scope, as planned: recording incoming payments — a later, focused
+  PR.
 
 ## Phase 3 — Payments, allocation, and arrears
 
@@ -693,17 +714,19 @@ cannot execute raw HTML or raw Typst.
 ## Immediate execution order
 
 1. PR 5.1 (Meter registry backend) was completed out of the previously
-   documented order, by explicit user choice — Phases 3-4 and PR 2.5 were
-   deliberately skipped ahead of, not because they became unnecessary.
-2. Continue Phase 5 with PR 5.2 — the meter registry UI (list, create,
-   detail, edit, remove, and archive flows for PR 5.1's backend).
-3. After Phase 5 (or interleaved with it, if reprioritized again), return to
-   the previously-next items in numeric order: PR 2.5 (obligation timeline
-   and adjustments UI), then Phase 3 (payments) — Phase 4 (security
-   deposits) is already done.
-4. Continue through the remaining numbered PRs in order unless priorities or
+   documented order, by explicit user choice — Phases 3-4 were deliberately
+   skipped ahead of, not because they became unnecessary. Phase 2 is now
+   also fully done (PR 2.5, the obligation timeline and adjustments UI,
+   landed independently), so nothing from the earlier skip remains pending.
+2. Two reasonable next steps: PR 5.2 — the meter registry UI (list, create,
+   detail, edit, remove, and archive flows for PR 5.1's backend), finishing
+   the slice just started; or resuming strict numeric order at Phase 3,
+   PR 3.1 — manual payment records. Either is a legitimate choice; this is
+   noted rather than resolved so the next session doesn't have to
+   rediscover the tradeoff.
+3. Continue through the remaining numbered PRs in order unless priorities or
    domain assumptions change again.
-5. Update this roadmap whenever an item is completed, combined with a tightly
+4. Update this roadmap whenever an item is completed, combined with a tightly
    coupled neighbor, split further, or reprioritized.
 
 Do not begin a later numbered PR inside an earlier one merely because it is

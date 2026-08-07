@@ -1,9 +1,9 @@
 //! Monthly obligations: materialized, billable rows derived from a
 //! contract's recurring charges for one calendar month (see
 //! `.agents/roadmap.md`'s PR 2.4, and `domain::monthly_obligation`'s module
-//! doc comment for the calculation rules). Out of scope for this slice: an
-//! obligation UI, payment allocation, and settlements — this API exists so
-//! a later one has something to call.
+//! doc comment for the calculation rules). The obligation timeline UI
+//! (PR 2.5) is this API's only consumer so far; payment allocation and
+//! settlements are still later, focused PRs.
 //!
 //! Every handler in [`routes`] takes the authenticated
 //! [`crate::auth::context::AuthContext`] and threads its `workspace_id`

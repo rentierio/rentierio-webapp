@@ -32,29 +32,34 @@ export function parseMoneyToMinor(input: string): number | null {
 
 /**
  * Formats an integer count of minor units back into a "whole,fractional"
- * decimal string (e.g. `145000` -> `"1450,00"`) for display and for
- * pre-filling an edit form — the inverse of `parseMoneyToMinor`. Assumes
- * `minor` is non-negative, which every amount this app produces always is
- * (`parseMoneyToMinor` itself rejects a negative input, and the backend's
- * own validation requires a non-negative rent/deposit).
+ * decimal string (e.g. `145000` -> `"1450,00"`, `-50` -> `"-0,50"`) for
+ * display and for pre-filling an edit form — the inverse of
+ * `parseMoneyToMinor`. Every amount `parseMoneyToMinor` itself produces is
+ * non-negative, but a *computed* total (e.g. a month's obligations netted
+ * against its adjustments — see `lib/obligationTotals.ts`) can legitimately
+ * go negative, so the sign is handled explicitly here rather than assuming
+ * it away: `Math.trunc(-0.5)` is `-0`, which would otherwise silently drop
+ * the sign for any negative amount under one major unit.
  */
 export function formatMinorAsMoney(minor: number): string {
-  const wholePart = Math.trunc(minor / MINOR_UNITS_PER_MAJOR);
-  const fractionalPart = Math.abs(minor % MINOR_UNITS_PER_MAJOR)
-    .toString()
-    .padStart(2, "0");
-  return `${wholePart},${fractionalPart}`;
+  const sign = minor < 0 ? "-" : "";
+  const absMinor = Math.abs(minor);
+  const wholePart = Math.trunc(absMinor / MINOR_UNITS_PER_MAJOR);
+  const fractionalPart = (absMinor % MINOR_UNITS_PER_MAJOR).toString().padStart(2, "0");
+  return `${sign}${wholePart},${fractionalPart}`;
 }
 
 /**
  * Formats an integer count of minor units as a display amount with a
  * thousands-separated whole part and a currency suffix (e.g. `145000000`,
- * `"CZK"` -> `"1 450 000,00 Kč"`) — used wherever a contract's financial
- * terms are shown read-only (review step, contract detail/list).
+ * `"CZK"` -> `"1 450 000,00 Kč"`, `-145000000` -> `"-1 450 000,00 Kč"`) —
+ * used wherever a contract's financial terms, or a computed total, are
+ * shown read-only.
  */
 export function formatMoney(minor: number, currencyCode: string): string {
-  const [wholePart, fractionalPart] = formatMinorAsMoney(minor).split(",");
+  const sign = minor < 0 ? "-" : "";
+  const [wholePart, fractionalPart] = formatMinorAsMoney(Math.abs(minor)).split(",");
   const withThousands = (wholePart ?? "").replace(/\B(?=(\d{3})+(?!\d))/g, " ");
   const suffix = currencyCode === "CZK" ? "Kč" : currencyCode;
-  return `${withThousands},${fractionalPart} ${suffix}`;
+  return `${sign}${withThousands},${fractionalPart} ${suffix}`;
 }

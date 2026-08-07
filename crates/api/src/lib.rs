@@ -4,6 +4,7 @@
 //! startup sequence, so it can be exercised directly in tests without
 //! binding a real TCP listener.
 
+pub mod adjustments;
 pub mod auth;
 pub mod config;
 pub mod deposits;
@@ -30,6 +31,7 @@ use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetReques
 use tower_http::trace::{DefaultOnFailure, DefaultOnResponse, TraceLayer};
 use tracing::Level;
 
+use adjustments::routes as adjustments_routes;
 use auth::routes as auth_routes;
 use deposits::routes as deposit_routes;
 use monthly_obligations::routes as monthly_obligations_routes;
@@ -181,6 +183,13 @@ pub fn build_router(state: AppState, auth_governor_config: Arc<AuthGovernorConfi
             post(monthly_obligations_routes::generate_monthly_obligations),
         );
 
+    // One-off contract adjustments (Phase 2, PR 2.5) — always nested under
+    // their parent contract; see `adjustments`'s module doc comment.
+    let adjustments_router = Router::new().route(
+        "/rental-contracts/:contract_id/adjustments",
+        get(adjustments_routes::list_adjustments).post(adjustments_routes::create_adjustment),
+    );
+
     // Utility meter registry (Phase 5, PR 5.1) — a meter belongs to a
     // property (main meter) or one of its units (sub-meter); see
     // `utility_meters`'s module doc comment.
@@ -213,6 +222,7 @@ pub fn build_router(state: AppState, auth_governor_config: Arc<AuthGovernorConfi
         .merge(rental_contracts_router)
         .merge(recurring_charges_router)
         .merge(monthly_obligations_router)
+        .merge(adjustments_router)
         .merge(utility_meters_router)
         .fallback(routes::not_found)
         .with_state(state)

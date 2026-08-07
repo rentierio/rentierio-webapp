@@ -1047,6 +1047,68 @@ async fn update_cannot_change_currency_after_a_deposit_movement() {
         ));
 }
 
+/// Regression test for a review finding on PR #77: an adjustment's
+/// `currencyCode` is validated against the contract's only at creation
+/// time and never revalidated afterward, so a later currency change could
+/// otherwise leave an existing adjustment silently mismatched — the same
+/// risk `update_cannot_change_currency_after_a_deposit_movement` already
+/// covers for the deposit ledger.
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn update_cannot_change_currency_after_an_adjustment() {
+    let (app, state) = test_app().await;
+    let (_workspace_id, token) =
+        provision_workspace(&state, "contract-update-adjustment-currency").await;
+    let (_property_id, unit_id) = create_unit_via_http(&app, &token).await;
+    let created = create_contract(
+        &app,
+        &token,
+        &unit_id,
+        "2027-01-01",
+        Some("2027-12-31"),
+        json!([new_tenant_party("Jan", true)]),
+    )
+    .await;
+    let contract_id = json_body(created).await["id"].as_str().unwrap().to_string();
+
+    let adjustment_response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            &format!("/rental-contracts/{contract_id}/adjustments"),
+            &token,
+            Some(json!({
+                "kind": "debit", "amountMinor": 5_000, "currencyCode": "CZK",
+                "effectiveOn": "2027-01-02", "reason": "Late payment fee",
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(adjustment_response.status(), StatusCode::CREATED);
+
+    let mut update = sample_contract_request(&unit_id, "2027-01-01", Some("2027-12-31"), json!([]));
+    update["currencyCode"] = json!("EUR");
+    let response = app
+        .clone()
+        .oneshot(request(
+            "PATCH",
+            &format!("/rental-contracts/{contract_id}"),
+            &token,
+            Some(update),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = json_body(response).await;
+    assert_eq!(body["error"]["code"], "validation_failed");
+    assert!(body["error"]["details"]["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|field| field["field"] == "currencyCode"
+            && field["code"] == "immutable_after_adjustment"));
+}
+
 /// Regression test for a review finding: `ContractInput` requires `unitId`
 /// on the wire for symmetry with contract creation, but `PATCH` used to
 /// silently ignore it rather than rejecting a mismatch — which would have
