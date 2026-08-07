@@ -142,6 +142,14 @@ pub enum ApiError {
     /// Closing movements form a stable historical document target and cannot
     /// be reversed individually.
     DepositClosingTransactionImmutable,
+    /// No utility meter with the requested id exists in the authenticated
+    /// workspace — including one that exists but belongs to a *different*
+    /// workspace, which must be indistinguishable from "does not exist at
+    /// all".
+    UtilityMeterNotFound,
+    /// An active meter with a matching (trimmed, case-insensitive) serial
+    /// number already exists in this workspace.
+    DuplicateMeterSerialNumber,
 }
 
 impl ApiError {
@@ -154,7 +162,8 @@ impl ApiError {
             | ApiError::PersonNotFound
             | ApiError::ContractNotFound
             | ApiError::RecurringChargeNotFound
-            | ApiError::DepositTransactionNotFound => StatusCode::NOT_FOUND,
+            | ApiError::DepositTransactionNotFound
+            | ApiError::UtilityMeterNotFound => StatusCode::NOT_FOUND,
             ApiError::InvalidCredentials
             | ApiError::AuthenticationRequired
             | ApiError::SessionExpired => StatusCode::UNAUTHORIZED,
@@ -181,7 +190,8 @@ impl ApiError {
             | ApiError::DepositClosingNotAvailable
             | ApiError::DepositDeductionsExceedHeld
             | ApiError::DepositWouldBecomeNegative
-            | ApiError::DepositClosingTransactionImmutable => StatusCode::CONFLICT,
+            | ApiError::DepositClosingTransactionImmutable
+            | ApiError::DuplicateMeterSerialNumber => StatusCode::CONFLICT,
         }
     }
 
@@ -224,6 +234,8 @@ impl ApiError {
             ApiError::DepositDeductionsExceedHeld => "deposit_deductions_exceed_held",
             ApiError::DepositWouldBecomeNegative => "deposit_would_become_negative",
             ApiError::DepositClosingTransactionImmutable => "deposit_closing_transaction_immutable",
+            ApiError::UtilityMeterNotFound => "utility_meter_not_found",
+            ApiError::DuplicateMeterSerialNumber => "duplicate_meter_serial_number",
         }
     }
 
@@ -301,6 +313,10 @@ impl ApiError {
             }
             ApiError::DepositClosingTransactionImmutable => {
                 "A movement belonging to a deposit closing cannot be reversed."
+            }
+            ApiError::UtilityMeterNotFound => "The requested utility meter was not found.",
+            ApiError::DuplicateMeterSerialNumber => {
+                "A meter with this serial number is already registered in this workspace."
             }
         }
     }
@@ -466,6 +482,8 @@ mod tests {
             ApiError::RecurringChargePeriodConflict,
             ApiError::InvalidRecurringChargeTransition,
             ApiError::ContractCancelled,
+            ApiError::UtilityMeterNotFound,
+            ApiError::DuplicateMeterSerialNumber,
         ] {
             let message = err.message();
             for forbidden in ["sqlx", "SELECT", "panic", "/home", "postgres://"] {
@@ -488,6 +506,7 @@ mod tests {
                 ApiError::RecurringChargeNotFound,
                 "recurring_charge_not_found",
             ),
+            (ApiError::UtilityMeterNotFound, "utility_meter_not_found"),
         ] {
             let response = err.into_response();
             assert_eq!(response.status(), StatusCode::NOT_FOUND);

@@ -10,7 +10,7 @@
 //! `properties` and `units` are the first business repositories; `people`
 //! and `rental_contracts` are the second (Phase 1b); `recurring_charges`
 //! is the third (Phase 2, PR 2.2); `monthly_obligations` is the fourth
-//! (Phase 2, PR 2.4).
+//! (Phase 2, PR 2.4); `utility_meters` is the fifth (Phase 5, PR 5.1).
 
 use std::time::Duration;
 
@@ -31,6 +31,7 @@ pub mod sessions;
 mod test_support;
 pub mod units;
 pub mod users;
+pub mod utility_meters;
 pub mod workspaces;
 
 /// Create a PostgreSQL connection pool without connecting immediately.
