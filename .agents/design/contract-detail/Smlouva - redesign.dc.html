@@ -1,0 +1,1463 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet data-dc-atomics><meta name="design_doc_mode" content="canvas"><style>body{margin:0;background:#f0eee9;font-family:system-ui,-apple-system,"Segoe UI",sans-serif}a{color:#1d4ed8}a:hover{color:#1e40af}.dv-turn{padding:40px 44px 32px;border-bottom:1px solid rgba(0,0,0,.08)}.dv-thd{display:flex;align-items:baseline;gap:10px;margin:0 0 20px}.dv-tid{font:600 10px ui-monospace,Menlo,monospace;padding:3px 7px;background:#1a1a1a;color:#fff;border-radius:4px;text-decoration:none}.dv-tname{font:600 13px/1.2 system-ui,sans-serif;color:#1a1a1a}.dv-opts{display:flex;flex-wrap:wrap;gap:28px;align-items:flex-start}.dv-opt{flex:none;display:flex;flex-direction:column;gap:9px;scroll-margin-top:16px}.dv-oid{font:600 10.5px ui-monospace,Menlo,monospace;padding:3px 7px;background:rgba(0,0,0,.08);color:#1a1a1a;border-radius:5px;text-decoration:none}.dv-olabel{display:flex;align-items:baseline;gap:8px;font:400 11px/1.3 system-ui,sans-serif;color:rgba(0,0,0,.55);max-width:1360px}.dv-card{max-width:100%;background:#fff;border:1px solid rgba(0,0,0,.08);border-radius:8px;box-shadow:0 1px 3px rgba(0,0,0,.06);overflow:hidden}.dv-opt:target .dv-oid{background:#2a78d6;color:#fff}.dv-next{margin:22px 0 0;font:12px/1.5 system-ui,sans-serif;color:rgba(0,0,0,.5)}</style></helmet>
+
+<section class="dv-turn" id="t5">
+<div class="dv-thd"><a class="dv-tid" href="#t5">5</a><span class="dv-tname">Záložka Předání a klíče — protokol se generuje tady</span></div>
+<div class="dv-opts">
+
+<div class="dv-opt" id="5a">
+<div class="dv-olabel"><a class="dv-oid" href="#5a">5a</a>Předávací protokol zmizel z příloh průvodce (<a class="dv-oid" href="#4c">4c</a>) a žije tady. Po podpisu smlouvy se nahoře objeví výzva k jeho vygenerování a záložka dostane tečku. Protokol se generuje ze skutečných dat předání — odečtů, klíčů a závad — ne dopředu.</div>
+<div class="dv-card" style="width:1400px">
+<div style="display:flex;min-height:1020px;background:#f8fafc">
+  <aside style="width:256px;flex:none;display:flex;flex-direction:column;border-right:1px solid #e2e8f0;background:#fff">
+    <div style="border-bottom:1px solid #e2e8f0;padding:16px 24px;display:flex;align-items:center;gap:8px;font:600 18px/1.4 system-ui,sans-serif;color:#0f172a"><span style="display:inline-flex;width:28px;height:28px;flex:none;align-items:center;justify-content:center;background:linear-gradient(135deg,#60a5fa,#1d4ed8);border-radius:7px;transform:rotate(45deg)"><span style="transform:rotate(-45deg);color:#fff;font:700 13px system-ui,sans-serif">R</span></span>Rentierio</div>
+    <div style="padding:16px 16px 8px"><span style="display:flex;align-items:center;justify-content:center;gap:8px;background:#1d4ed8;color:#fff;border-radius:6px;padding:9px 12px;font:500 14px system-ui,sans-serif">+ Nový nájem</span></div>
+    <nav style="display:flex;flex-direction:column;gap:2px;padding:8px 16px 16px">
+      <span style="padding:8px 12px;border-radius:6px;font:500 14px system-ui,sans-serif;color:#334155">Přehled</span>
+      <p style="margin:14px 0 4px 12px;font:500 11px system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#94a3b8">Majetek</p>
+      <span style="padding:8px 12px;border-radius:6px;font:500 14px system-ui,sans-serif;color:#334155">Nemovitosti a jednotky</span>
+      <span style="display:flex;padding:8px 12px;font:400 14px system-ui,sans-serif;color:#94a3b8"><span style="flex:1">Měřidla a odečty</span><span style="font-size:12px">Brzy</span></span>
+      <p style="margin:14px 0 4px 12px;font:500 11px system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#94a3b8">Nájmy</p>
+      <span style="padding:8px 12px;border-radius:6px;font:500 14px system-ui,sans-serif;background:#eff6ff;color:#1e40af">Smlouvy</span>
+      <span style="padding:8px 12px;border-radius:6px;font:500 14px system-ui,sans-serif;color:#334155">Nájemníci</span>
+      <p style="margin:14px 0 4px 12px;font:500 11px system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#94a3b8">Peníze</p>
+      <span style="display:flex;padding:8px 12px;font:400 14px system-ui,sans-serif;color:#94a3b8"><span style="flex:1">Platby</span><span style="font-size:12px">Brzy</span></span>
+      <span style="display:flex;padding:8px 12px;font:400 14px system-ui,sans-serif;color:#94a3b8"><span style="flex:1">Vyúčtování</span><span style="font-size:12px">Brzy</span></span>
+      <p style="margin:14px 0 4px 12px;font:500 11px system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#94a3b8">Nastavení</p>
+      <span style="display:flex;padding:8px 12px;font:400 14px system-ui,sans-serif;color:#94a3b8"><span style="flex:1">Šablony dokumentů</span><span style="font-size:12px">Brzy</span></span>
+    </nav>
+  </aside>
+  <div style="flex:1;display:flex;flex-direction:column;min-width:0">
+    <header style="display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 24px;border-bottom:1px solid #e2e8f0;background:#fff">
+      <p style="margin:0;font:500 14px system-ui,sans-serif;color:#64748b">Vývojová verze</p>
+      <div style="display:flex;align-items:center;gap:12px">
+        <div style="width:32px;height:32px;border-radius:9999px;background:#dbeafe;color:#1e40af;display:flex;align-items:center;justify-content:center;font:600 14px system-ui,sans-serif">V</div>
+        <div style="font:14px/1.25 system-ui,sans-serif"><p style="margin:0;font-weight:500;color:#0f172a">vlastnik@example.com</p><p style="margin:0;color:#64748b">Moje pronájmy · Vlastník</p></div>
+        <span style="border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:6px;padding:8px 16px;font:500 14px system-ui,sans-serif">Odhlásit se</span>
+      </div>
+    </header>
+
+    <div style="background:#fff;border-bottom:1px solid #e2e8f0">
+      <p style="margin:0;padding:14px 24px 0;font:13px system-ui,sans-serif;color:#64748b">Smlouvy · <span style="color:#1d4ed8">Ukázková 108</span> · <span style="color:#1d4ed8">Byt 1</span></p>
+      <div style="display:flex;align-items:flex-end;justify-content:space-between;gap:24px;padding:8px 24px 16px">
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <div style="display:flex;align-items:center;gap:10px"><h1 style="margin:0;font:600 24px/1.2 system-ui,sans-serif;letter-spacing:-.01em;color:#0f172a">Ukázková 108 · Byt 1</h1><span style="display:inline-flex;border-radius:9999px;padding:2px 10px;font:500 12px system-ui,sans-serif;background:#d1fae5;color:#065f46">Aktivní</span></div>
+          <p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Potvrzená · 7. 8. 2026 – 7. 8. 2027 · splatnost 15. v měsíci · Jan Novák</p>
+        </div>
+        <div style="display:flex;align-items:flex-end;gap:24px">
+          <div style="text-align:right">
+            <p style="margin:0;font:600 24px/1.1 system-ui,sans-serif;color:#0f172a">17 850,00 Kč <span style="font:400 14px system-ui,sans-serif;color:#64748b">/ měsíc</span></p>
+            <p style="margin:3px 0 0;font:13px system-ui,sans-serif;color:#64748b">15 350,00 pevné · 2 500,00 zálohy</p>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px">
+            <span style="border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:6px;padding:8px 16px;font:500 14px system-ui,sans-serif">Upravit</span>
+            <span style="border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:6px;padding:8px 16px;font:500 14px system-ui,sans-serif">Ukončit</span>
+          </div>
+        </div>
+      </div>
+      <div style="display:flex;gap:4px;padding:0 24px">
+        <span style="padding:12px 14px;border-bottom:2px solid transparent;font:500 14px system-ui,sans-serif;color:#334155">Přehled</span>
+        <span style="padding:12px 14px;border-bottom:2px solid transparent;font:500 14px system-ui,sans-serif;color:#334155">Poplatky <span style="color:#94a3b8">5</span></span>
+        <span style="padding:12px 14px;border-bottom:2px solid transparent;font:500 14px system-ui,sans-serif;color:#334155">Kauce</span>
+        <span style="padding:12px 14px;border-bottom:2px solid transparent;font:500 14px system-ui,sans-serif;color:#334155">Nájemníci <span style="color:#94a3b8">1</span></span>
+        <span style="padding:12px 14px;border-bottom:2px solid transparent;font:500 14px system-ui,sans-serif;color:#334155">Dokumenty <span style="color:#94a3b8">1</span></span>
+        <span style="display:flex;align-items:center;gap:6px;padding:12px 14px;border-bottom:2px solid #1d4ed8;font:600 14px system-ui,sans-serif;color:#1e40af">Předání a klíče <span style="display:inline-flex;width:7px;height:7px;border-radius:9999px;background:#d97706"></span></span>
+        <span style="padding:12px 14px;font:400 14px system-ui,sans-serif;color:#94a3b8">Předpisy a platby</span>
+        <span style="padding:12px 14px;font:400 14px system-ui,sans-serif;color:#94a3b8">Vyúčtování</span>
+      </div>
+    </div>
+
+    <main style="flex:1;padding:24px;display:flex;flex-direction:column;gap:24px">
+      <div style="border:1px solid #fcd34d;background:#fffbeb;border-radius:8px;padding:16px 20px;display:flex;align-items:flex-start;justify-content:space-between;gap:24px">
+        <div>
+          <p style="margin:0;font:600 14px system-ui,sans-serif;color:#92400e">Smlouva je podepsaná — chybí předávací protokol</p>
+          <p style="margin:4px 0 0;font:14px/1.6 system-ui,sans-serif;color:#78350f">Nájem začíná 7. 8. 2026. Zapište stav měřidel, předané klíče a případné závady; z nich se protokol vygeneruje.</p>
+        </div>
+        <div style="display:flex;align-items:center;gap:10px;flex:none">
+          <span style="background:#1d4ed8;color:#fff;border-radius:6px;padding:8px 16px;font:500 14px system-ui,sans-serif">Zapsat předání bytu</span>
+          <span style="font:500 14px system-ui,sans-serif;color:#92400e">Připomenout později</span>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:1.35fr 1fr;gap:24px;align-items:start">
+        <div style="display:flex;flex-direction:column;gap:24px">
+          <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05)">
+            <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 24px;border-bottom:1px solid #e2e8f0">
+              <div style="display:flex;align-items:center;gap:10px"><h2 style="margin:0;font:600 15px system-ui,sans-serif;color:#0f172a">Předání bytu nájemníkovi</h2><span style="display:inline-flex;border-radius:9999px;padding:2px 10px;font:500 12px system-ui,sans-serif;background:#fef3c7;color:#92400e">Rozepsáno</span></div>
+              <span style="font:500 13px system-ui,sans-serif;color:#1d4ed8">Upravit</span>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px 24px;padding:20px 24px;border-bottom:1px solid #f1f5f9">
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Datum předání</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">7. 8. 2026</p></div>
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Přítomni</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">Jan Novák, pronajímatel</p></div>
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Stav bytu</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">Vyklizený, uklizený</p></div>
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Fotodokumentace</p><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Zatím žádné soubory</p></div>
+            </div>
+            <div style="padding:16px 24px;border-bottom:1px solid #f1f5f9">
+              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px"><p style="margin:0;font:500 13px system-ui,sans-serif;color:#64748b">Stavy měřidel k datu předání</p><span style="font:500 13px system-ui,sans-serif;color:#1d4ed8">Zapsat odečet</span></div>
+              <table style="width:100%;border-collapse:collapse;font:14px system-ui,sans-serif;text-align:left">
+                <thead><tr style="color:#64748b"><th style="padding:6px 0;font-weight:500">Měřidlo</th><th style="padding:6px 0;font-weight:500">Číslo</th><th style="padding:6px 0;font-weight:500;text-align:right">Stav</th></tr></thead>
+                <tbody>
+                  <tr style="border-top:1px solid #f1f5f9"><td style="padding:9px 0;color:#0f172a">Elektřina</td><td style="padding:9px 0;color:#64748b">E-4471902</td><td style="padding:9px 0;text-align:right;color:#0f172a">14 208,4 kWh</td></tr>
+                  <tr style="border-top:1px solid #f1f5f9"><td style="padding:9px 0;color:#0f172a">Studená voda</td><td style="padding:9px 0;color:#64748b">V-220145</td><td style="padding:9px 0;text-align:right;color:#0f172a">318,62 m³</td></tr>
+                  <tr style="border-top:1px solid #f1f5f9"><td style="padding:9px 0;color:#0f172a">Teplá voda</td><td style="padding:9px 0;color:#64748b">V-220146</td><td style="padding:9px 0;text-align:right;color:#92400e">chybí odečet</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div style="padding:16px 24px">
+              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px"><p style="margin:0;font:500 13px system-ui,sans-serif;color:#64748b">Závady a poznámky</p><span style="font:500 13px system-ui,sans-serif;color:#1d4ed8">Přidat závadu</span></div>
+              <p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">Odřený parket v obývacím pokoji u okna.</p>
+            </div>
+          </div>
+
+          <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05)">
+            <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 24px;border-bottom:1px solid #e2e8f0"><h2 style="margin:0;font:600 15px system-ui,sans-serif;color:#0f172a">Klíče</h2><span style="font:500 13px system-ui,sans-serif;color:#1d4ed8">Zapsat pohyb</span></div>
+            <table style="width:100%;border-collapse:collapse;font:14px system-ui,sans-serif;text-align:left">
+              <thead><tr style="background:#f8fafc;color:#475569;border-bottom:1px solid #e2e8f0"><th style="padding:10px 24px;font-weight:500">Klíč</th><th style="padding:10px 24px;font-weight:500;text-align:right">Předáno</th><th style="padding:10px 24px;font-weight:500;text-align:right">Vráceno</th><th style="padding:10px 24px;font-weight:500;text-align:right">U nájemníka</th></tr></thead>
+              <tbody>
+                <tr style="border-bottom:1px solid #f1f5f9"><td style="padding:11px 24px;color:#0f172a">Vstupní dveře bytu</td><td style="padding:11px 24px;text-align:right;color:#0f172a">2</td><td style="padding:11px 24px;text-align:right;color:#64748b">0</td><td style="padding:11px 24px;text-align:right;color:#0f172a;font-weight:500">2</td></tr>
+                <tr style="border-bottom:1px solid #f1f5f9"><td style="padding:11px 24px;color:#0f172a">Vchod do domu</td><td style="padding:11px 24px;text-align:right;color:#0f172a">2</td><td style="padding:11px 24px;text-align:right;color:#64748b">0</td><td style="padding:11px 24px;text-align:right;color:#0f172a;font-weight:500">2</td></tr>
+                <tr><td style="padding:11px 24px;color:#0f172a">Poštovní schránka</td><td style="padding:11px 24px;text-align:right;color:#0f172a">1</td><td style="padding:11px 24px;text-align:right;color:#64748b">0</td><td style="padding:11px 24px;text-align:right;color:#0f172a;font-weight:500">1</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div style="border:1px dashed #cbd5e1;border-radius:8px;padding:18px 24px;display:flex;align-items:center;justify-content:space-between;gap:16px">
+            <div>
+              <p style="margin:0;font:500 14px system-ui,sans-serif;color:#334155">Vrácení bytu při skončení nájmu</p>
+              <p style="margin:4px 0 0;font:13px system-ui,sans-serif;color:#64748b">Vznikne až ke konci nájmu. Protokol o vrácení se pak generuje stejným způsobem a navazuje na uzavření kauce.</p>
+            </div>
+            <span style="font:500 13px system-ui,sans-serif;color:#94a3b8">7. 8. 2027</span>
+          </div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:24px">
+          <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05)">
+            <div style="padding:16px 24px;border-bottom:1px solid #e2e8f0"><h2 style="margin:0;font:600 15px system-ui,sans-serif;color:#0f172a">Předávací protokol</h2></div>
+            <div style="padding:20px 24px;display:flex;flex-direction:column;gap:12px">
+              <p style="margin:0;font:14px/1.6 system-ui,sans-serif;color:#64748b">Zatím nevygenerován. Protokol vezme datum předání, přítomné osoby, stavy měřidel, klíče a závady a složí z nich dokument k podpisu.</p>
+              <div style="border:1px solid #fcd34d;background:#fffbeb;border-radius:6px;padding:10px 12px;font:13px/1.5 system-ui,sans-serif;color:#78350f">Chybí odečet teplé vody. Bez něj protokol vygenerovat lze, ale položka zůstane prázdná.</div>
+              <span style="background:#1d4ed8;color:#fff;border-radius:6px;padding:9px 16px;font:500 14px system-ui,sans-serif;text-align:center">Vygenerovat protokol</span>
+              <span style="font:500 13px system-ui,sans-serif;color:#1d4ed8;text-align:center">Nahrát vlastní podepsaný sken</span>
+            </div>
+          </div>
+
+          <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05);padding:16px 24px;display:flex;align-items:center;justify-content:space-between;gap:12px">
+            <div>
+              <p style="margin:0;font:500 14px system-ui,sans-serif;color:#0f172a">Smluvní dokumenty</p>
+              <p style="margin:3px 0 0;font:13px system-ui,sans-serif;color:#64748b">Nájemní smlouva 2026/01 · podepsáno</p>
+            </div>
+            <span style="font:500 13px system-ui,sans-serif;color:#1d4ed8">Otevřít</span>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+</div>
+</div>
+</div>
+
+</div>
+<p class="dv-next">Zkuste dál: „ukaž formulář Zapsat předání bytu“ · „protokol o vrácení a jeho vazba na kauci“ · „připrav handoff balíček“</p>
+</section>
+
+<section class="dv-turn" id="t4">
+<div class="dv-thd"><a class="dv-tid" href="#t4">4</a><span class="dv-tname">Dotažení <a class="dv-oid" href="#3a">3a</a> — dokumenty, dodatky a předání uvnitř smlouvy</span></div>
+<div class="dv-opts">
+
+<div class="dv-opt" id="4a">
+<div class="dv-olabel"><a class="dv-oid" href="#4a">4a</a>Detail smlouvy. „Předání a klíče“ zmizelo z hlavního menu a je záložkou smlouvy, stejně jako Dokumenty. V pravém sloupci je stav dokumentu s akcí „Vygenerovat smlouvu“. Nahoře upozornění: změnila se cena, podepsaná smlouva ji neobsahuje → nabídka dodatku.</div>
+<div class="dv-card" style="width:1400px">
+<div style="display:flex;min-height:1020px;background:#f8fafc">
+  <aside style="width:256px;flex:none;display:flex;flex-direction:column;border-right:1px solid #e2e8f0;background:#fff">
+    <div style="border-bottom:1px solid #e2e8f0;padding:16px 24px;display:flex;align-items:center;gap:8px;font:600 18px/1.4 system-ui,sans-serif;color:#0f172a"><span style="display:inline-flex;width:28px;height:28px;flex:none;align-items:center;justify-content:center;background:linear-gradient(135deg,#60a5fa,#1d4ed8);border-radius:7px;transform:rotate(45deg)"><span style="transform:rotate(-45deg);color:#fff;font:700 13px system-ui,sans-serif">R</span></span>Rentierio</div>
+    <div style="padding:16px 16px 8px"><span style="display:flex;align-items:center;justify-content:center;gap:8px;background:#1d4ed8;color:#fff;border-radius:6px;padding:9px 12px;font:500 14px system-ui,sans-serif">+ Nový nájem</span></div>
+    <nav style="display:flex;flex-direction:column;gap:2px;padding:8px 16px 16px">
+      <span style="padding:8px 12px;border-radius:6px;font:500 14px system-ui,sans-serif;color:#334155">Přehled</span>
+      <p style="margin:14px 0 4px 12px;font:500 11px system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#94a3b8">Majetek</p>
+      <span style="padding:8px 12px;border-radius:6px;font:500 14px system-ui,sans-serif;color:#334155">Nemovitosti a jednotky</span>
+      <span style="display:flex;padding:8px 12px;font:400 14px system-ui,sans-serif;color:#94a3b8"><span style="flex:1">Měřidla a odečty</span><span style="font-size:12px">Brzy</span></span>
+      <p style="margin:14px 0 4px 12px;font:500 11px system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#94a3b8">Nájmy</p>
+      <span style="padding:8px 12px;border-radius:6px;font:500 14px system-ui,sans-serif;background:#eff6ff;color:#1e40af">Smlouvy</span>
+      <span style="padding:8px 12px;border-radius:6px;font:500 14px system-ui,sans-serif;color:#334155">Nájemníci</span>
+      <p style="margin:14px 0 4px 12px;font:500 11px system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#94a3b8">Peníze</p>
+      <span style="display:flex;padding:8px 12px;font:400 14px system-ui,sans-serif;color:#94a3b8"><span style="flex:1">Platby</span><span style="font-size:12px">Brzy</span></span>
+      <span style="display:flex;padding:8px 12px;font:400 14px system-ui,sans-serif;color:#94a3b8"><span style="flex:1">Vyúčtování</span><span style="font-size:12px">Brzy</span></span>
+      <p style="margin:14px 0 4px 12px;font:500 11px system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#94a3b8">Nastavení</p>
+      <span style="display:flex;padding:8px 12px;font:400 14px system-ui,sans-serif;color:#94a3b8"><span style="flex:1">Šablony dokumentů</span><span style="font-size:12px">Brzy</span></span>
+    </nav>
+  </aside>
+  <div style="flex:1;display:flex;flex-direction:column;min-width:0">
+    <header style="display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 24px;border-bottom:1px solid #e2e8f0;background:#fff">
+      <p style="margin:0;font:500 14px system-ui,sans-serif;color:#64748b">Vývojová verze</p>
+      <div style="display:flex;align-items:center;gap:12px">
+        <div style="width:32px;height:32px;border-radius:9999px;background:#dbeafe;color:#1e40af;display:flex;align-items:center;justify-content:center;font:600 14px system-ui,sans-serif">V</div>
+        <div style="font:14px/1.25 system-ui,sans-serif"><p style="margin:0;font-weight:500;color:#0f172a">vlastnik@example.com</p><p style="margin:0;color:#64748b">Moje pronájmy · Vlastník</p></div>
+        <span style="border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:6px;padding:8px 16px;font:500 14px system-ui,sans-serif">Odhlásit se</span>
+      </div>
+    </header>
+
+    <div style="background:#fff;border-bottom:1px solid #e2e8f0">
+      <p style="margin:0;padding:14px 24px 0;font:13px system-ui,sans-serif;color:#64748b">Smlouvy · <span style="color:#1d4ed8">Ukázková 108</span> · <span style="color:#1d4ed8">Byt 1</span></p>
+      <div style="display:flex;align-items:flex-end;justify-content:space-between;gap:24px;padding:8px 24px 16px">
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <div style="display:flex;align-items:center;gap:10px"><h1 style="margin:0;font:600 24px/1.2 system-ui,sans-serif;letter-spacing:-.01em;color:#0f172a">Ukázková 108 · Byt 1</h1><span style="display:inline-flex;border-radius:9999px;padding:2px 10px;font:500 12px system-ui,sans-serif;background:#d1fae5;color:#065f46">Aktivní</span><span style="display:inline-flex;border-radius:9999px;padding:2px 10px;font:500 12px system-ui,sans-serif;background:#fef3c7;color:#92400e">Nepodepsaný dodatek</span></div>
+          <p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Potvrzená · 7. 8. 2026 – 7. 8. 2027 · splatnost 15. v měsíci · Jan Novák</p>
+        </div>
+        <div style="display:flex;align-items:flex-end;gap:24px">
+          <div style="text-align:right">
+            <p style="margin:0;font:600 24px/1.1 system-ui,sans-serif;color:#0f172a">17 850,00 Kč <span style="font:400 14px system-ui,sans-serif;color:#64748b">/ měsíc</span></p>
+            <p style="margin:3px 0 0;font:13px system-ui,sans-serif;color:#64748b">15 350,00 pevné · 2 500,00 zálohy</p>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px">
+            <span style="border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:6px;padding:8px 16px;font:500 14px system-ui,sans-serif">Upravit</span>
+            <span style="border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:6px;padding:8px 16px;font:500 14px system-ui,sans-serif">Ukončit</span>
+          </div>
+        </div>
+      </div>
+      <div style="display:flex;gap:4px;padding:0 24px">
+        <span style="padding:12px 14px;border-bottom:2px solid #1d4ed8;font:600 14px system-ui,sans-serif;color:#1e40af">Přehled</span>
+        <span style="padding:12px 14px;border-bottom:2px solid transparent;font:500 14px system-ui,sans-serif;color:#334155">Poplatky <span style="color:#94a3b8">5</span></span>
+        <span style="padding:12px 14px;border-bottom:2px solid transparent;font:500 14px system-ui,sans-serif;color:#334155">Kauce</span>
+        <span style="padding:12px 14px;border-bottom:2px solid transparent;font:500 14px system-ui,sans-serif;color:#334155">Nájemníci <span style="color:#94a3b8">1</span></span>
+        <span style="display:flex;align-items:center;gap:6px;padding:12px 14px;border-bottom:2px solid transparent;font:500 14px system-ui,sans-serif;color:#334155">Dokumenty <span style="display:inline-flex;width:7px;height:7px;border-radius:9999px;background:#d97706"></span></span>
+        <span style="padding:12px 14px;border-bottom:2px solid transparent;font:500 14px system-ui,sans-serif;color:#334155">Předání a klíče</span>
+        <span style="padding:12px 14px;font:400 14px system-ui,sans-serif;color:#94a3b8">Předpisy a platby</span>
+        <span style="padding:12px 14px;font:400 14px system-ui,sans-serif;color:#94a3b8">Vyúčtování</span>
+      </div>
+    </div>
+
+    <main style="flex:1;padding:24px;display:flex;flex-direction:column;gap:24px">
+      <div style="border:1px solid #fcd34d;background:#fffbeb;border-radius:8px;padding:16px 20px;display:flex;align-items:flex-start;justify-content:space-between;gap:24px">
+        <div>
+          <p style="margin:0;font:600 14px system-ui,sans-serif;color:#92400e">Změna oproti podepsané smlouvě</p>
+          <p style="margin:4px 0 0;font:14px/1.6 system-ui,sans-serif;color:#78350f">Záloha na elektřinu se od 1. 10. 2026 mění z 2 000,00 Kč na 2 300,00 Kč. Podepsaná smlouva ze 7. 8. 2026 tuto částku neobsahuje.</p>
+        </div>
+        <div style="display:flex;align-items:center;gap:10px;flex:none">
+          <span style="background:#1d4ed8;color:#fff;border-radius:6px;padding:8px 16px;font:500 14px system-ui,sans-serif">Vytvořit dodatek</span>
+          <span style="font:500 14px system-ui,sans-serif;color:#92400e">Nechat bez dodatku</span>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:1.35fr 1fr;gap:24px;align-items:start">
+        <div style="display:flex;flex-direction:column;gap:24px">
+          <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05)">
+            <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 24px;border-bottom:1px solid #e2e8f0"><h2 style="margin:0;font:600 15px system-ui,sans-serif;color:#0f172a">Podmínky smlouvy</h2><span style="font:500 13px system-ui,sans-serif;color:#1d4ed8">Upravit</span></div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px 24px;padding:20px 24px">
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Stav smlouvy</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">Potvrzená</p></div>
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Doba nájmu</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">7. 8. 2026 – 7. 8. 2027</p></div>
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Smluvní měsíční nájemné</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">15 000,00 Kč</p></div>
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Vratná kauce (požadováno)</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">30 000,00 Kč</p></div>
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Den splatnosti</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">15. den v měsíci</p></div>
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Číslo smlouvy</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">2026/01</p></div>
+            </div>
+          </div>
+
+          <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05)">
+            <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 24px;border-bottom:1px solid #e2e8f0"><h2 style="margin:0;font:600 15px system-ui,sans-serif;color:#0f172a">Poplatky</h2><span style="font:500 13px system-ui,sans-serif;color:#1d4ed8">Otevřít záložku</span></div>
+            <table style="width:100%;border-collapse:collapse;font:14px system-ui,sans-serif">
+              <tbody>
+                <tr><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#0f172a">Nájemné</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#64748b">Pevná platba</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;text-align:right;color:#0f172a">15 000,00 Kč</td></tr>
+                <tr><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#0f172a">Vodné a stočné</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#64748b">Záloha</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;text-align:right;color:#0f172a">500,00 Kč</td></tr>
+                <tr style="background:#fffbeb"><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#0f172a">Elektřina <span style="font-size:12px;color:#92400e">změna od 1. 10. 2026</span></td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#64748b">Záloha</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;text-align:right;color:#0f172a"><span style="color:#94a3b8;text-decoration:line-through">2 000,00</span> 2 300,00 Kč</td></tr>
+                <tr><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#0f172a">Úklid</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#64748b">Pevná platba</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;text-align:right;color:#0f172a">200,00 Kč</td></tr>
+                <tr><td style="padding:10px 24px;color:#0f172a">Internet</td><td style="padding:10px 24px;color:#64748b">Pevná platba</td><td style="padding:10px 24px;text-align:right;color:#0f172a">150,00 Kč</td></tr>
+              </tbody>
+            </table>
+            <div style="display:flex;justify-content:space-between;padding:12px 24px;border-top:1px solid #e2e8f0;background:#f8fafc;font:600 14px system-ui,sans-serif;color:#0f172a"><span>Celkem měsíčně od 1. 10. 2026</span><span>18 150,00 Kč</span></div>
+          </div>
+
+          <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05);padding:16px 24px;display:flex;align-items:center;justify-content:space-between;gap:12px">
+            <div>
+              <p style="margin:0;font:500 14px system-ui,sans-serif;color:#0f172a">Kauce</p>
+              <p style="margin:3px 0 0;font:13px system-ui,sans-serif;color:#64748b">Drženo 30 000,00 Kč z 30 000,00 Kč · bez srážek</p>
+            </div>
+            <span style="font:500 13px system-ui,sans-serif;color:#1d4ed8">Otevřít</span>
+          </div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:24px">
+          <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05)">
+            <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 24px;border-bottom:1px solid #e2e8f0"><h2 style="margin:0;font:600 15px system-ui,sans-serif;color:#0f172a">Dokumenty</h2><span style="font:500 13px system-ui,sans-serif;color:#1d4ed8">Otevřít záložku</span></div>
+            <div style="display:flex;flex-direction:column">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 24px;border-bottom:1px solid #f1f5f9">
+                <div><p style="margin:0;font:500 14px system-ui,sans-serif;color:#0f172a">Nájemní smlouva 2026/01</p><p style="margin:2px 0 0;font:13px system-ui,sans-serif;color:#64748b">Podepsáno 7. 8. 2026 · PDF</p></div>
+                <span style="display:inline-flex;border-radius:9999px;padding:2px 10px;font:500 12px system-ui,sans-serif;background:#d1fae5;color:#065f46">Podepsáno</span>
+              </div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 24px">
+                <div><p style="margin:0;font:500 14px system-ui,sans-serif;color:#0f172a">Dodatek č. 1</p><p style="margin:2px 0 0;font:13px system-ui,sans-serif;color:#64748b">Záloha na elektřinu · koncept</p></div>
+                <span style="display:inline-flex;border-radius:9999px;padding:2px 10px;font:500 12px system-ui,sans-serif;background:#fef3c7;color:#92400e">Čeká na podpis</span>
+              </div>
+            </div>
+          </div>
+
+          <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05)">
+            <div style="padding:16px 24px;border-bottom:1px solid #e2e8f0"><h2 style="margin:0;font:600 15px system-ui,sans-serif;color:#0f172a">Nájemníci</h2></div>
+            <div style="display:flex;align-items:center;justify-content:space-between;padding:14px 24px">
+              <span style="font:500 14px system-ui,sans-serif;color:#1e40af">Jan Novák</span>
+              <span style="display:inline-flex;border-radius:9999px;padding:2px 10px;font:500 12px system-ui,sans-serif;background:#d1fae5;color:#065f46">Hlavní kontakt</span>
+            </div>
+          </div>
+
+          <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05);padding:16px 24px;display:flex;align-items:center;justify-content:space-between;gap:12px">
+            <div>
+              <p style="margin:0;font:500 14px system-ui,sans-serif;color:#0f172a">Předání a klíče</p>
+              <p style="margin:3px 0 0;font:13px system-ui,sans-serif;color:#64748b">Předáno 7. 8. 2026 · 3 klíče · protokol chybí</p>
+            </div>
+            <span style="font:500 13px system-ui,sans-serif;color:#1d4ed8">Otevřít</span>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+</div>
+</div>
+</div>
+
+<div class="dv-opt" id="4b">
+<div class="dv-olabel"><a class="dv-oid" href="#4b">4b</a>Záložka Dokumenty. Časová osa smlouva → dodatky, u každého stav (koncept / čeká na podpis / podepsáno) a co konkrétně mění. Přes obsah je otevřený dialog „+ Nový dodatek“ — výběr mezi dodatkem ze změny podmínek a prázdným dodatkem s vlastním textem. Dole je prázdný stav, kdy ještě nebylo nic vygenerováno.</div>
+<div class="dv-card" style="width:1400px">
+<div style="position:relative;display:flex;min-height:1020px;background:#f8fafc">
+<div style="position:absolute;inset:0;background:rgba(15,23,42,.5);z-index:2"></div>
+<div style="position:absolute;z-index:3;top:50%;left:50%;transform:translate(-50%,-50%);width:448px;background:#fff;border:1px solid #e2e8f0;border-radius:8px;padding:24px;box-shadow:0 10px 15px -3px rgba(0,0,0,.1),0 4px 6px -4px rgba(0,0,0,.1)">
+  <h2 style="margin:0;font:600 18px system-ui,sans-serif;color:#0f172a">Nový dodatek ke smlouvě 2026/01</h2>
+  <div style="margin-top:12px;display:flex;flex-direction:column;gap:10px">
+    <div style="display:flex;align-items:flex-start;gap:12px;border:1px solid #1d4ed8;background:#eff6ff;border-radius:8px;padding:14px 16px">
+      <span style="margin-top:2px;width:16px;height:16px;flex:none;border-radius:9999px;border:5px solid #1d4ed8;background:#fff"></span>
+      <div><p style="margin:0;font:500 14px system-ui,sans-serif;color:#0f172a">Ze změny podmínek</p><p style="margin:4px 0 0;font:14px/1.6 system-ui,sans-serif;color:#475569">Předvyplní se tím, co se v nájmu změnilo — částka, datum účinnosti a dotčený článek.</p><p style="margin:8px 0 0;font:14px/1.5 system-ui,sans-serif;color:#92400e">Záloha na elektřinu 2 000 → 2 300 Kč od 1. 10. 2026</p></div>
+    </div>
+    <div style="display:flex;align-items:flex-start;gap:12px;border:1px solid #e2e8f0;border-radius:8px;padding:14px 16px">
+      <span style="margin-top:2px;width:16px;height:16px;flex:none;border-radius:9999px;border:1px solid #cbd5e1;background:#fff"></span>
+      <div><p style="margin:0;font:500 14px system-ui,sans-serif;color:#0f172a">Prázdný dodatek — vlastní text</p><p style="margin:4px 0 0;font:14px/1.6 system-ui,sans-serif;color:#475569">Systém dodá jen hlavičku se smluvními stranami a odkazem na smlouvu a patičku s datem a podpisy. Obsah napíšete sami.</p></div>
+    </div>
+  </div>
+  <div style="margin-top:24px;display:flex;justify-content:flex-end;gap:12px">
+    <span style="border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:6px;padding:8px 16px;font:500 14px system-ui,sans-serif">Zrušit</span>
+    <span style="background:#1d4ed8;color:#fff;border-radius:6px;padding:8px 16px;font:500 14px system-ui,sans-serif">Pokračovat</span>
+  </div>
+</div>
+  <aside style="width:256px;flex:none;display:flex;flex-direction:column;border-right:1px solid #e2e8f0;background:#fff">
+    <div style="border-bottom:1px solid #e2e8f0;padding:16px 24px;display:flex;align-items:center;gap:8px;font:600 18px/1.4 system-ui,sans-serif;color:#0f172a"><span style="display:inline-flex;width:28px;height:28px;flex:none;align-items:center;justify-content:center;background:linear-gradient(135deg,#60a5fa,#1d4ed8);border-radius:7px;transform:rotate(45deg)"><span style="transform:rotate(-45deg);color:#fff;font:700 13px system-ui,sans-serif">R</span></span>Rentierio</div>
+    <div style="padding:16px 16px 8px"><span style="display:flex;align-items:center;justify-content:center;gap:8px;background:#1d4ed8;color:#fff;border-radius:6px;padding:9px 12px;font:500 14px system-ui,sans-serif">+ Nový nájem</span></div>
+    <nav style="display:flex;flex-direction:column;gap:2px;padding:8px 16px 16px">
+      <span style="padding:8px 12px;border-radius:6px;font:500 14px system-ui,sans-serif;color:#334155">Přehled</span>
+      <p style="margin:14px 0 4px 12px;font:500 11px system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#94a3b8">Majetek</p>
+      <span style="padding:8px 12px;border-radius:6px;font:500 14px system-ui,sans-serif;color:#334155">Nemovitosti a jednotky</span>
+      <span style="display:flex;padding:8px 12px;font:400 14px system-ui,sans-serif;color:#94a3b8"><span style="flex:1">Měřidla a odečty</span><span style="font-size:12px">Brzy</span></span>
+      <p style="margin:14px 0 4px 12px;font:500 11px system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#94a3b8">Nájmy</p>
+      <span style="padding:8px 12px;border-radius:6px;font:500 14px system-ui,sans-serif;background:#eff6ff;color:#1e40af">Smlouvy</span>
+      <span style="padding:8px 12px;border-radius:6px;font:500 14px system-ui,sans-serif;color:#334155">Nájemníci</span>
+      <p style="margin:14px 0 4px 12px;font:500 11px system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#94a3b8">Peníze</p>
+      <span style="display:flex;padding:8px 12px;font:400 14px system-ui,sans-serif;color:#94a3b8"><span style="flex:1">Platby</span><span style="font-size:12px">Brzy</span></span>
+      <span style="display:flex;padding:8px 12px;font:400 14px system-ui,sans-serif;color:#94a3b8"><span style="flex:1">Vyúčtování</span><span style="font-size:12px">Brzy</span></span>
+      <p style="margin:14px 0 4px 12px;font:500 11px system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#94a3b8">Nastavení</p>
+      <span style="display:flex;padding:8px 12px;font:400 14px system-ui,sans-serif;color:#94a3b8"><span style="flex:1">Šablony dokumentů</span><span style="font-size:12px">Brzy</span></span>
+    </nav>
+  </aside>
+  <div style="flex:1;display:flex;flex-direction:column;min-width:0">
+    <header style="display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 24px;border-bottom:1px solid #e2e8f0;background:#fff">
+      <p style="margin:0;font:500 14px system-ui,sans-serif;color:#64748b">Vývojová verze</p>
+      <div style="display:flex;align-items:center;gap:12px">
+        <div style="width:32px;height:32px;border-radius:9999px;background:#dbeafe;color:#1e40af;display:flex;align-items:center;justify-content:center;font:600 14px system-ui,sans-serif">V</div>
+        <div style="font:14px/1.25 system-ui,sans-serif"><p style="margin:0;font-weight:500;color:#0f172a">vlastnik@example.com</p><p style="margin:0;color:#64748b">Moje pronájmy · Vlastník</p></div>
+        <span style="border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:6px;padding:8px 16px;font:500 14px system-ui,sans-serif">Odhlásit se</span>
+      </div>
+    </header>
+
+    <div style="background:#fff;border-bottom:1px solid #e2e8f0">
+      <p style="margin:0;padding:14px 24px 0;font:13px system-ui,sans-serif;color:#64748b">Smlouvy · <span style="color:#1d4ed8">Ukázková 108</span> · <span style="color:#1d4ed8">Byt 1</span></p>
+      <div style="display:flex;align-items:flex-end;justify-content:space-between;gap:24px;padding:8px 24px 16px">
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <div style="display:flex;align-items:center;gap:10px"><h1 style="margin:0;font:600 24px/1.2 system-ui,sans-serif;letter-spacing:-.01em;color:#0f172a">Ukázková 108 · Byt 1</h1><span style="display:inline-flex;border-radius:9999px;padding:2px 10px;font:500 12px system-ui,sans-serif;background:#d1fae5;color:#065f46">Aktivní</span></div>
+          <p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Potvrzená · 7. 8. 2026 – 7. 8. 2027 · splatnost 15. v měsíci · Jan Novák</p>
+        </div>
+        <div style="display:flex;align-items:flex-end;gap:24px">
+          <div style="text-align:right">
+            <p style="margin:0;font:600 24px/1.1 system-ui,sans-serif;color:#0f172a">17 850,00 Kč <span style="font:400 14px system-ui,sans-serif;color:#64748b">/ měsíc</span></p>
+            <p style="margin:3px 0 0;font:13px system-ui,sans-serif;color:#64748b">15 350,00 pevné · 2 500,00 zálohy</p>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px">
+            <span style="border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:6px;padding:8px 16px;font:500 14px system-ui,sans-serif">Upravit</span>
+            <span style="border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:6px;padding:8px 16px;font:500 14px system-ui,sans-serif">Ukončit</span>
+          </div>
+        </div>
+      </div>
+      <div style="display:flex;gap:4px;padding:0 24px">
+        <span style="padding:12px 14px;border-bottom:2px solid transparent;font:500 14px system-ui,sans-serif;color:#334155">Přehled</span>
+        <span style="padding:12px 14px;border-bottom:2px solid transparent;font:500 14px system-ui,sans-serif;color:#334155">Poplatky <span style="color:#94a3b8">5</span></span>
+        <span style="padding:12px 14px;border-bottom:2px solid transparent;font:500 14px system-ui,sans-serif;color:#334155">Kauce</span>
+        <span style="padding:12px 14px;border-bottom:2px solid transparent;font:500 14px system-ui,sans-serif;color:#334155">Nájemníci <span style="color:#94a3b8">1</span></span>
+        <span style="padding:12px 14px;border-bottom:2px solid #1d4ed8;font:600 14px system-ui,sans-serif;color:#1e40af">Dokumenty</span>
+        <span style="padding:12px 14px;border-bottom:2px solid transparent;font:500 14px system-ui,sans-serif;color:#334155">Předání a klíče</span>
+        <span style="padding:12px 14px;font:400 14px system-ui,sans-serif;color:#94a3b8">Předpisy a platby</span>
+        <span style="padding:12px 14px;font:400 14px system-ui,sans-serif;color:#94a3b8">Vyúčtování</span>
+      </div>
+    </div>
+
+    <main style="flex:1;padding:24px;display:flex;flex-direction:column;gap:28px">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:16px">
+        <div><h2 style="margin:0;font:600 16px system-ui,sans-serif;color:#0f172a">Smluvní dokumenty</h2><p style="margin:3px 0 0;font:14px system-ui,sans-serif;color:#64748b">Podepsané dokumenty se nikdy nemění. Změna podmínek vzniká vždy jako nový dodatek.</p></div>
+        <div style="display:flex;gap:10px">
+          <span style="border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:6px;padding:8px 16px;font:500 14px system-ui,sans-serif">Nahrát sken</span>
+          <span style="background:#1d4ed8;color:#fff;border-radius:6px;padding:8px 16px;font:500 14px system-ui,sans-serif">+ Nový dodatek</span>
+        </div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:0">
+        <div style="display:grid;grid-template-columns:150px 1fr;gap:20px">
+          <div style="display:flex;flex-direction:column;align-items:flex-end;padding-top:18px"><p style="margin:0;font:500 13px system-ui,sans-serif;color:#0f172a">7. 8. 2026</p><p style="margin:2px 0 0;font:13px system-ui,sans-serif;color:#64748b">podepsáno</p></div>
+          <div style="border-left:2px solid #e2e8f0;padding:0 0 24px 24px;position:relative">
+            <span style="position:absolute;left:-7px;top:22px;width:12px;height:12px;border-radius:9999px;background:#059669;border:2px solid #fff"></span>
+            <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05)">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 24px;border-bottom:1px solid #f1f5f9">
+                <div style="display:flex;align-items:center;gap:10px"><h3 style="margin:0;font:600 15px system-ui,sans-serif;color:#0f172a">Nájemní smlouva 2026/01</h3><span style="display:inline-flex;border-radius:9999px;padding:2px 10px;font:500 12px system-ui,sans-serif;background:#d1fae5;color:#065f46">Podepsáno</span></div>
+                <div style="display:flex;gap:16px;font:500 13px system-ui,sans-serif;color:#1d4ed8"><span>Stáhnout PDF</span><span>Náhled</span></div>
+              </div>
+              <div style="padding:16px 24px;display:flex;gap:36px;font:13px system-ui,sans-serif;color:#64748b">
+                <span>Šablona <span style="color:#0f172a">Nájemní smlouva – byt</span></span>
+                <span>Nájemné <span style="color:#0f172a">15 000,00 Kč</span></span>
+                <span>Zálohy <span style="color:#0f172a">2 500,00 Kč</span></span>
+                <span>Kauce <span style="color:#0f172a">30 000,00 Kč</span></span>
+                <span>Přílohy <span style="color:#0f172a">2</span></span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div style="display:grid;grid-template-columns:150px 1fr;gap:20px">
+          <div style="display:flex;flex-direction:column;align-items:flex-end;padding-top:18px"><p style="margin:0;font:500 13px system-ui,sans-serif;color:#0f172a">1. 10. 2026</p><p style="margin:2px 0 0;font:13px system-ui,sans-serif;color:#92400e">čeká na podpis</p></div>
+          <div style="border-left:2px solid #e2e8f0;padding:0 0 24px 24px;position:relative">
+            <span style="position:absolute;left:-7px;top:22px;width:12px;height:12px;border-radius:9999px;background:#d97706;border:2px solid #fff"></span>
+            <div style="border:1px solid #fcd34d;background:#fff;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05)">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 24px;border-bottom:1px solid #f1f5f9">
+                <div style="display:flex;align-items:center;gap:10px"><h3 style="margin:0;font:600 15px system-ui,sans-serif;color:#0f172a">Dodatek č. 1</h3><span style="display:inline-flex;border-radius:9999px;padding:2px 10px;font:500 12px system-ui,sans-serif;background:#fef3c7;color:#92400e">Čeká na podpis</span></div>
+                <div style="display:flex;align-items:center;gap:16px;font:500 13px system-ui,sans-serif;color:#1d4ed8"><span>Stáhnout PDF</span><span>Upravit koncept</span><span style="background:#1d4ed8;color:#fff;border-radius:6px;padding:7px 14px">Označit jako podepsané</span></div>
+              </div>
+              <div style="padding:16px 24px">
+                <p style="margin:0 0 10px;font:500 13px system-ui,sans-serif;color:#64748b">Co dodatek mění</p>
+                <table style="width:100%;border-collapse:collapse;font:14px system-ui,sans-serif;text-align:left">
+                  <thead><tr style="color:#64748b"><th style="padding:6px 0;font-weight:500">Položka</th><th style="padding:6px 0;font-weight:500">Původně</th><th style="padding:6px 0;font-weight:500">Nově</th><th style="padding:6px 0;font-weight:500">Účinnost</th></tr></thead>
+                  <tbody>
+                    <tr style="border-top:1px solid #f1f5f9"><td style="padding:9px 0;color:#0f172a">Záloha na elektřinu</td><td style="padding:9px 0;color:#94a3b8;text-decoration:line-through">2 000,00 Kč</td><td style="padding:9px 0;color:#0f172a;font-weight:500">2 300,00 Kč</td><td style="padding:9px 0;color:#64748b">1. 10. 2026</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:10px">
+        <p style="margin:0;font:500 13px system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#94a3b8">Prázdný stav — smlouva ještě nebyla vygenerována</p>
+        <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;border:1px dashed #cbd5e1;border-radius:8px;padding:36px 24px;text-align:center">
+          <p style="margin:0;font:500 14px system-ui,sans-serif;color:#0f172a">Zatím žádný dokument</p>
+          <p style="margin:6px 0 0;max-width:440px;font:14px/1.6 system-ui,sans-serif;color:#64748b">Podmínky nájmu jsou vyplněné. Vygenerujte z nich nájemní smlouvu — v průvodci si vyberete, které články a přílohy dokument obsahuje.</p>
+          <span style="margin-top:16px;background:#1d4ed8;color:#fff;border-radius:6px;padding:9px 18px;font:500 14px system-ui,sans-serif">Vygenerovat smlouvu</span>
+          <span style="margin-top:10px;font:500 13px system-ui,sans-serif;color:#1d4ed8">Nebo nahrát vlastní podepsané PDF</span>
+        </div>
+      </div>
+    </main>
+  </div>
+</div>
+</div>
+</div>
+
+<div class="dv-opt" id="4c">
+<div class="dv-olabel"><a class="dv-oid" href="#4c">4c</a>Průvodce „Vygenerovat smlouvu“ — krok 2 ze 4. Vlevo přepínatelné články a přílohy — zapnutý článek vloží do dokumentu své znění ze šablony a uživatel si ho může u smlouvy přepsat (viz rozbalený článek „Ukončení a výpovědní doba“). Vpravo náhled dokumentu. Stejný průvodce se použije pro dodatek, jen s přednastaveným obsahem změny.</div>
+<div class="dv-card" style="width:1180px">
+<div style="background:#fff;min-height:820px;display:flex;flex-direction:column">
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;padding:20px 28px;border-bottom:1px solid #e2e8f0">
+    <div>
+      <h2 style="margin:0;font:600 18px system-ui,sans-serif;color:#0f172a">Vygenerovat nájemní smlouvu</h2>
+      <p style="margin:3px 0 0;font:14px system-ui,sans-serif;color:#64748b">Ukázková 108 · Byt 1 · Jan Novák</p>
+    </div>
+    <span style="font:14px system-ui,sans-serif;color:#64748b">Zavřít</span>
+  </div>
+
+  <div style="display:flex;gap:0;padding:16px 28px;border-bottom:1px solid #e2e8f0">
+    <div style="display:flex;align-items:center;gap:10px;padding-right:28px"><span style="width:24px;height:24px;border-radius:9999px;background:#d1fae5;color:#065f46;display:flex;align-items:center;justify-content:center;font:600 12px system-ui,sans-serif">✓</span><span style="font:500 14px system-ui,sans-serif;color:#334155">Šablona</span></div>
+    <div style="display:flex;align-items:center;gap:10px;padding-right:28px"><span style="width:24px;height:24px;border-radius:9999px;background:#1d4ed8;color:#fff;display:flex;align-items:center;justify-content:center;font:600 12px system-ui,sans-serif">2</span><span style="font:600 14px system-ui,sans-serif;color:#0f172a">Obsah smlouvy</span></div>
+    <div style="display:flex;align-items:center;gap:10px;padding-right:28px"><span style="width:24px;height:24px;border-radius:9999px;background:#f1f5f9;color:#64748b;display:flex;align-items:center;justify-content:center;font:600 12px system-ui,sans-serif">3</span><span style="font:500 14px system-ui,sans-serif;color:#94a3b8">Doplňující údaje</span></div>
+    <div style="display:flex;align-items:center;gap:10px"><span style="width:24px;height:24px;border-radius:9999px;background:#f1f5f9;color:#64748b;display:flex;align-items:center;justify-content:center;font:600 12px system-ui,sans-serif">4</span><span style="font:500 14px system-ui,sans-serif;color:#94a3b8">Náhled a vygenerování</span></div>
+  </div>
+
+  <div style="flex:1;display:grid;grid-template-columns:1fr 420px">
+    <div style="padding:24px 28px;display:flex;flex-direction:column;gap:22px;border-right:1px solid #e2e8f0">
+      <div>
+        <div style="display:flex;align-items:baseline;justify-content:space-between"><h3 style="margin:0;font:600 15px system-ui,sans-serif;color:#0f172a">Články smlouvy</h3><span style="font:500 13px system-ui,sans-serif;color:#1d4ed8">Vybrat vše</span></div>
+        <p style="margin:4px 0 0;font:13px system-ui,sans-serif;color:#64748b">Zapnutý článek přidá do dokumentu své znění. Data se doplní z nájmu a znění lze u každého článku přepsat.</p>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <div style="display:flex;align-items:flex-start;gap:12px;border:1px solid #bfdbfe;border-radius:8px;padding:12px 14px">
+          <span style="margin-top:2px;width:34px;height:20px;flex:none;border-radius:9999px;background:#1d4ed8;display:flex;align-items:center;padding:2px"><span style="margin-left:auto;width:16px;height:16px;border-radius:9999px;background:#fff"></span></span>
+          <div style="flex:1"><p style="margin:0;font:500 14px system-ui,sans-serif;color:#0f172a">Smluvní strany a předmět nájmu</p><p style="margin:2px 0 0;font:13px system-ui,sans-serif;color:#64748b">Pronajímatel, nájemník, adresa jednotky</p></div>
+          <span style="font:500 13px system-ui,sans-serif;color:#1d4ed8">Upravit znění</span>
+        </div>
+        <div style="display:flex;align-items:flex-start;gap:12px;border:1px solid #bfdbfe;border-radius:8px;padding:12px 14px">
+          <span style="margin-top:2px;width:34px;height:20px;flex:none;border-radius:9999px;background:#1d4ed8;display:flex;align-items:center;padding:2px"><span style="margin-left:auto;width:16px;height:16px;border-radius:9999px;background:#fff"></span></span>
+          <div style="flex:1"><p style="margin:0;font:500 14px system-ui,sans-serif;color:#0f172a">Doba nájmu</p><p style="margin:2px 0 0;font:13px system-ui,sans-serif;color:#64748b">7. 8. 2026 – 7. 8. 2027</p></div>
+          <span style="font:500 13px system-ui,sans-serif;color:#1d4ed8">Upravit znění</span>
+        </div>
+        <div style="display:flex;align-items:flex-start;gap:12px;border:1px solid #bfdbfe;border-radius:8px;padding:12px 14px">
+          <span style="margin-top:2px;width:34px;height:20px;flex:none;border-radius:9999px;background:#1d4ed8;display:flex;align-items:center;padding:2px"><span style="margin-left:auto;width:16px;height:16px;border-radius:9999px;background:#fff"></span></span>
+          <div style="flex:1"><p style="margin:0;font:500 14px system-ui,sans-serif;color:#0f172a">Nájemné a poplatky</p><p style="margin:2px 0 0;font:13px system-ui,sans-serif;color:#64748b">Tabulka 5 položek · 17 850,00 Kč měsíčně</p></div><span style="font:500 13px system-ui,sans-serif;color:#1d4ed8">Upravit znění</span>
+        </div>
+        <div style="display:flex;align-items:flex-start;gap:12px;border:1px solid #bfdbfe;border-radius:8px;padding:12px 14px">
+          <span style="margin-top:2px;width:34px;height:20px;flex:none;border-radius:9999px;background:#1d4ed8;display:flex;align-items:center;padding:2px"><span style="margin-left:auto;width:16px;height:16px;border-radius:9999px;background:#fff"></span></span>
+          <div style="flex:1"><p style="margin:0;font:500 14px system-ui,sans-serif;color:#0f172a">Kauce</p><p style="margin:2px 0 0;font:13px system-ui,sans-serif;color:#64748b">30 000,00 Kč · splatná při podpisu</p></div><span style="font:500 13px system-ui,sans-serif;color:#1d4ed8">Upravit znění</span>
+        </div>
+        <div style="display:flex;align-items:flex-start;gap:12px;border:1px solid #bfdbfe;border-radius:8px;padding:12px 14px">
+          <span style="margin-top:2px;width:34px;height:20px;flex:none;border-radius:9999px;background:#1d4ed8;display:flex;align-items:center;padding:2px"><span style="margin-left:auto;width:16px;height:16px;border-radius:9999px;background:#fff"></span></span>
+          <div style="flex:1"><p style="margin:0;font:500 14px system-ui,sans-serif;color:#0f172a">Stav měřidel při předání</p><p style="margin:2px 0 0;font:13px system-ui,sans-serif;color:#64748b">Doplní se z odečtů k datu předání</p></div><span style="font:500 13px system-ui,sans-serif;color:#1d4ed8">Upravit znění</span>
+        </div>
+        <div style="display:flex;align-items:flex-start;gap:12px;border:1px solid #e2e8f0;border-radius:8px;padding:12px 14px">
+          <span style="margin-top:2px;width:34px;height:20px;flex:none;border-radius:9999px;background:#e2e8f0;display:flex;align-items:center;padding:2px"><span style="width:16px;height:16px;border-radius:9999px;background:#fff"></span></span>
+          <div style="flex:1"><p style="margin:0;font:500 14px system-ui,sans-serif;color:#334155">Domácí zvířata</p><p style="margin:2px 0 0;font:13px system-ui,sans-serif;color:#64748b">Ujednání o chovu zvířat v bytě</p></div><span style="font:500 13px system-ui,sans-serif;color:#94a3b8">Upravit znění</span>
+        </div>
+        <div style="display:flex;align-items:flex-start;gap:12px;border:1px solid #e2e8f0;border-radius:8px;padding:12px 14px">
+          <span style="margin-top:2px;width:34px;height:20px;flex:none;border-radius:9999px;background:#e2e8f0;display:flex;align-items:center;padding:2px"><span style="width:16px;height:16px;border-radius:9999px;background:#fff"></span></span>
+          <div style="flex:1"><p style="margin:0;font:500 14px system-ui,sans-serif;color:#334155">Podnájem třetí osobě</p><p style="margin:2px 0 0;font:13px system-ui,sans-serif;color:#64748b">Zákaz podnájmu bez souhlasu pronajímatele</p></div><span style="font:500 13px system-ui,sans-serif;color:#94a3b8">Upravit znění</span>
+        </div>
+        <div style="border:1px solid #bfdbfe;border-radius:8px">
+          <div style="display:flex;align-items:flex-start;gap:12px;padding:12px 14px">
+            <span style="margin-top:2px;width:34px;height:20px;flex:none;border-radius:9999px;background:#1d4ed8;display:flex;align-items:center;padding:2px"><span style="margin-left:auto;width:16px;height:16px;border-radius:9999px;background:#fff"></span></span>
+            <div style="flex:1"><p style="margin:0;font:500 14px system-ui,sans-serif;color:#0f172a">Ukončení a výpovědní doba</p><p style="margin:2px 0 0;font:13px system-ui,sans-serif;color:#64748b">Tříměsíční výpovědní doba</p></div>
+            <span style="display:inline-flex;border-radius:9999px;padding:2px 10px;font:500 12px system-ui,sans-serif;background:#fef3c7;color:#92400e">Upraveno</span>
+            <span style="font:500 13px system-ui,sans-serif;color:#1d4ed8">Skrýt znění</span>
+          </div>
+          <div style="padding:0 14px 14px 60px">
+            <div style="border:1px solid #cbd5e1;border-radius:6px;background:#fff">
+              <div style="display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid #f1f5f9">
+                <span style="font:500 12px system-ui,sans-serif;color:#64748b">Znění článku</span>
+                <span style="display:inline-flex;border-radius:4px;padding:2px 7px;font:12px ui-monospace,Menlo,monospace;background:#eff6ff;color:#1e40af">&lt;Nájemník&gt;</span>
+                <span style="display:inline-flex;border-radius:4px;padding:2px 7px;font:12px ui-monospace,Menlo,monospace;background:#eff6ff;color:#1e40af">&lt;Datum konce nájmu&gt;</span>
+                <span style="margin-left:auto;font:500 12px system-ui,sans-serif;color:#1d4ed8">Vložit údaj</span>
+              </div>
+              <p style="margin:0;padding:12px;font:14px/1.7 system-ui,sans-serif;color:#0f172a">Nájem lze ukončit písemnou výpovědí kterékoli ze smluvních stran. Výpovědní doba činí tři měsíce a začíná běžet prvním dnem měsíce následujícího po doručení výpovědi druhé smluvní straně. Nájemník je povinen předat byt vyklizený nejpozději k <span style="border-radius:4px;padding:1px 6px;font:13px ui-monospace,Menlo,monospace;background:#eff6ff;color:#1e40af">&lt;Datum konce nájmu&gt;</span>.</p>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 12px;border-top:1px solid #f1f5f9;background:#f8fafc">
+                <span style="font:12px system-ui,sans-serif;color:#64748b">Uloží se jen k této smlouvě, šablona zůstane beze změny.</span>
+                <span style="font:500 13px system-ui,sans-serif;color:#1d4ed8">Vrátit znění ze šablony</span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div style="display:flex;align-items:flex-start;gap:12px;border:1px solid #bfdbfe;border-radius:8px;padding:12px 14px">
+          <span style="margin-top:2px;width:34px;height:20px;flex:none;border-radius:9999px;background:#1d4ed8;display:flex;align-items:center;padding:2px"><span style="margin-left:auto;width:16px;height:16px;border-radius:9999px;background:#fff"></span></span>
+          <div style="flex:1"><p style="margin:0;font:500 14px system-ui,sans-serif;color:#0f172a">Zpracování osobních údajů</p><p style="margin:2px 0 0;font:13px system-ui,sans-serif;color:#64748b">Informace podle GDPR</p></div><span style="font:500 13px system-ui,sans-serif;color:#1d4ed8">Upravit znění</span>
+        </div>
+      </div>
+
+      <div>
+        <div style="display:flex;align-items:baseline;justify-content:space-between;margin-bottom:8px"><h3 style="margin:0;font:600 15px system-ui,sans-serif;color:#0f172a">Vlastní články</h3><span style="font:500 13px system-ui,sans-serif;color:#1d4ed8">+ Přidat vlastní článek</span></div>
+        <div style="border:1px solid #bfdbfe;border-radius:8px">
+          <div style="display:flex;align-items:flex-start;gap:12px;padding:12px 14px">
+            <span style="margin-top:2px;width:34px;height:20px;flex:none;border-radius:9999px;background:#1d4ed8;display:flex;align-items:center;padding:2px"><span style="margin-left:auto;width:16px;height:16px;border-radius:9999px;background:#fff"></span></span>
+            <div style="flex:1"><p style="margin:0;font:500 14px system-ui,sans-serif;color:#0f172a">Parkovací stání</p><p style="margin:2px 0 0;font:13px system-ui,sans-serif;color:#64748b">Vlastní článek · zařazen za článek VI.</p></div>
+            <span style="font:500 13px system-ui,sans-serif;color:#1d4ed8">Skrýt znění</span>
+            <span style="font:500 13px system-ui,sans-serif;color:#334155">Odebrat</span>
+          </div>
+          <div style="padding:0 14px 14px 60px">
+            <div style="border:1px solid #cbd5e1;border-radius:6px;background:#fff">
+              <div style="display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid #f1f5f9"><span style="font:500 12px system-ui,sans-serif;color:#64748b">Nadpis a text článku</span><span style="margin-left:auto;font:500 12px system-ui,sans-serif;color:#1d4ed8">Vložit údaj</span></div>
+              <p style="margin:0;padding:12px;font:14px/1.7 system-ui,sans-serif;color:#0f172a">Součástí nájmu je parkovací stání č. 4 na dvoře domu. Nájemník je oprávněn stání užívat výhradně pro jedno osobní vozidlo a neposkytovat je třetí osobě.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <h3 style="margin:0 0 8px;font:600 15px system-ui,sans-serif;color:#0f172a">Přílohy</h3>
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <div style="display:flex;align-items:center;gap:12px;border:1px solid #bfdbfe;border-radius:8px;padding:12px 14px">
+            <span style="width:34px;height:20px;flex:none;border-radius:9999px;background:#1d4ed8;display:flex;align-items:center;padding:2px"><span style="margin-left:auto;width:16px;height:16px;border-radius:9999px;background:#fff"></span></span>
+            <p style="margin:0;flex:1;font:500 14px system-ui,sans-serif;color:#0f172a">Evidenční list — rozpis plateb</p>
+          </div>
+          <div style="display:flex;align-items:center;gap:12px;border:1px solid #e2e8f0;border-radius:8px;padding:12px 14px">
+            <span style="width:34px;height:20px;flex:none;border-radius:9999px;background:#e2e8f0;display:flex;align-items:center;padding:2px"><span style="width:16px;height:16px;border-radius:9999px;background:#fff"></span></span>
+            <p style="margin:0;flex:1;font:500 14px system-ui,sans-serif;color:#334155">Domovní řád</p>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div style="padding:24px;background:#f8fafc;display:flex;flex-direction:column;gap:12px">
+      <div style="display:flex;align-items:center;justify-content:space-between"><p style="margin:0;font:500 13px system-ui,sans-serif;color:#64748b">Náhled</p><p style="margin:0;font:13px system-ui,sans-serif;color:#64748b">4 strany · A4</p></div>
+      <div style="flex:1;border:1px solid #e2e8f0;background:repeating-linear-gradient(135deg,#fff,#fff 9px,#f1f5f9 9px,#f1f5f9 18px);border-radius:6px;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px">
+        <span style="background:#fff;border:1px solid #e2e8f0;border-radius:4px;padding:8px 12px;font:12px ui-monospace,Menlo,monospace;color:#475569">náhled vygenerovaného PDF</span>
+      </div>
+    </div>
+  </div>
+
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;padding:16px 28px;border-top:1px solid #e2e8f0">
+    <span style="font:500 14px system-ui,sans-serif;color:#334155">Zpět</span>
+    <div style="display:flex;align-items:center;gap:12px">
+      <span style="font:14px system-ui,sans-serif;color:#64748b">Uložit jako koncept</span>
+      <span style="background:#1d4ed8;color:#fff;border-radius:6px;padding:9px 18px;font:500 14px system-ui,sans-serif">Pokračovat</span>
+    </div>
+  </div>
+</div>
+</div>
+</div>
+
+</div>
+<p class="dv-next">Zkuste dál: „ukaž průvodce dodatkem“ · „ukaž záložku Předání a klíče“ · „připrav handoff balíček pro <a class="dv-oid" href="#4a">4a</a>“</p>
+</section>
+
+<section class="dv-turn" id="t3">
+<div class="dv-thd"><a class="dv-tid" href="#t3">3</a><span class="dv-tname"><a class="dv-oid" href="#2a">2a</a> s kaucí v levém sloupci — dvě různá řešení hlavního menu</span></div>
+<div class="dv-opts">
+
+<div class="dv-opt" id="3a">
+<div class="dv-olabel"><a class="dv-oid" href="#3a">3a</a>Menu podle úkolu, ne podle tabulek. Nahoře akce „Nový nájem“ — jeden průvodce, který umí založit jednotku i nájemníka cestou, takže se nemusí procházet tři sekce. Zbytek je rozdělený do tří skupin: Majetek, Nájmy, Peníze. „Nájemníci“ klesli mezi evidenci, protože se k nim chodí přes nájem.</div>
+<div class="dv-card" style="width:1400px">
+<div style="display:flex;min-height:980px;background:#f8fafc">
+  <aside style="width:256px;flex:none;display:flex;flex-direction:column;border-right:1px solid #e2e8f0;background:#fff">
+    <div style="border-bottom:1px solid #e2e8f0;padding:16px 24px;display:flex;align-items:center;gap:8px;font:600 18px/1.4 system-ui,sans-serif;color:#0f172a"><span style="display:inline-flex;width:28px;height:28px;flex:none;align-items:center;justify-content:center;background:linear-gradient(135deg,#60a5fa,#1d4ed8);border-radius:7px;transform:rotate(45deg)"><span style="transform:rotate(-45deg);color:#fff;font:700 13px system-ui,sans-serif">R</span></span>Rentierio</div>
+    <div style="padding:16px 16px 8px"><span style="display:flex;align-items:center;justify-content:center;gap:8px;background:#1d4ed8;color:#fff;border-radius:6px;padding:9px 12px;font:500 14px system-ui,sans-serif">+ Nový nájem</span></div>
+    <nav style="display:flex;flex-direction:column;gap:2px;padding:8px 16px 16px">
+      <span style="padding:8px 12px;border-radius:6px;font:500 14px system-ui,sans-serif;color:#334155">Přehled</span>
+      <p style="margin:14px 0 4px 12px;font:500 11px system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#94a3b8">Majetek</p>
+      <span style="padding:8px 12px;border-radius:6px;font:500 14px system-ui,sans-serif;color:#334155">Nemovitosti a jednotky</span>
+      <span style="display:flex;padding:8px 12px;font:400 14px system-ui,sans-serif;color:#94a3b8"><span style="flex:1">Měřidla a odečty</span><span style="font-size:12px">Brzy</span></span>
+      <p style="margin:14px 0 4px 12px;font:500 11px system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#94a3b8">Nájmy</p>
+      <span style="padding:8px 12px;border-radius:6px;font:500 14px system-ui,sans-serif;background:#eff6ff;color:#1e40af">Smlouvy</span>
+      <span style="padding:8px 12px;border-radius:6px;font:500 14px system-ui,sans-serif;color:#334155">Nájemníci</span>
+      <span style="display:flex;padding:8px 12px;font:400 14px system-ui,sans-serif;color:#94a3b8"><span style="flex:1">Předání a klíče</span><span style="font-size:12px">Brzy</span></span>
+      <p style="margin:14px 0 4px 12px;font:500 11px system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#94a3b8">Peníze</p>
+      <span style="display:flex;padding:8px 12px;font:400 14px system-ui,sans-serif;color:#94a3b8"><span style="flex:1">Platby</span><span style="font-size:12px">Brzy</span></span>
+      <span style="display:flex;padding:8px 12px;font:400 14px system-ui,sans-serif;color:#94a3b8"><span style="flex:1">Vyúčtování</span><span style="font-size:12px">Brzy</span></span>
+      <span style="display:flex;padding:8px 12px;font:400 14px system-ui,sans-serif;color:#94a3b8"><span style="flex:1">Dokumenty</span><span style="font-size:12px">Brzy</span></span>
+    </nav>
+  </aside>
+  <div style="flex:1;display:flex;flex-direction:column;min-width:0">
+    <header style="display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 24px;border-bottom:1px solid #e2e8f0;background:#fff">
+      <p style="margin:0;font:500 14px system-ui,sans-serif;color:#64748b">Vývojová verze</p>
+      <div style="display:flex;align-items:center;gap:12px">
+        <div style="width:32px;height:32px;border-radius:9999px;background:#dbeafe;color:#1e40af;display:flex;align-items:center;justify-content:center;font:600 14px system-ui,sans-serif">V</div>
+        <div style="font:14px/1.25 system-ui,sans-serif"><p style="margin:0;font-weight:500;color:#0f172a">vlastnik@example.com</p><p style="margin:0;color:#64748b">Moje pronájmy · Vlastník</p></div>
+        <span style="border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:6px;padding:8px 16px;font:500 14px system-ui,sans-serif">Odhlásit se</span>
+      </div>
+    </header>
+
+    <div style="background:#fff;border-bottom:1px solid #e2e8f0">
+      <p style="margin:0;padding:14px 24px 0;font:13px system-ui,sans-serif;color:#64748b">Smlouvy · <span style="color:#1d4ed8">Ukázková 108</span> · <span style="color:#1d4ed8">Byt 1</span></p>
+      <div style="display:flex;align-items:flex-end;justify-content:space-between;gap:24px;padding:8px 24px 16px">
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <div style="display:flex;align-items:center;gap:10px"><h1 style="margin:0;font:600 24px/1.2 system-ui,sans-serif;letter-spacing:-.01em;color:#0f172a">Ukázková 108 · Byt 1</h1><span style="display:inline-flex;border-radius:9999px;padding:2px 10px;font:500 12px system-ui,sans-serif;background:#d1fae5;color:#065f46">Aktivní</span></div>
+          <p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Potvrzená · 7. 8. 2026 – 7. 8. 2027 · splatnost 15. v měsíci · Jan Novák</p>
+        </div>
+        <div style="display:flex;align-items:flex-end;gap:24px">
+          <div style="text-align:right">
+            <p style="margin:0;font:600 24px/1.1 system-ui,sans-serif;color:#0f172a">17 850,00 Kč <span style="font:400 14px system-ui,sans-serif;color:#64748b">/ měsíc</span></p>
+            <p style="margin:3px 0 0;font:13px system-ui,sans-serif;color:#64748b">15 350,00 pevné · 2 500,00 zálohy</p>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px">
+            <span style="border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:6px;padding:8px 16px;font:500 14px system-ui,sans-serif">Upravit</span>
+            <span style="border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:6px;padding:8px 16px;font:500 14px system-ui,sans-serif">Ukončit</span>
+          </div>
+        </div>
+      </div>
+      <div style="display:flex;gap:4px;padding:0 24px">
+        <span style="padding:12px 14px;border-bottom:2px solid #1d4ed8;font:600 14px system-ui,sans-serif;color:#1e40af">Přehled</span>
+        <span style="padding:12px 14px;border-bottom:2px solid transparent;font:500 14px system-ui,sans-serif;color:#334155">Poplatky <span style="color:#94a3b8">5</span></span>
+        <span style="padding:12px 14px;border-bottom:2px solid transparent;font:500 14px system-ui,sans-serif;color:#334155">Kauce</span>
+        <span style="padding:12px 14px;border-bottom:2px solid transparent;font:500 14px system-ui,sans-serif;color:#334155">Nájemníci <span style="color:#94a3b8">1</span></span>
+        <span style="padding:12px 14px;font:400 14px system-ui,sans-serif;color:#94a3b8">Předpisy a platby</span>
+        <span style="padding:12px 14px;font:400 14px system-ui,sans-serif;color:#94a3b8">Vyúčtování</span>
+        <span style="padding:12px 14px;font:400 14px system-ui,sans-serif;color:#94a3b8">Dokumenty</span>
+        <span style="padding:12px 14px;font:400 14px system-ui,sans-serif;color:#94a3b8">Předání</span>
+      </div>
+    </div>
+
+    <main style="flex:1;padding:24px;display:flex;flex-direction:column;gap:24px">
+      <div style="display:grid;grid-template-columns:1.35fr 1fr;gap:24px;align-items:start">
+        <div style="display:flex;flex-direction:column;gap:24px">
+          <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05)">
+            <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 24px;border-bottom:1px solid #e2e8f0"><h2 style="margin:0;font:600 15px system-ui,sans-serif;color:#0f172a">Podmínky smlouvy</h2><span style="font:500 13px system-ui,sans-serif;color:#1d4ed8">Upravit</span></div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px 24px;padding:20px 24px">
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Stav smlouvy</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">Potvrzená</p></div>
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Doba nájmu</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">7. 8. 2026 – 7. 8. 2027</p></div>
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Smluvní měsíční nájemné</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">15 000,00 Kč</p></div>
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Vratná kauce (požadováno)</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">30 000,00 Kč</p></div>
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Den splatnosti</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">15. den v měsíci</p></div>
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Číslo smlouvy</p><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">—</p></div>
+            </div>
+          </div>
+
+          <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05)">
+            <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 24px;border-bottom:1px solid #e2e8f0"><h2 style="margin:0;font:600 15px system-ui,sans-serif;color:#0f172a">Poplatky</h2><span style="font:500 13px system-ui,sans-serif;color:#1d4ed8">Otevřít záložku</span></div>
+            <table style="width:100%;border-collapse:collapse;font:14px system-ui,sans-serif">
+              <tbody>
+                <tr><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#0f172a">Nájemné <span style="font-size:12px;color:#64748b">ze smlouvy</span></td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#64748b">Pevná platba</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;text-align:right;color:#0f172a">15 000,00 Kč</td></tr>
+                <tr><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#0f172a">Vodné a stočné</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#64748b">Záloha</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;text-align:right;color:#0f172a">500,00 Kč</td></tr>
+                <tr><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#0f172a">Elektřina</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#64748b">Záloha</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;text-align:right;color:#0f172a">2 000,00 Kč</td></tr>
+                <tr><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#0f172a">Úklid</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#64748b">Pevná platba</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;text-align:right;color:#0f172a">200,00 Kč</td></tr>
+                <tr><td style="padding:10px 24px;color:#0f172a">Internet</td><td style="padding:10px 24px;color:#64748b">Pevná platba</td><td style="padding:10px 24px;text-align:right;color:#0f172a">150,00 Kč</td></tr>
+              </tbody>
+            </table>
+            <div style="display:flex;justify-content:space-between;padding:12px 24px;border-top:1px solid #e2e8f0;background:#f8fafc;font:600 14px system-ui,sans-serif;color:#0f172a"><span>Celkem měsíčně</span><span>17 850,00 Kč</span></div>
+          </div>
+
+          <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05);padding:16px 24px;display:flex;align-items:center;justify-content:space-between;gap:12px">
+            <div>
+              <p style="margin:0;font:500 14px system-ui,sans-serif;color:#0f172a">Kauce</p>
+              <p style="margin:3px 0 0;font:13px system-ui,sans-serif;color:#64748b">Drženo 30 000,00 Kč z 30 000,00 Kč · bez srážek</p>
+            </div>
+            <span style="font:500 13px system-ui,sans-serif;color:#1d4ed8">Otevřít</span>
+          </div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:24px">
+          <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05)">
+            <div style="padding:16px 24px;border-bottom:1px solid #e2e8f0"><h2 style="margin:0;font:600 15px system-ui,sans-serif;color:#0f172a">Nájemníci</h2></div>
+            <div style="display:flex;align-items:center;justify-content:space-between;padding:14px 24px">
+              <span style="font:500 14px system-ui,sans-serif;color:#1e40af">Jan Novák</span>
+              <span style="display:inline-flex;border-radius:9999px;padding:2px 10px;font:500 12px system-ui,sans-serif;background:#d1fae5;color:#065f46">Hlavní kontakt</span>
+            </div>
+          </div>
+
+          <div style="border:1px dashed #cbd5e1;border-radius:8px;padding:18px 24px">
+            <p style="margin:0;font:500 14px system-ui,sans-serif;color:#0f172a">Připravujeme</p>
+            <p style="margin:6px 0 0;font:13px/1.6 system-ui,sans-serif;color:#64748b">Předpisy a platby, vyúčtování, dokumenty a předání bytu se objeví jako další záložky — přehled zůstane stejně dlouhý.</p>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+</div>
+</div>
+</div>
+
+<div class="dv-opt" id="3b">
+<div class="dv-olabel"><a class="dv-oid" href="#3b">3b</a>Menu jako strom jednotek. Krátká navigace nahoře (Přehled / Finance / Evidence), pod ní seznam nemovitostí rozbalený na jednotky s obsazeností — kliknutím na jednotku se jde rovnou na její aktuální nájem. Smlouvy a nájemníci nejsou samostatné sekce, jsou důsledkem jednotky.</div>
+<div class="dv-card" style="width:1400px">
+<div style="display:flex;min-height:980px;background:#f8fafc">
+  <aside style="width:272px;flex:none;display:flex;flex-direction:column;border-right:1px solid #e2e8f0;background:#fff">
+    <div style="border-bottom:1px solid #e2e8f0;padding:16px 20px;display:flex;align-items:center;gap:8px;font:600 18px/1.4 system-ui,sans-serif;color:#0f172a"><span style="display:inline-flex;width:28px;height:28px;flex:none;align-items:center;justify-content:center;background:linear-gradient(135deg,#60a5fa,#1d4ed8);border-radius:7px;transform:rotate(45deg)"><span style="transform:rotate(-45deg);color:#fff;font:700 13px system-ui,sans-serif">R</span></span>Rentierio</div>
+    <nav style="display:flex;flex-direction:column;gap:2px;padding:12px 12px 8px">
+      <span style="padding:8px 12px;border-radius:6px;font:500 14px system-ui,sans-serif;color:#334155">Přehled</span>
+      <span style="display:flex;padding:8px 12px;font:400 14px system-ui,sans-serif;color:#94a3b8"><span style="flex:1">Finance</span><span style="font-size:12px">Brzy</span></span>
+      <span style="padding:8px 12px;border-radius:6px;font:500 14px system-ui,sans-serif;color:#334155">Evidence <span style="color:#94a3b8;font-weight:400">osoby, dokumenty</span></span>
+    </nav>
+    <div style="height:1px;background:#e2e8f0;margin:6px 0"></div>
+    <div style="display:flex;align-items:center;justify-content:space-between;padding:12px 20px 6px">
+      <p style="margin:0;font:500 11px system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#94a3b8">Moje jednotky</p>
+      <span style="font:500 12px system-ui,sans-serif;color:#1d4ed8">+ Přidat</span>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:2px;padding:0 12px 16px">
+      <div style="display:flex;align-items:center;gap:8px;padding:7px 12px;font:600 13px system-ui,sans-serif;color:#0f172a"><span style="color:#94a3b8;font-weight:400">▾</span>Ukázková 108</div>
+      <span style="display:flex;align-items:center;gap:8px;margin-left:16px;padding:7px 12px;border-radius:6px;background:#eff6ff;font:500 13px system-ui,sans-serif;color:#1e40af"><span style="width:6px;height:6px;border-radius:9999px;background:#059669"></span><span style="flex:1">Byt 1</span><span style="font-weight:400;color:#64748b">Maxa</span></span>
+      <span style="display:flex;align-items:center;gap:8px;margin-left:16px;padding:7px 12px;border-radius:6px;font:500 13px system-ui,sans-serif;color:#334155"><span style="width:6px;height:6px;border-radius:9999px;background:#059669"></span><span style="flex:1">Byt 2</span><span style="font-weight:400;color:#94a3b8">Nováková</span></span>
+      <span style="display:flex;align-items:center;gap:8px;margin-left:16px;padding:7px 12px;border-radius:6px;font:500 13px system-ui,sans-serif;color:#334155"><span style="width:6px;height:6px;border-radius:9999px;background:#cbd5e1"></span><span style="flex:1">Garáž</span><span style="font-weight:400;color:#94a3b8">volné</span></span>
+      <div style="display:flex;align-items:center;gap:8px;padding:7px 12px;font:600 13px system-ui,sans-serif;color:#0f172a"><span style="color:#94a3b8;font-weight:400">▸</span>Slovanská 4</div>
+      <div style="display:flex;align-items:center;gap:8px;padding:7px 12px;font:600 13px system-ui,sans-serif;color:#0f172a"><span style="color:#94a3b8;font-weight:400">▸</span>Chaloupky 12</div>
+    </div>
+    <div style="margin-top:auto;padding:16px 12px;border-top:1px solid #e2e8f0"><span style="display:flex;align-items:center;justify-content:center;gap:8px;background:#1d4ed8;color:#fff;border-radius:6px;padding:9px 12px;font:500 14px system-ui,sans-serif">+ Nový nájem</span></div>
+  </aside>
+  <div style="flex:1;display:flex;flex-direction:column;min-width:0">
+    <header style="display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 24px;border-bottom:1px solid #e2e8f0;background:#fff">
+      <p style="margin:0;font:500 14px system-ui,sans-serif;color:#64748b">Vývojová verze</p>
+      <div style="display:flex;align-items:center;gap:12px">
+        <div style="width:32px;height:32px;border-radius:9999px;background:#dbeafe;color:#1e40af;display:flex;align-items:center;justify-content:center;font:600 14px system-ui,sans-serif">V</div>
+        <div style="font:14px/1.25 system-ui,sans-serif"><p style="margin:0;font-weight:500;color:#0f172a">vlastnik@example.com</p><p style="margin:0;color:#64748b">Moje pronájmy · Vlastník</p></div>
+        <span style="border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:6px;padding:8px 16px;font:500 14px system-ui,sans-serif">Odhlásit se</span>
+      </div>
+    </header>
+
+    <div style="background:#fff;border-bottom:1px solid #e2e8f0">
+      <div style="display:flex;align-items:flex-end;justify-content:space-between;gap:24px;padding:20px 24px 16px">
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <div style="display:flex;align-items:center;gap:10px"><h1 style="margin:0;font:600 24px/1.2 system-ui,sans-serif;letter-spacing:-.01em;color:#0f172a">Ukázková 108 · Byt 1</h1><span style="display:inline-flex;border-radius:9999px;padding:2px 10px;font:500 12px system-ui,sans-serif;background:#d1fae5;color:#065f46">Aktivní nájem</span></div>
+          <p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Potvrzená · 7. 8. 2026 – 7. 8. 2027 · splatnost 15. v měsíci · Jan Novák</p>
+        </div>
+        <div style="display:flex;align-items:flex-end;gap:24px">
+          <div style="text-align:right">
+            <p style="margin:0;font:600 24px/1.1 system-ui,sans-serif;color:#0f172a">17 850,00 Kč <span style="font:400 14px system-ui,sans-serif;color:#64748b">/ měsíc</span></p>
+            <p style="margin:3px 0 0;font:13px system-ui,sans-serif;color:#64748b">15 350,00 pevné · 2 500,00 zálohy</p>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px">
+            <span style="border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:6px;padding:8px 16px;font:500 14px system-ui,sans-serif">Upravit</span>
+            <span style="border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:6px;padding:8px 16px;font:500 14px system-ui,sans-serif">Ukončit</span>
+          </div>
+        </div>
+      </div>
+      <div style="display:flex;gap:4px;padding:0 24px">
+        <span style="padding:12px 14px;border-bottom:2px solid #1d4ed8;font:600 14px system-ui,sans-serif;color:#1e40af">Přehled</span>
+        <span style="padding:12px 14px;border-bottom:2px solid transparent;font:500 14px system-ui,sans-serif;color:#334155">Poplatky <span style="color:#94a3b8">5</span></span>
+        <span style="padding:12px 14px;border-bottom:2px solid transparent;font:500 14px system-ui,sans-serif;color:#334155">Kauce</span>
+        <span style="padding:12px 14px;border-bottom:2px solid transparent;font:500 14px system-ui,sans-serif;color:#334155">Nájemníci <span style="color:#94a3b8">1</span></span>
+        <span style="padding:12px 14px;border-bottom:2px solid transparent;font:500 14px system-ui,sans-serif;color:#334155">Jednotka</span>
+        <span style="padding:12px 14px;font:400 14px system-ui,sans-serif;color:#94a3b8">Předpisy a platby</span>
+        <span style="padding:12px 14px;font:400 14px system-ui,sans-serif;color:#94a3b8">Vyúčtování</span>
+        <span style="padding:12px 14px;font:400 14px system-ui,sans-serif;color:#94a3b8">Dokumenty</span>
+        <span style="padding:12px 14px;font:400 14px system-ui,sans-serif;color:#94a3b8">Předání</span>
+      </div>
+    </div>
+
+    <main style="flex:1;padding:24px;display:flex;flex-direction:column;gap:24px">
+      <div style="display:grid;grid-template-columns:1.35fr 1fr;gap:24px;align-items:start">
+        <div style="display:flex;flex-direction:column;gap:24px">
+          <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05)">
+            <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 24px;border-bottom:1px solid #e2e8f0"><h2 style="margin:0;font:600 15px system-ui,sans-serif;color:#0f172a">Podmínky smlouvy</h2><span style="font:500 13px system-ui,sans-serif;color:#1d4ed8">Upravit</span></div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px 24px;padding:20px 24px">
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Stav smlouvy</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">Potvrzená</p></div>
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Doba nájmu</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">7. 8. 2026 – 7. 8. 2027</p></div>
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Smluvní měsíční nájemné</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">15 000,00 Kč</p></div>
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Vratná kauce (požadováno)</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">30 000,00 Kč</p></div>
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Den splatnosti</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">15. den v měsíci</p></div>
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Číslo smlouvy</p><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">—</p></div>
+            </div>
+          </div>
+
+          <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05)">
+            <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 24px;border-bottom:1px solid #e2e8f0"><h2 style="margin:0;font:600 15px system-ui,sans-serif;color:#0f172a">Poplatky</h2><span style="font:500 13px system-ui,sans-serif;color:#1d4ed8">Otevřít záložku</span></div>
+            <table style="width:100%;border-collapse:collapse;font:14px system-ui,sans-serif">
+              <tbody>
+                <tr><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#0f172a">Nájemné <span style="font-size:12px;color:#64748b">ze smlouvy</span></td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#64748b">Pevná platba</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;text-align:right;color:#0f172a">15 000,00 Kč</td></tr>
+                <tr><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#0f172a">Vodné a stočné</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#64748b">Záloha</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;text-align:right;color:#0f172a">500,00 Kč</td></tr>
+                <tr><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#0f172a">Elektřina</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#64748b">Záloha</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;text-align:right;color:#0f172a">2 000,00 Kč</td></tr>
+                <tr><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#0f172a">Úklid</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#64748b">Pevná platba</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;text-align:right;color:#0f172a">200,00 Kč</td></tr>
+                <tr><td style="padding:10px 24px;color:#0f172a">Internet</td><td style="padding:10px 24px;color:#64748b">Pevná platba</td><td style="padding:10px 24px;text-align:right;color:#0f172a">150,00 Kč</td></tr>
+              </tbody>
+            </table>
+            <div style="display:flex;justify-content:space-between;padding:12px 24px;border-top:1px solid #e2e8f0;background:#f8fafc;font:600 14px system-ui,sans-serif;color:#0f172a"><span>Celkem měsíčně</span><span>17 850,00 Kč</span></div>
+          </div>
+
+          <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05);padding:16px 24px;display:flex;align-items:center;justify-content:space-between;gap:12px">
+            <div>
+              <p style="margin:0;font:500 14px system-ui,sans-serif;color:#0f172a">Kauce</p>
+              <p style="margin:3px 0 0;font:13px system-ui,sans-serif;color:#64748b">Drženo 30 000,00 Kč z 30 000,00 Kč · bez srážek</p>
+            </div>
+            <span style="font:500 13px system-ui,sans-serif;color:#1d4ed8">Otevřít</span>
+          </div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:24px">
+          <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05)">
+            <div style="padding:16px 24px;border-bottom:1px solid #e2e8f0"><h2 style="margin:0;font:600 15px system-ui,sans-serif;color:#0f172a">Nájemníci</h2></div>
+            <div style="display:flex;align-items:center;justify-content:space-between;padding:14px 24px">
+              <span style="font:500 14px system-ui,sans-serif;color:#1e40af">Jan Novák</span>
+              <span style="display:inline-flex;border-radius:9999px;padding:2px 10px;font:500 12px system-ui,sans-serif;background:#d1fae5;color:#065f46">Hlavní kontakt</span>
+            </div>
+          </div>
+
+          <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05)">
+            <div style="padding:16px 24px;border-bottom:1px solid #e2e8f0"><h2 style="margin:0;font:600 15px system-ui,sans-serif;color:#0f172a">Historie jednotky</h2></div>
+            <div style="display:flex;flex-direction:column">
+              <div style="display:flex;align-items:center;justify-content:space-between;padding:12px 24px;border-bottom:1px solid #f1f5f9"><span style="font:14px system-ui,sans-serif;color:#0f172a">Jan Novák</span><span style="font:13px system-ui,sans-serif;color:#64748b">7. 8. 2026 – 7. 8. 2027</span></div>
+              <div style="display:flex;align-items:center;justify-content:space-between;padding:12px 24px"><span style="font:14px system-ui,sans-serif;color:#64748b">Volné od 1. 5. 2026</span><span style="font:13px system-ui,sans-serif;color:#94a3b8">3 měsíce</span></div>
+            </div>
+          </div>
+
+          <div style="border:1px dashed #cbd5e1;border-radius:8px;padding:18px 24px">
+            <p style="margin:0;font:500 14px system-ui,sans-serif;color:#0f172a">Připravujeme</p>
+            <p style="margin:6px 0 0;font:13px/1.6 system-ui,sans-serif;color:#64748b">Předpisy a platby, vyúčtování, dokumenty a předání bytu se objeví jako další záložky — přehled zůstane stejně dlouhý.</p>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+</div>
+</div>
+</div>
+
+</div>
+<p class="dv-next">Zkuste dál: „ukaž, jak vypadá průvodce Nový nájem“ · „strom jednotek z <a class="dv-oid" href="#3b">3b</a> do menu <a class="dv-oid" href="#3a">3a</a>“ · „ukaž, jak by vypadal Přehled s tímhle menu“</p>
+</section>
+
+<section class="dv-turn" id="t2">
+<div class="dv-thd"><a class="dv-tid" href="#t2">2</a><span class="dv-tname">Dvě přepracování pásu s částkami z <a class="dv-oid" href="#1a">1a</a> — kauce v obou utlumená</span></div>
+<div class="dv-opts">
+
+<div class="dv-opt" id="2a">
+<div class="dv-olabel"><a class="dv-oid" href="#2a">2a</a>Bez pásu — čísla jsou v hlavičce. Vlevo identita smlouvy, vpravo jedna velká částka (měsíčně celkem) a pod ní drobný rozpad. Záložky navazují přímo na titulek, hlavička je o 60 px nižší.</div>
+<div class="dv-card" style="width:1400px">
+<div style="display:flex;min-height:980px;background:#f8fafc">
+  <aside style="width:256px;flex:none;display:flex;flex-direction:column;border-right:1px solid #e2e8f0;background:#fff">
+    <div style="border-bottom:1px solid #e2e8f0;padding:16px 24px;display:flex;align-items:center;gap:8px;font:600 18px/1.4 system-ui,sans-serif;color:#0f172a"><span style="display:inline-flex;width:28px;height:28px;flex:none;align-items:center;justify-content:center;background:linear-gradient(135deg,#60a5fa,#1d4ed8);border-radius:7px;transform:rotate(45deg)"><span style="transform:rotate(-45deg);color:#fff;font:700 13px system-ui,sans-serif">R</span></span>Rentierio</div>
+    <nav style="display:flex;flex-direction:column;gap:4px;padding:16px">
+      <span style="padding:8px 12px;border-radius:6px;font:500 14px system-ui,sans-serif;color:#334155">Přehled</span>
+      <span style="padding:8px 12px;border-radius:6px;font:500 14px system-ui,sans-serif;color:#334155">Nemovitosti</span>
+      <span style="padding:8px 12px;border-radius:6px;font:500 14px system-ui,sans-serif;color:#334155">Nájemníci</span>
+      <span style="padding:8px 12px;border-radius:6px;font:500 14px system-ui,sans-serif;background:#eff6ff;color:#1e40af">Smlouvy</span>
+      <span style="display:flex;padding:8px 12px;font:400 14px system-ui,sans-serif;color:#94a3b8"><span style="flex:1">Platby</span><span style="font-size:12px">Připravujeme</span></span>
+      <span style="display:flex;padding:8px 12px;font:400 14px system-ui,sans-serif;color:#94a3b8"><span style="flex:1">Odečty měřidel</span><span style="font-size:12px">Připravujeme</span></span>
+      <span style="display:flex;padding:8px 12px;font:400 14px system-ui,sans-serif;color:#94a3b8"><span style="flex:1">Vyúčtování</span><span style="font-size:12px">Připravujeme</span></span>
+      <span style="display:flex;padding:8px 12px;font:400 14px system-ui,sans-serif;color:#94a3b8"><span style="flex:1">Dokumenty</span><span style="font-size:12px">Připravujeme</span></span>
+    </nav>
+  </aside>
+  <div style="flex:1;display:flex;flex-direction:column;min-width:0">
+    <header style="display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 24px;border-bottom:1px solid #e2e8f0;background:#fff">
+      <p style="margin:0;font:500 14px system-ui,sans-serif;color:#64748b">Vývojová verze</p>
+      <div style="display:flex;align-items:center;gap:12px">
+        <div style="width:32px;height:32px;border-radius:9999px;background:#dbeafe;color:#1e40af;display:flex;align-items:center;justify-content:center;font:600 14px system-ui,sans-serif">V</div>
+        <div style="font:14px/1.25 system-ui,sans-serif"><p style="margin:0;font-weight:500;color:#0f172a">vlastnik@example.com</p><p style="margin:0;color:#64748b">Moje pronájmy · Vlastník</p></div>
+        <span style="border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:6px;padding:8px 16px;font:500 14px system-ui,sans-serif">Odhlásit se</span>
+      </div>
+    </header>
+
+    <div style="background:#fff;border-bottom:1px solid #e2e8f0">
+      <div style="display:flex;align-items:flex-end;justify-content:space-between;gap:24px;padding:20px 24px 16px">
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <div style="display:flex;align-items:center;gap:10px"><h1 style="margin:0;font:600 24px/1.2 system-ui,sans-serif;letter-spacing:-.01em;color:#0f172a">Ukázková 108 · Byt 1</h1><span style="display:inline-flex;border-radius:9999px;padding:2px 10px;font:500 12px system-ui,sans-serif;background:#d1fae5;color:#065f46">Aktivní</span></div>
+          <p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Potvrzená · 7. 8. 2026 – 7. 8. 2027 · splatnost 15. v měsíci · Jan Novák</p>
+        </div>
+        <div style="display:flex;align-items:flex-end;gap:24px">
+          <div style="text-align:right">
+            <p style="margin:0;font:600 24px/1.1 system-ui,sans-serif;color:#0f172a">17 850,00 Kč <span style="font:400 14px system-ui,sans-serif;color:#64748b">/ měsíc</span></p>
+            <p style="margin:3px 0 0;font:13px system-ui,sans-serif;color:#64748b">15 350,00 pevné · 2 500,00 zálohy</p>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px">
+            <span style="border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:6px;padding:8px 16px;font:500 14px system-ui,sans-serif">Upravit</span>
+            <span style="border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:6px;padding:8px 16px;font:500 14px system-ui,sans-serif">Ukončit</span>
+          </div>
+        </div>
+      </div>
+      <div style="display:flex;gap:4px;padding:0 24px">
+        <span style="padding:12px 14px;border-bottom:2px solid #1d4ed8;font:600 14px system-ui,sans-serif;color:#1e40af">Přehled</span>
+        <span style="padding:12px 14px;border-bottom:2px solid transparent;font:500 14px system-ui,sans-serif;color:#334155">Poplatky <span style="color:#94a3b8">5</span></span>
+        <span style="padding:12px 14px;border-bottom:2px solid transparent;font:500 14px system-ui,sans-serif;color:#334155">Kauce</span>
+        <span style="padding:12px 14px;border-bottom:2px solid transparent;font:500 14px system-ui,sans-serif;color:#334155">Nájemníci <span style="color:#94a3b8">1</span></span>
+        <span style="padding:12px 14px;font:400 14px system-ui,sans-serif;color:#94a3b8">Předpisy a platby</span>
+        <span style="padding:12px 14px;font:400 14px system-ui,sans-serif;color:#94a3b8">Vyúčtování</span>
+        <span style="padding:12px 14px;font:400 14px system-ui,sans-serif;color:#94a3b8">Dokumenty</span>
+        <span style="padding:12px 14px;font:400 14px system-ui,sans-serif;color:#94a3b8">Předání</span>
+      </div>
+    </div>
+
+    <main style="flex:1;padding:24px;display:flex;flex-direction:column;gap:24px">
+      <div style="display:grid;grid-template-columns:1.35fr 1fr;gap:24px;align-items:start">
+        <div style="display:flex;flex-direction:column;gap:24px">
+          <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05)">
+            <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 24px;border-bottom:1px solid #e2e8f0"><h2 style="margin:0;font:600 15px system-ui,sans-serif;color:#0f172a">Podmínky smlouvy</h2><span style="font:500 13px system-ui,sans-serif;color:#1d4ed8">Upravit</span></div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px 24px;padding:20px 24px">
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Stav smlouvy</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">Potvrzená</p></div>
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Doba nájmu</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">7. 8. 2026 – 7. 8. 2027</p></div>
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Smluvní měsíční nájemné</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">15 000,00 Kč</p></div>
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Vratná kauce (požadováno)</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">30 000,00 Kč</p></div>
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Den splatnosti</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">15. den v měsíci</p></div>
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Číslo smlouvy</p><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">—</p></div>
+            </div>
+          </div>
+
+          <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05)">
+            <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 24px;border-bottom:1px solid #e2e8f0"><h2 style="margin:0;font:600 15px system-ui,sans-serif;color:#0f172a">Poplatky</h2><span style="font:500 13px system-ui,sans-serif;color:#1d4ed8">Otevřít záložku</span></div>
+            <table style="width:100%;border-collapse:collapse;font:14px system-ui,sans-serif">
+              <tbody>
+                <tr><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#0f172a">Nájemné <span style="font-size:12px;color:#64748b">ze smlouvy</span></td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#64748b">Pevná platba</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;text-align:right;color:#0f172a">15 000,00 Kč</td></tr>
+                <tr><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#0f172a">Vodné a stočné</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#64748b">Záloha</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;text-align:right;color:#0f172a">500,00 Kč</td></tr>
+                <tr><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#0f172a">Elektřina</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#64748b">Záloha</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;text-align:right;color:#0f172a">2 000,00 Kč</td></tr>
+                <tr><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#0f172a">Úklid</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#64748b">Pevná platba</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;text-align:right;color:#0f172a">200,00 Kč</td></tr>
+                <tr><td style="padding:10px 24px;color:#0f172a">Internet</td><td style="padding:10px 24px;color:#64748b">Pevná platba</td><td style="padding:10px 24px;text-align:right;color:#0f172a">150,00 Kč</td></tr>
+              </tbody>
+            </table>
+            <div style="display:flex;justify-content:space-between;padding:12px 24px;border-top:1px solid #e2e8f0;background:#f8fafc;font:600 14px system-ui,sans-serif;color:#0f172a"><span>Celkem měsíčně</span><span>17 850,00 Kč</span></div>
+          </div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:24px">
+          <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05)">
+            <div style="padding:16px 24px;border-bottom:1px solid #e2e8f0"><h2 style="margin:0;font:600 15px system-ui,sans-serif;color:#0f172a">Nájemníci</h2></div>
+            <div style="display:flex;align-items:center;justify-content:space-between;padding:14px 24px">
+              <span style="font:500 14px system-ui,sans-serif;color:#1e40af">Jan Novák</span>
+              <span style="display:inline-flex;border-radius:9999px;padding:2px 10px;font:500 12px system-ui,sans-serif;background:#d1fae5;color:#065f46">Hlavní kontakt</span>
+            </div>
+          </div>
+
+          <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05);padding:16px 24px;display:flex;align-items:center;justify-content:space-between;gap:12px">
+            <div>
+              <p style="margin:0;font:500 14px system-ui,sans-serif;color:#0f172a">Kauce</p>
+              <p style="margin:3px 0 0;font:13px system-ui,sans-serif;color:#64748b">Drženo 30 000,00 Kč z 30 000,00 Kč · bez srážek</p>
+            </div>
+            <span style="font:500 13px system-ui,sans-serif;color:#1d4ed8">Otevřít</span>
+          </div>
+
+          <div style="border:1px dashed #cbd5e1;border-radius:8px;padding:18px 24px">
+            <p style="margin:0;font:500 14px system-ui,sans-serif;color:#0f172a">Připravujeme</p>
+            <p style="margin:6px 0 0;font:13px/1.6 system-ui,sans-serif;color:#64748b">Předpisy a platby, vyúčtování, dokumenty a předání bytu se objeví jako další záložky — přehled zůstane stejně dlouhý.</p>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+</div>
+</div>
+</div>
+
+<div class="dv-opt" id="2b">
+<div class="dv-olabel"><a class="dv-oid" href="#2b">2b</a>Pás zrušen, čísla přesunuta do záložek — každá záložka nese vlastní hodnotu (Poplatky 17 850 Kč / měs., Kauce 30 000 Kč). Jeden pruh místo dvou; čísla jsou u sekce, které patří, ne v anonymním souhrnu.</div>
+<div class="dv-card" style="width:1400px">
+<div style="display:flex;min-height:980px;background:#f8fafc">
+  <aside style="width:256px;flex:none;display:flex;flex-direction:column;border-right:1px solid #e2e8f0;background:#fff">
+    <div style="border-bottom:1px solid #e2e8f0;padding:16px 24px;display:flex;align-items:center;gap:8px;font:600 18px/1.4 system-ui,sans-serif;color:#0f172a"><span style="display:inline-flex;width:28px;height:28px;flex:none;align-items:center;justify-content:center;background:linear-gradient(135deg,#60a5fa,#1d4ed8);border-radius:7px;transform:rotate(45deg)"><span style="transform:rotate(-45deg);color:#fff;font:700 13px system-ui,sans-serif">R</span></span>Rentierio</div>
+    <nav style="display:flex;flex-direction:column;gap:4px;padding:16px">
+      <span style="padding:8px 12px;border-radius:6px;font:500 14px system-ui,sans-serif;color:#334155">Přehled</span>
+      <span style="padding:8px 12px;border-radius:6px;font:500 14px system-ui,sans-serif;color:#334155">Nemovitosti</span>
+      <span style="padding:8px 12px;border-radius:6px;font:500 14px system-ui,sans-serif;color:#334155">Nájemníci</span>
+      <span style="padding:8px 12px;border-radius:6px;font:500 14px system-ui,sans-serif;background:#eff6ff;color:#1e40af">Smlouvy</span>
+      <span style="display:flex;padding:8px 12px;font:400 14px system-ui,sans-serif;color:#94a3b8"><span style="flex:1">Platby</span><span style="font-size:12px">Připravujeme</span></span>
+      <span style="display:flex;padding:8px 12px;font:400 14px system-ui,sans-serif;color:#94a3b8"><span style="flex:1">Odečty měřidel</span><span style="font-size:12px">Připravujeme</span></span>
+      <span style="display:flex;padding:8px 12px;font:400 14px system-ui,sans-serif;color:#94a3b8"><span style="flex:1">Vyúčtování</span><span style="font-size:12px">Připravujeme</span></span>
+      <span style="display:flex;padding:8px 12px;font:400 14px system-ui,sans-serif;color:#94a3b8"><span style="flex:1">Dokumenty</span><span style="font-size:12px">Připravujeme</span></span>
+    </nav>
+  </aside>
+  <div style="flex:1;display:flex;flex-direction:column;min-width:0">
+    <header style="display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 24px;border-bottom:1px solid #e2e8f0;background:#fff">
+      <p style="margin:0;font:500 14px system-ui,sans-serif;color:#64748b">Vývojová verze</p>
+      <div style="display:flex;align-items:center;gap:12px">
+        <div style="width:32px;height:32px;border-radius:9999px;background:#dbeafe;color:#1e40af;display:flex;align-items:center;justify-content:center;font:600 14px system-ui,sans-serif">V</div>
+        <div style="font:14px/1.25 system-ui,sans-serif"><p style="margin:0;font-weight:500;color:#0f172a">vlastnik@example.com</p><p style="margin:0;color:#64748b">Moje pronájmy · Vlastník</p></div>
+        <span style="border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:6px;padding:8px 16px;font:500 14px system-ui,sans-serif">Odhlásit se</span>
+      </div>
+    </header>
+
+    <div style="background:#fff;border-bottom:1px solid #e2e8f0">
+      <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:16px;padding:20px 24px 14px">
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <div style="display:flex;align-items:center;gap:10px"><h1 style="margin:0;font:600 24px/1.2 system-ui,sans-serif;letter-spacing:-.01em;color:#0f172a">Ukázková 108 · Byt 1</h1><span style="display:inline-flex;border-radius:9999px;padding:2px 10px;font:500 12px system-ui,sans-serif;background:#d1fae5;color:#065f46">Aktivní</span></div>
+          <p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Potvrzená · 7. 8. 2026 – 7. 8. 2027 · splatnost 15. v měsíci · Jan Novák</p>
+        </div>
+        <div style="display:flex;align-items:center;gap:12px">
+          <span style="border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:6px;padding:8px 16px;font:500 14px system-ui,sans-serif">Upravit</span>
+          <span style="border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:6px;padding:8px 16px;font:500 14px system-ui,sans-serif">Ukončit</span>
+        </div>
+      </div>
+      <div style="display:flex;align-items:stretch;gap:0;padding:0 24px">
+        <span style="display:flex;flex-direction:column;gap:2px;padding:10px 18px 10px 0;border-bottom:2px solid #1d4ed8"><span style="font:600 14px system-ui,sans-serif;color:#1e40af">Přehled</span><span style="font:13px system-ui,sans-serif;color:#64748b">smlouva a nájemník</span></span>
+        <span style="display:flex;flex-direction:column;gap:2px;padding:10px 18px;border-bottom:2px solid transparent"><span style="font:500 14px system-ui,sans-serif;color:#334155">Poplatky</span><span style="font:13px system-ui,sans-serif;color:#0f172a">17 850,00 Kč / měs.</span></span>
+        <span style="display:flex;flex-direction:column;gap:2px;padding:10px 18px;border-bottom:2px solid transparent"><span style="font:500 14px system-ui,sans-serif;color:#334155">Kauce</span><span style="font:13px system-ui,sans-serif;color:#64748b">drženo 30 000,00 Kč</span></span>
+        <span style="display:flex;flex-direction:column;gap:2px;padding:10px 18px;border-bottom:2px solid transparent"><span style="font:500 14px system-ui,sans-serif;color:#334155">Nájemníci</span><span style="font:13px system-ui,sans-serif;color:#64748b">1 osoba</span></span>
+        <span style="display:flex;flex-direction:column;gap:2px;padding:10px 18px"><span style="font:400 14px system-ui,sans-serif;color:#94a3b8">Předpisy a platby</span><span style="font:13px system-ui,sans-serif;color:#cbd5e1">Připravujeme</span></span>
+        <span style="display:flex;flex-direction:column;gap:2px;padding:10px 18px"><span style="font:400 14px system-ui,sans-serif;color:#94a3b8">Vyúčtování</span><span style="font:13px system-ui,sans-serif;color:#cbd5e1">Připravujeme</span></span>
+        <span style="display:flex;flex-direction:column;gap:2px;padding:10px 18px"><span style="font:400 14px system-ui,sans-serif;color:#94a3b8">Dokumenty</span><span style="font:13px system-ui,sans-serif;color:#cbd5e1">Připravujeme</span></span>
+        <span style="display:flex;flex-direction:column;gap:2px;padding:10px 18px"><span style="font:400 14px system-ui,sans-serif;color:#94a3b8">Předání</span><span style="font:13px system-ui,sans-serif;color:#cbd5e1">Připravujeme</span></span>
+      </div>
+    </div>
+
+    <main style="flex:1;padding:24px;display:flex;flex-direction:column;gap:24px">
+      <div style="display:grid;grid-template-columns:1.35fr 1fr;gap:24px;align-items:start">
+        <div style="display:flex;flex-direction:column;gap:24px">
+          <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05)">
+            <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 24px;border-bottom:1px solid #e2e8f0"><h2 style="margin:0;font:600 15px system-ui,sans-serif;color:#0f172a">Podmínky smlouvy</h2><span style="font:500 13px system-ui,sans-serif;color:#1d4ed8">Upravit</span></div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px 24px;padding:20px 24px">
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Stav smlouvy</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">Potvrzená</p></div>
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Doba nájmu</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">7. 8. 2026 – 7. 8. 2027</p></div>
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Smluvní měsíční nájemné</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">15 000,00 Kč</p></div>
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Vratná kauce (požadováno)</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">30 000,00 Kč</p></div>
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Den splatnosti</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">15. den v měsíci</p></div>
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Číslo smlouvy</p><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">—</p></div>
+            </div>
+          </div>
+
+          <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05)">
+            <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 24px;border-bottom:1px solid #e2e8f0"><h2 style="margin:0;font:600 15px system-ui,sans-serif;color:#0f172a">Poplatky</h2><span style="font:500 13px system-ui,sans-serif;color:#1d4ed8">Otevřít záložku</span></div>
+            <table style="width:100%;border-collapse:collapse;font:14px system-ui,sans-serif">
+              <tbody>
+                <tr><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#0f172a">Nájemné <span style="font-size:12px;color:#64748b">ze smlouvy</span></td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#64748b">Pevná platba</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;text-align:right;color:#0f172a">15 000,00 Kč</td></tr>
+                <tr><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#0f172a">Vodné a stočné</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#64748b">Záloha</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;text-align:right;color:#0f172a">500,00 Kč</td></tr>
+                <tr><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#0f172a">Elektřina</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#64748b">Záloha</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;text-align:right;color:#0f172a">2 000,00 Kč</td></tr>
+                <tr><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#0f172a">Úklid</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#64748b">Pevná platba</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;text-align:right;color:#0f172a">200,00 Kč</td></tr>
+                <tr><td style="padding:10px 24px;color:#0f172a">Internet</td><td style="padding:10px 24px;color:#64748b">Pevná platba</td><td style="padding:10px 24px;text-align:right;color:#0f172a">150,00 Kč</td></tr>
+              </tbody>
+            </table>
+            <div style="display:flex;justify-content:space-between;padding:12px 24px;border-top:1px solid #e2e8f0;background:#f8fafc;font:600 14px system-ui,sans-serif;color:#0f172a"><span>Celkem měsíčně</span><span>17 850,00 Kč</span></div>
+          </div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:24px">
+          <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05)">
+            <div style="padding:16px 24px;border-bottom:1px solid #e2e8f0"><h2 style="margin:0;font:600 15px system-ui,sans-serif;color:#0f172a">Nájemníci</h2></div>
+            <div style="display:flex;align-items:center;justify-content:space-between;padding:14px 24px">
+              <span style="font:500 14px system-ui,sans-serif;color:#1e40af">Jan Novák</span>
+              <span style="display:inline-flex;border-radius:9999px;padding:2px 10px;font:500 12px system-ui,sans-serif;background:#d1fae5;color:#065f46">Hlavní kontakt</span>
+            </div>
+          </div>
+
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 4px;border-top:1px solid #e2e8f0;border-bottom:1px solid #e2e8f0">
+            <p style="margin:0;font:13px system-ui,sans-serif;color:#64748b">Kauce — drženo <span style="color:#0f172a;font-weight:500">30 000,00 Kč</span> z 30 000,00 Kč</p>
+            <span style="font:500 13px system-ui,sans-serif;color:#1d4ed8">Otevřít</span>
+          </div>
+
+          <div style="border:1px dashed #cbd5e1;border-radius:8px;padding:18px 24px">
+            <p style="margin:0;font:500 14px system-ui,sans-serif;color:#0f172a">Připravujeme</p>
+            <p style="margin:6px 0 0;font:13px/1.6 system-ui,sans-serif;color:#64748b">Předpisy a platby, vyúčtování, dokumenty a předání bytu se objeví jako další záložky — přehled zůstane stejně dlouhý.</p>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+</div>
+</div>
+</div>
+
+</div>
+<p class="dv-next">Zkuste dál: „vezmi <a class="dv-oid" href="#2a">2a</a>, ale čísla u záložek jako v <a class="dv-oid" href="#2b">2b</a>“ · „ukaž záložku Poplatky“ · „kauci schovat úplně do záložky“</p>
+</section>
+
+<section class="dv-turn" id="t1">
+<div class="dv-thd"><a class="dv-tid" href="#t1">1</a><span class="dv-tname">Detail smlouvy — dva návrhy struktury (+ současný stav pro srovnání)</span></div>
+<div class="dv-opts">
+
+<div class="dv-opt" id="1a">
+<div class="dv-olabel"><a class="dv-oid" href="#1a">1a</a>Záložky — stránka se rozpadne na sekce (Přehled / Poplatky / Platby / Kauce / Dokumenty / Předání). Nahoře trvale viditelný pruh s klíčovými čísly. Nové položky z roadmapy přibývají jako další záložka, stránka se nikdy neprodlouží.</div>
+<div class="dv-card" style="width:1400px">
+<div style="display:flex;min-height:1000px;background:#f8fafc">
+  <aside style="width:256px;flex:none;display:flex;flex-direction:column;border-right:1px solid #e2e8f0;background:#fff">
+    <div style="border-bottom:1px solid #e2e8f0;padding:16px 24px;display:flex;align-items:center;gap:8px;font:600 18px/1.4 system-ui,sans-serif;color:#0f172a"><span style="display:inline-flex;width:28px;height:28px;flex:none;align-items:center;justify-content:center;background:linear-gradient(135deg,#60a5fa,#1d4ed8);border-radius:7px;transform:rotate(45deg)"><span style="transform:rotate(-45deg);color:#fff;font:700 13px system-ui,sans-serif">R</span></span>Rentierio</div>
+    <nav style="display:flex;flex-direction:column;gap:4px;padding:16px">
+      <span style="padding:8px 12px;border-radius:6px;font:500 14px system-ui,sans-serif;color:#334155">Přehled</span>
+      <span style="padding:8px 12px;border-radius:6px;font:500 14px system-ui,sans-serif;color:#334155">Nemovitosti</span>
+      <span style="padding:8px 12px;border-radius:6px;font:500 14px system-ui,sans-serif;color:#334155">Nájemníci</span>
+      <span style="padding:8px 12px;border-radius:6px;font:500 14px system-ui,sans-serif;background:#eff6ff;color:#1e40af">Smlouvy</span>
+      <span style="display:flex;padding:8px 12px;font:400 14px system-ui,sans-serif;color:#94a3b8"><span style="flex:1">Platby</span><span style="font-size:12px">Připravujeme</span></span>
+      <span style="display:flex;padding:8px 12px;font:400 14px system-ui,sans-serif;color:#94a3b8"><span style="flex:1">Odečty měřidel</span><span style="font-size:12px">Připravujeme</span></span>
+      <span style="display:flex;padding:8px 12px;font:400 14px system-ui,sans-serif;color:#94a3b8"><span style="flex:1">Vyúčtování</span><span style="font-size:12px">Připravujeme</span></span>
+      <span style="display:flex;padding:8px 12px;font:400 14px system-ui,sans-serif;color:#94a3b8"><span style="flex:1">Dokumenty</span><span style="font-size:12px">Připravujeme</span></span>
+    </nav>
+  </aside>
+  <div style="flex:1;display:flex;flex-direction:column;min-width:0">
+    <header style="display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 24px;border-bottom:1px solid #e2e8f0;background:#fff">
+      <p style="margin:0;font:500 14px system-ui,sans-serif;color:#64748b">Vývojová verze</p>
+      <div style="display:flex;align-items:center;gap:12px">
+        <div style="width:32px;height:32px;border-radius:9999px;background:#dbeafe;color:#1e40af;display:flex;align-items:center;justify-content:center;font:600 14px system-ui,sans-serif">V</div>
+        <div style="font:14px/1.25 system-ui,sans-serif"><p style="margin:0;font-weight:500;color:#0f172a">vlastnik@example.com</p><p style="margin:0;color:#64748b">Moje pronájmy · Vlastník</p></div>
+        <span style="border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:6px;padding:8px 16px;font:500 14px system-ui,sans-serif">Odhlásit se</span>
+      </div>
+    </header>
+
+    <div style="position:sticky;top:0;background:#fff;border-bottom:1px solid #e2e8f0">
+      <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:16px;padding:20px 24px 14px">
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <div style="display:flex;align-items:center;gap:10px"><h1 style="margin:0;font:600 24px/1.2 system-ui,sans-serif;letter-spacing:-.01em;color:#0f172a">Ukázková 108 · Byt 1</h1><span style="display:inline-flex;border-radius:9999px;padding:2px 10px;font:500 12px system-ui,sans-serif;background:#d1fae5;color:#065f46">Aktivní</span></div>
+          <p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Potvrzená · 7. 8. 2026 – 7. 8. 2027 · Jan Novák</p>
+        </div>
+        <div style="display:flex;align-items:center;gap:12px">
+          <span style="border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:6px;padding:8px 16px;font:500 14px system-ui,sans-serif">Upravit</span>
+          <span style="border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:6px;padding:8px 16px;font:500 14px system-ui,sans-serif">Ukončit</span>
+        </div>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1px;background:#e2e8f0;border-top:1px solid #e2e8f0">
+        <div style="background:#fff;padding:12px 24px"><p style="margin:0;font:500 11px system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#64748b">Měsíčně celkem</p><p style="margin:2px 0 0;font:600 18px system-ui,sans-serif;color:#0f172a">17 850,00 Kč</p></div>
+        <div style="background:#fff;padding:12px 24px"><p style="margin:0;font:500 11px system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#64748b">Z toho zálohy</p><p style="margin:2px 0 0;font:600 18px system-ui,sans-serif;color:#0f172a">2 500,00 Kč</p></div>
+        <div style="background:#fff;padding:12px 24px"><p style="margin:0;font:500 11px system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#64748b">Kauce držena</p><p style="margin:2px 0 0;font:600 18px system-ui,sans-serif;color:#0f172a">30 000,00 Kč</p></div>
+        <div style="background:#fff;padding:12px 24px"><p style="margin:0;font:500 11px system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#64748b">Splatnost</p><p style="margin:2px 0 0;font:600 18px system-ui,sans-serif;color:#0f172a">15. v měsíci</p></div>
+      </div>
+      <div style="display:flex;gap:4px;padding:0 24px;border-top:1px solid #e2e8f0">
+        <span style="padding:12px 14px;border-bottom:2px solid #1d4ed8;font:600 14px system-ui,sans-serif;color:#1e40af">Přehled</span>
+        <span style="padding:12px 14px;border-bottom:2px solid transparent;font:500 14px system-ui,sans-serif;color:#334155">Poplatky <span style="color:#94a3b8">5</span></span>
+        <span style="padding:12px 14px;border-bottom:2px solid transparent;font:500 14px system-ui,sans-serif;color:#334155">Kauce</span>
+        <span style="padding:12px 14px;border-bottom:2px solid transparent;font:500 14px system-ui,sans-serif;color:#334155">Nájemníci <span style="color:#94a3b8">1</span></span>
+        <span style="padding:12px 14px;font:400 14px system-ui,sans-serif;color:#94a3b8">Předpisy a platby</span>
+        <span style="padding:12px 14px;font:400 14px system-ui,sans-serif;color:#94a3b8">Vyúčtování</span>
+        <span style="padding:12px 14px;font:400 14px system-ui,sans-serif;color:#94a3b8">Dokumenty</span>
+        <span style="padding:12px 14px;font:400 14px system-ui,sans-serif;color:#94a3b8">Předání</span>
+      </div>
+    </div>
+
+    <main style="flex:1;padding:24px;display:flex;flex-direction:column;gap:24px">
+      <div style="display:grid;grid-template-columns:1.35fr 1fr;gap:24px;align-items:start">
+        <div style="display:flex;flex-direction:column;gap:24px">
+          <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05)">
+            <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 24px;border-bottom:1px solid #e2e8f0"><h2 style="margin:0;font:600 15px system-ui,sans-serif;color:#0f172a">Podmínky smlouvy</h2><span style="font:500 13px system-ui,sans-serif;color:#1d4ed8">Upravit</span></div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px 24px;padding:20px 24px">
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Stav smlouvy</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">Potvrzená</p></div>
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Doba nájmu</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">7. 8. 2026 – 7. 8. 2027</p></div>
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Smluvní měsíční nájemné</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">15 000,00 Kč</p></div>
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Vratná kauce (požadováno)</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">30 000,00 Kč</p></div>
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Den splatnosti</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">15. den v měsíci</p></div>
+              <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Číslo smlouvy</p><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">—</p></div>
+            </div>
+          </div>
+
+          <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05)">
+            <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 24px;border-bottom:1px solid #e2e8f0"><h2 style="margin:0;font:600 15px system-ui,sans-serif;color:#0f172a">Poplatky</h2><span style="font:500 13px system-ui,sans-serif;color:#1d4ed8">Otevřít záložku</span></div>
+            <table style="width:100%;border-collapse:collapse;font:14px system-ui,sans-serif">
+              <tbody>
+                <tr><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#0f172a">Nájemné <span style="font-size:12px;color:#64748b">ze smlouvy</span></td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#64748b">Pevná platba</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;text-align:right;color:#0f172a">15 000,00 Kč</td></tr>
+                <tr><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#0f172a">Vodné a stočné</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#64748b">Záloha</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;text-align:right;color:#0f172a">500,00 Kč</td></tr>
+                <tr><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#0f172a">Elektřina</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#64748b">Záloha</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;text-align:right;color:#0f172a">2 000,00 Kč</td></tr>
+                <tr><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#0f172a">Úklid</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;color:#64748b">Pevná platba</td><td style="padding:10px 24px;border-bottom:1px solid #f1f5f9;text-align:right;color:#0f172a">200,00 Kč</td></tr>
+                <tr><td style="padding:10px 24px;color:#0f172a">Internet</td><td style="padding:10px 24px;color:#64748b">Pevná platba</td><td style="padding:10px 24px;text-align:right;color:#0f172a">150,00 Kč</td></tr>
+              </tbody>
+            </table>
+            <div style="display:flex;justify-content:space-between;padding:12px 24px;border-top:1px solid #e2e8f0;background:#f8fafc;font:600 14px system-ui,sans-serif;color:#0f172a"><span>Celkem měsíčně</span><span>17 850,00 Kč</span></div>
+          </div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:24px">
+          <div style="border:1px solid #bfdbfe;background:#eff6ff;border-radius:8px;padding:20px 24px">
+            <p style="margin:0;font:500 11px system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#1e40af">Kauce — aktuálně drženo</p>
+            <p style="margin:4px 0 12px;font:600 26px system-ui,sans-serif;color:#0f172a">30 000,00 Kč</p>
+            <div style="height:6px;border-radius:9999px;background:#dbeafe;overflow:hidden"><div style="width:100%;height:100%;background:#1d4ed8"></div></div>
+            <p style="margin:8px 0 0;font:13px system-ui,sans-serif;color:#334155">Splněno 100 % z požadovaných 30 000,00 Kč</p>
+            <div style="display:flex;gap:8px;margin-top:14px"><span style="border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:6px;padding:6px 12px;font:500 13px system-ui,sans-serif">Zapsat pohyb</span><span style="border:1px solid transparent;color:#1d4ed8;border-radius:6px;padding:6px 12px;font:500 13px system-ui,sans-serif">Historie (1)</span></div>
+          </div>
+
+          <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05)">
+            <div style="padding:16px 24px;border-bottom:1px solid #e2e8f0"><h2 style="margin:0;font:600 15px system-ui,sans-serif;color:#0f172a">Nájemníci</h2></div>
+            <div style="display:flex;align-items:center;justify-content:space-between;padding:14px 24px">
+              <span style="font:500 14px system-ui,sans-serif;color:#1e40af">Jan Novák</span>
+              <span style="display:inline-flex;border-radius:9999px;padding:2px 10px;font:500 12px system-ui,sans-serif;background:#d1fae5;color:#065f46">Hlavní kontakt</span>
+            </div>
+          </div>
+
+          <div style="border:1px dashed #cbd5e1;border-radius:8px;padding:18px 24px">
+            <p style="margin:0;font:500 14px system-ui,sans-serif;color:#0f172a">Připravujeme</p>
+            <p style="margin:6px 0 0;font:13px/1.6 system-ui,sans-serif;color:#64748b">Předpisy a platby, vyúčtování, dokumenty a předání bytu se objeví jako další záložky — přehled zůstane stejně dlouhý.</p>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+</div>
+</div>
+</div>
+
+<div class="dv-opt" id="1b">
+<div class="dv-olabel"><a class="dv-oid" href="#1b">1b</a>Jedna stránka s bočním obsahem — vlevo kotvy sekcí (včetně budoucích), vpravo hutné tabulky místo karty na každý poplatek. Nahoře lepivý pruh se stavem. Uživatel má vše na jednom místě, ale ví, kde je.</div>
+<div class="dv-card" style="width:1400px">
+<div style="display:flex;min-height:1000px;background:#f8fafc">
+  <aside style="width:256px;flex:none;display:flex;flex-direction:column;border-right:1px solid #e2e8f0;background:#fff">
+    <div style="border-bottom:1px solid #e2e8f0;padding:16px 24px;display:flex;align-items:center;gap:8px;font:600 18px/1.4 system-ui,sans-serif;color:#0f172a"><span style="display:inline-flex;width:28px;height:28px;flex:none;align-items:center;justify-content:center;background:linear-gradient(135deg,#60a5fa,#1d4ed8);border-radius:7px;transform:rotate(45deg)"><span style="transform:rotate(-45deg);color:#fff;font:700 13px system-ui,sans-serif">R</span></span>Rentierio</div>
+    <nav style="display:flex;flex-direction:column;gap:4px;padding:16px">
+      <span style="padding:8px 12px;border-radius:6px;font:500 14px system-ui,sans-serif;color:#334155">Přehled</span>
+      <span style="padding:8px 12px;border-radius:6px;font:500 14px system-ui,sans-serif;color:#334155">Nemovitosti</span>
+      <span style="padding:8px 12px;border-radius:6px;font:500 14px system-ui,sans-serif;color:#334155">Nájemníci</span>
+      <span style="padding:8px 12px;border-radius:6px;font:500 14px system-ui,sans-serif;background:#eff6ff;color:#1e40af">Smlouvy</span>
+      <span style="display:flex;padding:8px 12px;font:400 14px system-ui,sans-serif;color:#94a3b8"><span style="flex:1">Platby</span><span style="font-size:12px">Připravujeme</span></span>
+      <span style="display:flex;padding:8px 12px;font:400 14px system-ui,sans-serif;color:#94a3b8"><span style="flex:1">Odečty měřidel</span><span style="font-size:12px">Připravujeme</span></span>
+      <span style="display:flex;padding:8px 12px;font:400 14px system-ui,sans-serif;color:#94a3b8"><span style="flex:1">Vyúčtování</span><span style="font-size:12px">Připravujeme</span></span>
+      <span style="display:flex;padding:8px 12px;font:400 14px system-ui,sans-serif;color:#94a3b8"><span style="flex:1">Dokumenty</span><span style="font-size:12px">Připravujeme</span></span>
+    </nav>
+  </aside>
+  <div style="flex:1;display:flex;flex-direction:column;min-width:0">
+    <header style="display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 24px;border-bottom:1px solid #e2e8f0;background:#fff">
+      <p style="margin:0;font:500 14px system-ui,sans-serif;color:#64748b">Vývojová verze</p>
+      <div style="display:flex;align-items:center;gap:12px">
+        <div style="width:32px;height:32px;border-radius:9999px;background:#dbeafe;color:#1e40af;display:flex;align-items:center;justify-content:center;font:600 14px system-ui,sans-serif">V</div>
+        <div style="font:14px/1.25 system-ui,sans-serif"><p style="margin:0;font-weight:500;color:#0f172a">vlastnik@example.com</p><p style="margin:0;color:#64748b">Moje pronájmy · Vlastník</p></div>
+        <span style="border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:6px;padding:8px 16px;font:500 14px system-ui,sans-serif">Odhlásit se</span>
+      </div>
+    </header>
+
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;padding:16px 24px;background:#fff;border-bottom:1px solid #e2e8f0">
+      <div style="display:flex;align-items:center;gap:12px">
+        <h1 style="margin:0;font:600 20px/1.2 system-ui,sans-serif;letter-spacing:-.01em;color:#0f172a">Ukázková 108 · Byt 1</h1>
+        <span style="display:inline-flex;border-radius:9999px;padding:2px 10px;font:500 12px system-ui,sans-serif;background:#d1fae5;color:#065f46">Aktivní</span>
+        <span style="font:14px system-ui,sans-serif;color:#64748b">17 850,00 Kč / měsíc · splatnost 15. · kauce 30 000,00 Kč</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:10px">
+        <span style="border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:6px;padding:8px 16px;font:500 14px system-ui,sans-serif">Upravit</span>
+        <span style="border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:6px;padding:8px 16px;font:500 14px system-ui,sans-serif">Ukončit</span>
+      </div>
+    </div>
+
+    <div style="flex:1;display:grid;grid-template-columns:224px minmax(0,1fr);gap:0">
+      <nav style="border-right:1px solid #e2e8f0;padding:24px 16px;display:flex;flex-direction:column;gap:2px;background:#fff">
+        <p style="margin:0 0 8px 12px;font:500 11px system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#94a3b8">Na této stránce</p>
+        <span style="padding:7px 12px;border-radius:6px;font:600 13px system-ui,sans-serif;background:#eff6ff;color:#1e40af">Smlouva</span>
+        <span style="display:flex;padding:7px 12px;border-radius:6px;font:500 13px system-ui,sans-serif;color:#334155"><span style="flex:1">Poplatky</span><span style="color:#94a3b8">5</span></span>
+        <span style="display:flex;padding:7px 12px;border-radius:6px;font:500 13px system-ui,sans-serif;color:#334155"><span style="flex:1">Kauce</span><span style="color:#94a3b8">1</span></span>
+        <span style="display:flex;padding:7px 12px;border-radius:6px;font:500 13px system-ui,sans-serif;color:#334155"><span style="flex:1">Nájemníci</span><span style="color:#94a3b8">1</span></span>
+        <div style="height:1px;background:#e2e8f0;margin:10px 12px"></div>
+        <p style="margin:0 0 6px 12px;font:500 11px system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#94a3b8">Připravujeme</p>
+        <span style="padding:7px 12px;font:400 13px system-ui,sans-serif;color:#94a3b8">Předpisy plateb</span>
+        <span style="padding:7px 12px;font:400 13px system-ui,sans-serif;color:#94a3b8">Přijaté platby</span>
+        <span style="padding:7px 12px;font:400 13px system-ui,sans-serif;color:#94a3b8">Vyúčtování</span>
+        <span style="padding:7px 12px;font:400 13px system-ui,sans-serif;color:#94a3b8">Dokumenty</span>
+        <span style="padding:7px 12px;font:400 13px system-ui,sans-serif;color:#94a3b8">Klíče a předání</span>
+      </nav>
+
+      <main style="padding:24px;display:flex;flex-direction:column;gap:28px">
+        <section style="display:flex;flex-direction:column;gap:12px">
+          <div style="display:flex;align-items:center;justify-content:space-between"><h2 style="margin:0;font:600 16px system-ui,sans-serif;color:#0f172a">Smlouva</h2><span style="font:500 13px system-ui,sans-serif;color:#1d4ed8">Upravit</span></div>
+          <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px;overflow:hidden">
+            <div style="padding:14px 18px"><p style="margin:0;font:13px system-ui,sans-serif;color:#64748b">Stav</p><p style="margin:2px 0 0;font:14px system-ui,sans-serif;color:#0f172a">Potvrzená</p></div>
+            <div style="padding:14px 18px;border-left:1px solid #f1f5f9"><p style="margin:0;font:13px system-ui,sans-serif;color:#64748b">Doba nájmu</p><p style="margin:2px 0 0;font:14px system-ui,sans-serif;color:#0f172a">7. 8. 2026 – 7. 8. 2027</p></div>
+            <div style="padding:14px 18px;border-left:1px solid #f1f5f9"><p style="margin:0;font:13px system-ui,sans-serif;color:#64748b">Den splatnosti</p><p style="margin:2px 0 0;font:14px system-ui,sans-serif;color:#0f172a">15. den v měsíci</p></div>
+            <div style="padding:14px 18px;border-top:1px solid #f1f5f9"><p style="margin:0;font:13px system-ui,sans-serif;color:#64748b">Smluvní nájemné</p><p style="margin:2px 0 0;font:14px system-ui,sans-serif;color:#0f172a">15 000,00 Kč</p></div>
+            <div style="padding:14px 18px;border-top:1px solid #f1f5f9;border-left:1px solid #f1f5f9"><p style="margin:0;font:13px system-ui,sans-serif;color:#64748b">Požadovaná kauce</p><p style="margin:2px 0 0;font:14px system-ui,sans-serif;color:#0f172a">30 000,00 Kč</p></div>
+            <div style="padding:14px 18px;border-top:1px solid #f1f5f9;border-left:1px solid #f1f5f9"><p style="margin:0;font:13px system-ui,sans-serif;color:#64748b">Nájemník</p><p style="margin:2px 0 0;font:14px system-ui,sans-serif;color:#1e40af">Jan Novák</p></div>
+          </div>
+        </section>
+
+        <section style="display:flex;flex-direction:column;gap:12px">
+          <div style="display:flex;align-items:center;justify-content:space-between">
+            <div style="display:flex;align-items:baseline;gap:12px"><h2 style="margin:0;font:600 16px system-ui,sans-serif;color:#0f172a">Poplatky</h2><span style="font:14px system-ui,sans-serif;color:#64748b">17 850,00 Kč měsíčně · 15 350,00 pevné · 2 500,00 zálohy</span></div>
+            <span style="border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:6px;padding:6px 14px;font:500 13px system-ui,sans-serif">Přidat poplatek</span>
+          </div>
+          <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;overflow:hidden">
+            <table style="width:100%;border-collapse:collapse;font:14px system-ui,sans-serif;text-align:left">
+              <thead><tr style="background:#f8fafc;color:#475569;border-bottom:1px solid #e2e8f0">
+                <th style="padding:10px 18px;font-weight:500">Poplatek</th><th style="padding:10px 18px;font-weight:500">Typ</th><th style="padding:10px 18px;font-weight:500;text-align:right">Částka</th><th style="padding:10px 18px;font-weight:500">Platnost</th><th style="padding:10px 18px;font-weight:500">Stav</th><th style="padding:10px 18px;font-weight:500;text-align:right">Akce</th>
+              </tr></thead>
+              <tbody>
+                <tr style="border-bottom:1px solid #f1f5f9;background:#fffbeb">
+                  <td style="padding:12px 18px;color:#0f172a;font-weight:500">Nájemné</td>
+                  <td style="padding:12px 18px;color:#64748b">Pevná platba</td>
+                  <td style="padding:12px 18px;text-align:right;color:#0f172a">15 000,00 Kč</td>
+                  <td style="padding:12px 18px;color:#64748b">ze smlouvy</td>
+                  <td style="padding:12px 18px"><span style="display:inline-flex;border-radius:9999px;padding:2px 10px;font:500 12px system-ui,sans-serif;background:#fef3c7;color:#92400e">Bez verze poplatku</span></td>
+                  <td style="padding:12px 18px;text-align:right;color:#1d4ed8;font-weight:500">Nastavit</td>
+                </tr>
+                <tr style="border-bottom:1px solid #f1f5f9">
+                  <td style="padding:12px 18px;color:#0f172a;font-weight:500">Vodné a stočné</td><td style="padding:12px 18px;color:#64748b">Záloha</td><td style="padding:12px 18px;text-align:right;color:#0f172a">500,00 Kč</td><td style="padding:12px 18px;color:#64748b">od 7. 8. 2026</td><td style="padding:12px 18px"><span style="display:inline-flex;border-radius:9999px;padding:2px 10px;font:500 12px system-ui,sans-serif;background:#d1fae5;color:#065f46">Aktuální</span></td><td style="padding:12px 18px;text-align:right;color:#334155">Upravit · Ukončit</td>
+                </tr>
+                <tr style="border-bottom:1px solid #f1f5f9">
+                  <td style="padding:12px 18px;color:#0f172a;font-weight:500">Elektřina</td><td style="padding:12px 18px;color:#64748b">Záloha</td><td style="padding:12px 18px;text-align:right;color:#0f172a">2 000,00 Kč</td><td style="padding:12px 18px;color:#64748b">od 7. 8. 2026</td><td style="padding:12px 18px"><span style="display:inline-flex;border-radius:9999px;padding:2px 10px;font:500 12px system-ui,sans-serif;background:#d1fae5;color:#065f46">Aktuální</span></td><td style="padding:12px 18px;text-align:right;color:#334155">Upravit · Ukončit</td>
+                </tr>
+                <tr style="border-bottom:1px solid #f1f5f9">
+                  <td style="padding:12px 18px;color:#0f172a;font-weight:500">Úklid</td><td style="padding:12px 18px;color:#64748b">Pevná platba</td><td style="padding:12px 18px;text-align:right;color:#0f172a">200,00 Kč</td><td style="padding:12px 18px;color:#64748b">od 7. 8. 2026</td><td style="padding:12px 18px"><span style="display:inline-flex;border-radius:9999px;padding:2px 10px;font:500 12px system-ui,sans-serif;background:#d1fae5;color:#065f46">Aktuální</span></td><td style="padding:12px 18px;text-align:right;color:#334155">Upravit · Ukončit</td>
+                </tr>
+                <tr>
+                  <td style="padding:12px 18px;color:#0f172a;font-weight:500">Internet</td><td style="padding:12px 18px;color:#64748b">Pevná platba</td><td style="padding:12px 18px;text-align:right;color:#0f172a">150,00 Kč</td><td style="padding:12px 18px;color:#64748b">od 7. 8. 2026</td><td style="padding:12px 18px"><span style="display:inline-flex;border-radius:9999px;padding:2px 10px;font:500 12px system-ui,sans-serif;background:#d1fae5;color:#065f46">Aktuální</span></td><td style="padding:12px 18px;text-align:right;color:#334155">Upravit · Ukončit</td>
+                </tr>
+              </tbody>
+            </table>
+            <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 18px;border-top:1px solid #e2e8f0;background:#f8fafc"><span style="font:13px system-ui,sans-serif;color:#64748b">Historické verze poplatků jsou skryté</span><span style="font:500 13px system-ui,sans-serif;color:#1d4ed8">Zobrazit historii</span></div>
+          </div>
+        </section>
+
+        <section style="display:flex;flex-direction:column;gap:12px">
+          <div style="display:flex;align-items:center;justify-content:space-between">
+            <div style="display:flex;align-items:baseline;gap:12px"><h2 style="margin:0;font:600 16px system-ui,sans-serif;color:#0f172a">Kauce</h2><span style="font:14px system-ui,sans-serif;color:#64748b">Drženo 30 000,00 Kč z požadovaných 30 000,00 Kč</span></div>
+            <span style="background:#1d4ed8;color:#fff;border-radius:6px;padding:6px 14px;font:500 13px system-ui,sans-serif">Zapsat pohyb</span>
+          </div>
+          <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;padding:18px">
+            <div style="display:flex;height:8px;border-radius:9999px;overflow:hidden;background:#f1f5f9"><div style="flex:1;background:#1d4ed8"></div></div>
+            <div style="display:flex;gap:28px;margin-top:14px;font:13px system-ui,sans-serif">
+              <span style="color:#64748b">Přijato <span style="color:#0f172a;font-weight:600">30 000,00 Kč</span></span>
+              <span style="color:#64748b">Sraženo <span style="color:#0f172a;font-weight:600">0,00 Kč</span></span>
+              <span style="color:#64748b">Vráceno <span style="color:#0f172a;font-weight:600">0,00 Kč</span></span>
+              <span style="color:#64748b">Drženo <span style="color:#0f172a;font-weight:600">30 000,00 Kč</span></span>
+            </div>
+          </div>
+          <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;overflow:hidden">
+            <table style="width:100%;border-collapse:collapse;font:14px system-ui,sans-serif;text-align:left">
+              <thead><tr style="background:#f8fafc;color:#475569;border-bottom:1px solid #e2e8f0"><th style="padding:10px 18px;font-weight:500">Datum</th><th style="padding:10px 18px;font-weight:500">Pohyb</th><th style="padding:10px 18px;font-weight:500;text-align:right">Částka</th><th style="padding:10px 18px;font-weight:500">Důvod</th><th style="padding:10px 18px;font-weight:500;text-align:right">Akce</th></tr></thead>
+              <tbody><tr><td style="padding:12px 18px;color:#0f172a">7. 8. 2026</td><td style="padding:12px 18px;color:#0f172a;font-weight:500">Přijetí</td><td style="padding:12px 18px;text-align:right;color:#0f172a">+30 000,00 Kč</td><td style="padding:12px 18px;color:#64748b">—</td><td style="padding:12px 18px;text-align:right;color:#334155">Stornovat</td></tr></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section style="display:flex;flex-direction:column;gap:12px">
+          <h2 style="margin:0;font:600 16px system-ui,sans-serif;color:#0f172a">Nájemníci</h2>
+          <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;display:flex;align-items:center;justify-content:space-between;padding:14px 18px">
+            <span style="font:500 14px system-ui,sans-serif;color:#1e40af">Jan Novák</span>
+            <span style="display:inline-flex;border-radius:9999px;padding:2px 10px;font:500 12px system-ui,sans-serif;background:#d1fae5;color:#065f46">Hlavní kontakt</span>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+</div>
+</div>
+</div>
+
+<div class="dv-opt" id="1c">
+<div class="dv-olabel"><a class="dv-oid" href="#1c">1c</a>Současný stav — rekonstrukce podle <code>ContractDetailPage.tsx</code>, pro srovnání.</div>
+<div class="dv-card" style="width:1400px">
+<div style="display:flex;min-height:1000px;background:#f8fafc">
+  <aside style="width:256px;flex:none;display:flex;flex-direction:column;border-right:1px solid #e2e8f0;background:#fff">
+    <div style="border-bottom:1px solid #e2e8f0;padding:16px 24px;display:flex;align-items:center;gap:8px;font:600 18px/1.4 system-ui,sans-serif;color:#0f172a"><span style="display:inline-flex;width:28px;height:28px;flex:none;align-items:center;justify-content:center;background:linear-gradient(135deg,#60a5fa,#1d4ed8);border-radius:7px;transform:rotate(45deg)"><span style="transform:rotate(-45deg);color:#fff;font:700 13px system-ui,sans-serif">R</span></span>Rentierio</div>
+    <nav style="display:flex;flex-direction:column;gap:4px;padding:16px">
+      <span style="padding:8px 12px;border-radius:6px;font:500 14px system-ui,sans-serif;background:#eff6ff;color:#1e40af">Přehled</span>
+      <span style="padding:8px 12px;border-radius:6px;font:500 14px system-ui,sans-serif;color:#334155">Nemovitosti</span>
+      <span style="padding:8px 12px;border-radius:6px;font:500 14px system-ui,sans-serif;color:#334155">Nájemníci</span>
+      <span style="padding:8px 12px;border-radius:6px;font:500 14px system-ui,sans-serif;background:#eff6ff;color:#1e40af">Smlouvy</span>
+      <span style="display:flex;padding:8px 12px;font:400 14px system-ui,sans-serif;color:#94a3b8"><span style="flex:1">Platby</span><span style="font-size:12px">Připravujeme</span></span>
+      <span style="display:flex;padding:8px 12px;font:400 14px system-ui,sans-serif;color:#94a3b8"><span style="flex:1">Odečty měřidel</span><span style="font-size:12px">Připravujeme</span></span>
+      <span style="display:flex;padding:8px 12px;font:400 14px system-ui,sans-serif;color:#94a3b8"><span style="flex:1">Vyúčtování</span><span style="font-size:12px">Připravujeme</span></span>
+      <span style="display:flex;padding:8px 12px;font:400 14px system-ui,sans-serif;color:#94a3b8"><span style="flex:1">Dokumenty</span><span style="font-size:12px">Připravujeme</span></span>
+    </nav>
+  </aside>
+  <div style="flex:1;display:flex;flex-direction:column;min-width:0">
+    <header style="display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 24px;border-bottom:1px solid #e2e8f0;background:#fff">
+      <p style="margin:0;font:500 14px system-ui,sans-serif;color:#64748b">Vývojová verze</p>
+      <div style="display:flex;align-items:center;gap:12px">
+        <div style="width:32px;height:32px;border-radius:9999px;background:#dbeafe;color:#1e40af;display:flex;align-items:center;justify-content:center;font:600 14px system-ui,sans-serif">V</div>
+        <div style="font:14px/1.25 system-ui,sans-serif"><p style="margin:0;font-weight:500;color:#0f172a">vlastnik@example.com</p><p style="margin:0;color:#64748b">Moje pronájmy · Vlastník</p></div>
+        <span style="border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:6px;padding:8px 16px;font:500 14px system-ui,sans-serif">Odhlásit se</span>
+      </div>
+    </header>
+    <main style="flex:1;padding:24px;display:flex;flex-direction:column;gap:24px">
+      <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:16px">
+        <h1 style="margin:0;font:600 24px/1.2 system-ui,sans-serif;letter-spacing:-.01em;color:#0f172a">Ukázková 108 · Byt 1</h1>
+        <div style="display:flex;align-items:center;gap:12px">
+          <span style="display:inline-flex;border-radius:9999px;padding:2px 10px;font:500 12px system-ui,sans-serif;background:#d1fae5;color:#065f46">Aktivní</span>
+          <span style="border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:6px;padding:8px 16px;font:500 14px system-ui,sans-serif">Upravit</span>
+          <span style="border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:6px;padding:8px 16px;font:500 14px system-ui,sans-serif">Ukončit</span>
+        </div>
+      </div>
+      <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05);padding:24px;display:grid;grid-template-columns:1fr 1fr;gap:16px">
+        <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Stav smlouvy</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">Potvrzená</p></div>
+        <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Doba nájmu</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">7. 8. 2026 – 7. 8. 2027</p></div>
+        <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Měsíční nájemné</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">15 000,00 Kč</p></div>
+        <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Vratná kauce</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">30 000,00 Kč</p></div>
+        <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Den splatnosti</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">15. den v měsíci</p></div>
+      </div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px"><h2 style="margin:0;font:600 18px system-ui,sans-serif;color:#0f172a">Poplatky</h2><span style="border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:6px;padding:8px 16px;font:500 14px system-ui,sans-serif">Přidat poplatek</span></div>
+      <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05);padding:24px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px">
+        <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Pevné poplatky</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">15 350,00 Kč</p></div>
+        <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Zálohy k vyúčtování</p><p style="margin:0;font:14px system-ui,sans-serif;color:#0f172a">2 500,00 Kč</p></div>
+        <div><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Aktuálně celkem měsíčně</p><p style="margin:0;font:600 14px system-ui,sans-serif;color:#0f172a">17 850,00 Kč</p></div>
+        <p style="margin:0;grid-column:span 3;font:12px system-ui,sans-serif;color:#64748b">Zahrnuje smluvní nájemné 15 000,00 Kč ze smlouvy, protože poplatek „Nájemné“ nemá pro dnešní den žádnou platnou verzi.</p>
+      </div>
+      <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05);padding:24px;display:flex;flex-direction:column;gap:12px">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px"><div style="display:flex;align-items:center;gap:8px"><span style="font:500 14px system-ui,sans-serif;color:#0f172a">Vodné a stočné</span><span style="display:inline-flex;border-radius:9999px;padding:2px 10px;font:500 12px system-ui,sans-serif;background:#d1fae5;color:#065f46">Zálohová platba</span></div><div style="display:flex;gap:8px"><span style="padding:8px 16px;font:500 14px system-ui,sans-serif;color:#334155">Upravit</span><span style="padding:8px 16px;font:500 14px system-ui,sans-serif;color:#334155">Ukončit</span></div></div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font:14px system-ui,sans-serif;color:#334155"><span>500,00 Kč · 7. 8. 2026 – neurčito · splatnost 15. · záloha</span><span style="display:inline-flex;border-radius:9999px;padding:2px 10px;font:500 12px system-ui,sans-serif;background:#d1fae5;color:#065f46">Aktuální</span></div>
+      </div>
+      <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05);padding:24px;display:flex;flex-direction:column;gap:12px">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px"><div style="display:flex;align-items:center;gap:8px"><span style="font:500 14px system-ui,sans-serif;color:#0f172a">Elektřina</span><span style="display:inline-flex;border-radius:9999px;padding:2px 10px;font:500 12px system-ui,sans-serif;background:#d1fae5;color:#065f46">Zálohová platba</span></div><div style="display:flex;gap:8px"><span style="padding:8px 16px;font:500 14px system-ui,sans-serif;color:#334155">Upravit</span><span style="padding:8px 16px;font:500 14px system-ui,sans-serif;color:#334155">Ukončit</span></div></div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font:14px system-ui,sans-serif;color:#334155"><span>2 000,00 Kč · 7. 8. 2026 – neurčito · splatnost 15. · záloha</span><span style="display:inline-flex;border-radius:9999px;padding:2px 10px;font:500 12px system-ui,sans-serif;background:#d1fae5;color:#065f46">Aktuální</span></div>
+      </div>
+      <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05);padding:24px;display:flex;flex-direction:column;gap:12px">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px"><div style="display:flex;align-items:center;gap:8px"><span style="font:500 14px system-ui,sans-serif;color:#0f172a">Úklid</span><span style="display:inline-flex;border-radius:9999px;padding:2px 10px;font:500 12px system-ui,sans-serif;background:#f1f5f9;color:#334155">Pevná platba</span></div><div style="display:flex;gap:8px"><span style="padding:8px 16px;font:500 14px system-ui,sans-serif;color:#334155">Upravit</span><span style="padding:8px 16px;font:500 14px system-ui,sans-serif;color:#334155">Ukončit</span></div></div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font:14px system-ui,sans-serif;color:#334155"><span>200,00 Kč · 7. 8. 2026 – neurčito · splatnost 15. · pevná platba</span><span style="display:inline-flex;border-radius:9999px;padding:2px 10px;font:500 12px system-ui,sans-serif;background:#d1fae5;color:#065f46">Aktuální</span></div>
+      </div>
+      <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05);padding:24px;display:flex;flex-direction:column;gap:12px">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px"><div style="display:flex;align-items:center;gap:8px"><span style="font:500 14px system-ui,sans-serif;color:#0f172a">Internet</span><span style="display:inline-flex;border-radius:9999px;padding:2px 10px;font:500 12px system-ui,sans-serif;background:#f1f5f9;color:#334155">Pevná platba</span></div><div style="display:flex;gap:8px"><span style="padding:8px 16px;font:500 14px system-ui,sans-serif;color:#334155">Upravit</span><span style="padding:8px 16px;font:500 14px system-ui,sans-serif;color:#334155">Ukončit</span></div></div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font:14px system-ui,sans-serif;color:#334155"><span>150,00 Kč · 7. 8. 2026 – neurčito · splatnost 15. · pevná platba</span><span style="display:inline-flex;border-radius:9999px;padding:2px 10px;font:500 12px system-ui,sans-serif;background:#d1fae5;color:#065f46">Aktuální</span></div>
+      </div>
+      <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:16px">
+        <div><h2 style="margin:0;font:600 18px system-ui,sans-serif;color:#0f172a">Kauce</h2><p style="margin:0;font:14px system-ui,sans-serif;color:#64748b">Smluvní požadavek a skutečně evidované peníze jsou vedeny odděleně.</p></div>
+        <span style="background:#1d4ed8;color:#fff;border-radius:6px;padding:8px 16px;font:500 14px system-ui,sans-serif">Zapsat pohyb</span>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px">
+        <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;padding:24px"><p style="margin:0;font:500 12px system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#64748b">Požadováno</p><p style="margin:4px 0 0;font:600 18px system-ui,sans-serif;color:#0f172a">30 000,00 Kč</p></div>
+        <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;padding:24px"><p style="margin:0;font:500 12px system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#64748b">Přijato</p><p style="margin:4px 0 0;font:600 18px system-ui,sans-serif;color:#0f172a">30 000,00 Kč</p></div>
+        <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;padding:24px"><p style="margin:0;font:500 12px system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#64748b">Sraženo</p><p style="margin:4px 0 0;font:600 18px system-ui,sans-serif;color:#0f172a">0,00 Kč</p></div>
+        <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;padding:24px"><p style="margin:0;font:500 12px system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#64748b">Vráceno</p><p style="margin:4px 0 0;font:600 18px system-ui,sans-serif;color:#0f172a">0,00 Kč</p></div>
+        <div style="border:1px solid #bfdbfe;background:#eff6ff;border-radius:8px;padding:24px"><p style="margin:0;font:500 12px system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#64748b">Aktuálně drženo</p><p style="margin:4px 0 0;font:600 18px system-ui,sans-serif;color:#0f172a">30 000,00 Kč</p></div>
+      </div>
+      <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;overflow:hidden">
+        <table style="width:100%;border-collapse:collapse;font:14px system-ui,sans-serif;text-align:left">
+          <thead><tr style="background:#f8fafc;color:#475569;border-bottom:1px solid #e2e8f0"><th style="padding:12px 16px;font-weight:500">Datum</th><th style="padding:12px 16px;font-weight:500">Pohyb</th><th style="padding:12px 16px;font-weight:500">Částka</th><th style="padding:12px 16px;font-weight:500">Důvod</th><th style="padding:12px 16px"></th></tr></thead>
+          <tbody><tr><td style="padding:12px 16px;color:#0f172a">7. 8. 2026</td><td style="padding:12px 16px;font-weight:500;color:#0f172a">Přijetí</td><td style="padding:12px 16px;color:#0f172a">+30 000,00 Kč</td><td style="padding:12px 16px;color:#475569">—</td><td style="padding:12px 16px;text-align:right"><span style="border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:6px;padding:8px 16px;font:500 14px system-ui,sans-serif">Stornovat</span></td></tr></tbody>
+        </table>
+      </div>
+      <h2 style="margin:0;font:600 18px system-ui,sans-serif;color:#0f172a">Nájemníci</h2>
+      <div style="border:1px solid #e2e8f0;background:#fff;border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.05);padding:24px;display:flex;align-items:center;justify-content:space-between;gap:12px">
+        <span style="font:500 14px system-ui,sans-serif;color:#1e40af">Jan Novák</span>
+        <span style="display:inline-flex;border-radius:9999px;padding:2px 10px;font:500 12px system-ui,sans-serif;background:#d1fae5;color:#065f46">Hlavní kontakt</span>
+      </div>
+    </main>
+  </div>
+</div>
+</div>
+</div>
+
+</div>
+<p class="dv-next">Zkuste dál: „rozveď <a class="dv-oid" href="#1a">1a</a> — jak vypadá záložka Poplatky“ · „v <a class="dv-oid" href="#1b">1b</a> chci sekce sbalitelné“ · „ukaž, jak to vypadá na mobilu“</p>
+</section>
+</x-dc>
+</body>
+</html>
