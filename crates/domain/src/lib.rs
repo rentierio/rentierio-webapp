@@ -21,7 +21,6 @@
 //! keeps it framework-free.
 
 pub mod crypto;
-pub mod deposit;
 pub mod email;
 pub mod person;
 pub mod property;

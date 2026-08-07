@@ -605,8 +605,6 @@ pub enum UpdateContractError {
     UnitMismatch,
     #[error("contract period conflicts with another contract on this unit")]
     PeriodConflict,
-    #[error("contract currency cannot change after deposit activity")]
-    DepositCurrencyLocked,
     #[error(transparent)]
     Database(#[from] sqlx::Error),
 }
@@ -692,8 +690,6 @@ pub async fn update(
     .map_err(|err| {
         if is_period_conflict(&err) {
             UpdateContractError::PeriodConflict
-        } else if matches!(&err, sqlx::Error::Database(db) if db.constraint() == Some("rental_contracts_deposit_currency_immutable")) {
-            UpdateContractError::DepositCurrencyLocked
         } else {
             UpdateContractError::Database(err)
         }

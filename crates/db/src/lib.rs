@@ -16,7 +16,6 @@ use sqlx::postgres::PgPoolOptions;
 
 pub use sqlx::{Error, PgPool};
 
-pub mod deposits;
 pub mod magic_links;
 pub mod memberships;
 pub mod people;
