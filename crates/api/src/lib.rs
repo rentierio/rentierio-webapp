@@ -6,10 +6,12 @@
 
 pub mod auth;
 pub mod config;
+pub mod deposits;
 pub mod error;
 pub mod people;
 pub mod properties;
 pub mod rate_limit;
+pub mod recurring_charges;
 pub mod rental_contracts;
 pub mod routes;
 pub mod secret;
@@ -27,9 +29,11 @@ use tower_http::trace::{DefaultOnFailure, DefaultOnResponse, TraceLayer};
 use tracing::Level;
 
 use auth::routes as auth_routes;
+use deposits::routes as deposit_routes;
 use people::routes as people_routes;
 use properties::routes as properties_routes;
 use rate_limit::AuthGovernorConfig;
+use recurring_charges::routes as recurring_charges_routes;
 use rental_contracts::routes as rental_contracts_routes;
 use state::AppState;
 
@@ -134,6 +138,27 @@ pub fn build_router(state: AppState, auth_governor_config: Arc<AuthGovernorConfi
         .route(
             "/rental-contracts/:contract_id/terminate",
             post(rental_contracts_routes::terminate_contract),
+        )
+        .route(
+            "/rental-contracts/:contract_id/deposit",
+            get(deposit_routes::get_ledger).post(deposit_routes::create_transaction),
+        );
+
+    // Recurring charges (Phase 2, PR 2.2) — always nested under their
+    // parent contract; see `recurring_charges`'s module doc comment.
+    let recurring_charges_router = Router::new()
+        .route(
+            "/rental-contracts/:contract_id/recurring-charges",
+            get(recurring_charges_routes::list_recurring_charges)
+                .post(recurring_charges_routes::create_recurring_charge),
+        )
+        .route(
+            "/rental-contracts/:contract_id/recurring-charges/:charge_id/supersede",
+            post(recurring_charges_routes::supersede_recurring_charge),
+        )
+        .route(
+            "/rental-contracts/:contract_id/recurring-charges/:charge_id/end",
+            post(recurring_charges_routes::end_recurring_charge),
         );
 
     Router::new()
@@ -143,6 +168,7 @@ pub fn build_router(state: AppState, auth_governor_config: Arc<AuthGovernorConfi
         .merge(properties_router)
         .merge(people_router)
         .merge(rental_contracts_router)
+        .merge(recurring_charges_router)
         .fallback(routes::not_found)
         .with_state(state)
         // Layers are applied outermost-last: `SetRequestIdLayer` must see

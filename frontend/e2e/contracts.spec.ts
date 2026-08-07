@@ -41,6 +41,20 @@ function yesterdayIso(): string {
   return `${year}-${month}-${day}`;
 }
 
+/** A recurring charge's supersession requires the new version's validFrom
+ * to be strictly after the version it replaces (see
+ * `domain::recurring_charge::validate_supersession`) — a test that creates
+ * a charge effective from today and then edits it needs a date strictly
+ * later than today for that edit. */
+function tomorrowIso(): string {
+  const tomorrow = new Date();
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  const year = tomorrow.getFullYear();
+  const month = String(tomorrow.getMonth() + 1).padStart(2, "0");
+  const day = String(tomorrow.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
 /** The main nav lives in the always-visible desktop sidebar, but behind a
  * disclosure toggle on a mobile viewport — clicking it first only when
  * it's actually present lets every helper below work unmodified in both
@@ -163,7 +177,12 @@ test.describe("rental contracts", () => {
 
     // Redirected to the new contract's own detail page.
     await page.getByRole("heading", { name: "Dům Testovací · Byt 1" }).waitFor({ timeout: 10_000 });
-    await expect(page.getByText("15 000,00 Kč")).toBeVisible();
+    // Scoped to the "Měsíční nájemné" field specifically: with no
+    // recurring charges yet, the Poplatky section's own totals now show
+    // this same 15 000,00 Kč too, as the contractual-rent fallback.
+    await expect(
+      page.getByText("Měsíční nájemné", { exact: true }).locator("xpath=following-sibling::p[1]"),
+    ).toHaveText("15 000,00 Kč");
     await expect(page.getByRole("link", { name: "Jan Novák" })).toBeVisible();
     await expect(page.getByText("Hlavní kontakt")).toBeVisible();
 
@@ -390,5 +409,103 @@ test.describe("rental contracts", () => {
   test("visiting /app/contracts while unauthenticated redirects to /login", async ({ page }) => {
     await page.goto("/app/contracts");
     await expect(page).toHaveURL(/\/login$/);
+  });
+
+  test("adds, edits, and ends recurring charges, preserving history and totals", async ({ page }) => {
+    const email = uniqueTestEmail("contracts-recurring-charges");
+    await provisionUser(email, "E2E Recurring Charges Workspace");
+    await loginViaMagicLink(page, email);
+
+    await createPropertyWithUnit(page, "Dům Poplatky", "Byt 1");
+    await openUnitDetail(page, "Byt 1");
+    await page.getByRole("link", { name: "Sjednat smlouvu" }).click();
+    await fillNewTenantStep(page, "Petra", "Malá");
+    // Starts today so both charges below are immediately effective —
+    // otherwise the "currently effective" totals would show zero until
+    // that future date arrives.
+    await fillPeriodStep(page, todayIso(), { indefinite: true });
+    await fillFinancialStepAndReview(page, "10000");
+    await page.getByRole("button", { name: "Uložit smlouvu" }).click();
+    await page.getByRole("heading", { name: "Dům Poplatky · Byt 1" }).waitFor({ timeout: 10_000 });
+
+    await page.getByRole("heading", { name: "Poplatky", exact: true }).waitFor();
+    await expect(page.getByText("Zatím žádné poplatky")).toBeVisible();
+
+    // A settleable charge (water, participates in settlement).
+    await page.getByRole("button", { name: "Přidat poplatek" }).click();
+    const createWaterDialog = page.getByRole("dialog", { name: "Přidat poplatek" });
+    await createWaterDialog.waitFor();
+    await createWaterDialog.getByLabel("Kategorie poplatku").selectOption("water");
+    await createWaterDialog.getByLabel("Částka (Kč)").fill("650");
+    await createWaterDialog.getByLabel("Platí od").fill(todayIso());
+    await createWaterDialog.getByLabel(/zálohou/).check();
+    await createWaterDialog.getByRole("button", { name: "Přidat poplatek" }).click();
+    await createWaterDialog.waitFor({ state: "hidden" });
+
+    // A fixed charge (waste, not settled).
+    await page.getByRole("button", { name: "Přidat poplatek" }).click();
+    const createWasteDialog = page.getByRole("dialog", { name: "Přidat poplatek" });
+    await createWasteDialog.waitFor();
+    await createWasteDialog.getByLabel("Kategorie poplatku").selectOption("waste");
+    await createWasteDialog.getByLabel("Částka (Kč)").fill("300");
+    await createWasteDialog.getByLabel("Platí od").fill(todayIso());
+    await createWasteDialog.getByRole("button", { name: "Přidat poplatek" }).click();
+    await createWasteDialog.waitFor({ state: "hidden" });
+
+    // Each label is immediately followed by its own amount in the same
+    // <div> — scoping this way (with an exact match, since Playwright's
+    // text matcher is substring by default) means a fixed/settleable
+    // swap actually fails the assertion instead of just relocating a
+    // string that would still be present, just under the other label.
+    // The contract has no `rent`-category charge, so its own 10 000 Kč
+    // monthly rent (see fillFinancialStepAndReview below) is the fixed
+    // total's contractual-rent fallback, alongside the 300 Kč waste
+    // charge: fixed 10 300 Kč, settleable 650 Kč, total 10 950 Kč.
+    const fixedAmount = page
+      .getByText("Pevné poplatky", { exact: true })
+      .locator("xpath=following-sibling::p[1]");
+    const settleableAmount = page
+      .getByText("Zálohy k vyúčtování", { exact: true })
+      .locator("xpath=following-sibling::p[1]");
+    const totalAmount = page
+      .getByText("Aktuálně celkem měsíčně", { exact: true })
+      .locator("xpath=following-sibling::p[1]");
+    await expect(fixedAmount).toHaveText("10 300,00 Kč");
+    await expect(settleableAmount).toHaveText("650,00 Kč");
+    await expect(totalAmount).toHaveText("10 950,00 Kč");
+
+    // Edit (supersede) the water charge going forward.
+    const waterCard = page.locator("li", { hasText: "Vodné a stočné" });
+    await waterCard.getByRole("button", { name: "Upravit" }).click();
+    const supersedeDialog = page.getByRole("dialog", { name: "Upravit poplatek: Vodné a stočné" });
+    await supersedeDialog.waitFor();
+    await supersedeDialog.getByLabel("Částka (Kč)").fill("700");
+    await supersedeDialog.getByLabel("Platí od").fill(tomorrowIso());
+    await supersedeDialog.getByRole("button", { name: "Uložit změny" }).click();
+    await supersedeDialog.waitFor({ state: "hidden" });
+
+    // The old version stays visible in history; the new one is scheduled
+    // to start tomorrow, so it isn't "Aktuální" yet.
+    await expect(waterCard.getByText(/650,00 Kč ·/)).toBeVisible();
+    await expect(waterCard.getByText(/700,00 Kč ·/)).toBeVisible();
+    await expect(waterCard.getByText("Historie")).toBeVisible();
+
+    // End the fixed (waste) charge with no replacement.
+    const wasteCard = page.locator("li", { hasText: "Odpad" });
+    await wasteCard.getByRole("button", { name: "Ukončit" }).click();
+    const endDialog = page.getByRole("dialog", { name: "Ukončit poplatek: Odpad?" });
+    await endDialog.waitFor();
+    await endDialog.getByLabel("Platí do").fill(todayIso());
+    await endDialog.getByRole("button", { name: "Ukončit poplatek" }).click();
+    await endDialog.waitFor({ state: "hidden" });
+
+    await expect(wasteCard.getByRole("button", { name: "Upravit" })).not.toBeVisible();
+    await expect(wasteCard.getByRole("button", { name: "Ukončit" })).not.toBeVisible();
+
+    // Reload and verify persistence.
+    await page.reload();
+    await page.getByRole("heading", { name: "Poplatky", exact: true }).waitFor();
+    await expect(waterCard.getByText("Historie")).toBeVisible();
+    await expect(wasteCard.getByRole("button", { name: "Upravit" })).not.toBeVisible();
   });
 });

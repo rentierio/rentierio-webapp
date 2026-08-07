@@ -298,16 +298,23 @@ Points worth knowing when touching this code:
 
 ## Recurring charges
 
-The third tenant-management domain slice, and so far only its `domain`
-type and schema (`.agents/roadmap.md`'s PR 2.1) — see
-`crates/domain/src/recurring_charge.rs` and the `recurring_charges`
-migration. There is no repository, API, or UI yet; that starts with PR
-2.2. Points worth knowing when touching this code:
+The third tenant-management domain slice — `domain`/schema
+(`.agents/roadmap.md`'s PR 2.1), repository/API (PR 2.2), and the
+contract-level management UI (PR 2.3) — see
+`crates/domain/src/recurring_charge.rs`, the `recurring_charges`
+migrations, `crates/db/src/recurring_charges.rs`,
+`crates/api/src/recurring_charges/`, and
+`frontend/src/components/recurringCharges/`. There is still no
+monthly-obligation engine; that is a later, focused PR. Points worth
+knowing when touching this code:
 
 - **Linked to a contract, not a unit or a person.** A `RecurringCharge`
-  carries only a `contract_id`, resolved and workspace-checked by the
-  `db` layer once a repository exists — the same pattern
-  `NewRentalContract::unit_id` uses today.
+  carries only a `contract_id`, resolved and workspace-checked by
+  `db::recurring_charges` — the same pattern `NewRentalContract::unit_id`
+  uses, and every HTTP handler in `recurring_charges::routes` resolves
+  the parent contract through a workspace-scoped lookup first, the same
+  pattern `rental_contracts::routes::list_contracts_for_unit` uses for
+  its parent unit.
 - **Single source of truth for base rent.** `rental_contracts
   .monthly_rent_amount_minor` stays the contractual rent as agreed at
   signing; the effective `rent`-category charge
@@ -321,12 +328,58 @@ migration. There is no repository, API, or UI yet; that starts with PR
   `recurring_charges_custom_label_matches_category` check constraint
   backs up the same rule `domain::recurring_charge
   ::validate_new_recurring_charge` enforces.
-- **No cross-version overlap prevention yet.** Unlike
-  `rental_contracts_no_overlapping_occupancy`, this PR's migration does
-  not stop two versions of "the same charge" (same contract, category,
-  and custom label) from having overlapping `valid_from..=valid_to`
-  ranges — that is PR 2.2's job, once a repository actually creates and
-  supersedes versions.
+- **Non-overlapping effective periods per charge definition is a
+  database constraint, not just an application check.**
+  `recurring_charges_no_overlapping_effective_period` is a PostgreSQL
+  exclusion constraint (`btree_gist`, mirroring
+  `rental_contracts_no_overlapping_occupancy`'s shape) over
+  `(contract_id, category, COALESCE(lower(custom_label), ''), daterange(
+  valid_from, valid_to, '[]'))` — the `COALESCE` matters because two
+  `NULL` `custom_label`s (every non-custom category's shape) compare as
+  unrelated to a bare exclusion constraint, which would otherwise let
+  two `water` charges on the same contract overlap unchecked; `lower()`
+  means `"Parking"` and `"parking"` are also treated as the same
+  definition, not two independent ones.
+- **"Update" never overwrites a version in place.** There is no
+  `PATCH` on a single charge; `db::recurring_charges::supersede` (the
+  HTTP `POST .../:charge_id/supersede` action) locks the currently open
+  version (`valid_to IS NULL`), verifies the new terms'
+  `validFrom` is strictly after it
+  (`domain::recurring_charge::validate_supersession`), then closes the
+  old version and inserts a new one carrying the same identity
+  (`contract_id`/category/`custom_label`), both inside one transaction.
+  `db::recurring_charges::end` (`POST .../:charge_id/end`) closes the
+  currently open version with no replacement. Both reject a version
+  that isn't currently open (`SupersedeChargeError`/
+  `EndChargeError::InvalidTransition`) — only the open version of a
+  charge definition can be changed going forward.
+- **`create` and `supersede` check the contract's status and currency,
+  not just its existence** — both insert a brand-new row, via a shared
+  `lock_and_check_contract` helper that locks the contract row `FOR
+  SHARE` *before* locking any `recurring_charges` row (the same
+  contract-then-charge order in both, so no combination of contract and
+  charge operations can deadlock on opposite lock orders). A
+  `cancelled` contract is rejected (`ContractCancelled`) — its tenancy
+  never started, so it can never owe a charge, which the
+  `(contract_id, workspace_id)` foreign key alone can't express. A
+  currency mismatch, or (for `create` only) a `validFrom` before the
+  contract's own `startsOn`, is rejected as a `Validation` error via
+  `domain::recurring_charge::validate_charge_currency_matches_contract`/
+  `validate_new_charge_starts_on_or_after_contract`. `end` never needs
+  any of this — it only closes an existing version, never creates one.
+  A `confirmed` or `terminated` contract can still receive charges via
+  `create`/`supersede`.
+- **The frontend groups a contract's flat charge list into one card per
+  definition** (`components/recurringCharges/chargeCategoryOptions.ts`'s
+  `groupChargesByDefinition`, keyed by category + lower-cased custom
+  label, mirroring the exclusion constraint's own normalization). Each
+  group shows every version (open or closed) so "keep inactive
+  historical versions visible" (`.agents/roadmap.md`'s PR 2.3) holds
+  without a toggle; only the one version with `validTo === null` (if
+  any) gets "Upravit"/"Ukončit" actions, since that is the only target
+  `supersede`/`end` ever accept. There is deliberately no currency
+  field on the create/edit forms — a charge's currency is always its
+  contract's own, so the frontend fills it in rather than asking.
 
 ## What not to build yet
 

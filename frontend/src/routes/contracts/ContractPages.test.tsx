@@ -9,9 +9,11 @@ import {
   mockFetchRoutesByMethod,
 } from "@/test/authMocks";
 import { renderApp } from "@/test/renderApp";
+import { todayIsoDate } from "@/lib/date";
 
 const CONTRACT_ID = "aaaaaaaa-2222-4222-8222-222222222222";
 const PERSON_ID = "77777777-7777-4777-8777-777777777777";
+const CHARGE_ID = "cccccccc-1111-4111-8111-111111111111";
 
 function contractSummary(overrides: Record<string, unknown> = {}) {
   return {
@@ -45,6 +47,37 @@ function contractSummary(overrides: Record<string, unknown> = {}) {
     updatedAt: "2027-01-01T00:00:00Z",
     ...overrides,
   };
+}
+
+// `validFrom` is fixed safely in the past (with no `validTo`) so this
+// fixture reads as "currently effective" regardless of the real date the
+// test suite happens to run on — mirroring `contractSummary`'s own use of
+// fixed dates rather than the real `todayIsoDate()`.
+function recurringChargeSummary(overrides: Record<string, unknown> = {}) {
+  return {
+    id: CHARGE_ID,
+    contractId: CONTRACT_ID,
+    category: "water",
+    customLabel: null,
+    amountMinor: 65_000,
+    currencyCode: "CZK",
+    validFrom: "2020-01-01",
+    validTo: null,
+    dueDay: 15,
+    participatesInSettlement: true,
+    createdAt: "2020-01-01T00:00:00Z",
+    updatedAt: "2020-01-01T00:00:00Z",
+    ...overrides,
+  };
+}
+
+// The totals card renders each label immediately followed by its own
+// amount in the same `<div>` — scoping this way (rather than an unscoped
+// `getByText(amount)`) means a fixed/settleable swap bug actually fails
+// the assertion instead of just relocating a string that's still present
+// somewhere else on the page.
+function amountFollowing(labelText: string): string | null {
+  return screen.getByText(labelText, { exact: true }).nextElementSibling?.textContent ?? null;
 }
 
 function baseAuthHandlers() {
@@ -391,6 +424,370 @@ describe("ContractDetailPage", () => {
     expect(
       screen.queryByText("terminatedOn must not be before the contract's start date."),
     ).not.toBeInTheDocument();
+  });
+
+  it("shows an empty state when a contract has no recurring charges yet", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: { GET: () => jsonResponse(contractSummary()) },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
+        GET: () => jsonResponse({ charges: [] }),
+      },
+    });
+
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+    await screen.findByRole("heading", { name: "Poplatky" });
+
+    expect(await screen.findByText("Zatím žádné poplatky")).toBeInTheDocument();
+  });
+
+  it("splits the currently effective total into fixed and settleable amounts", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: { GET: () => jsonResponse(contractSummary()) },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
+        GET: () =>
+          jsonResponse({
+            charges: [
+              // An effective `rent` charge is included so this test only
+              // exercises the fixed/settleable split, not the contractual
+              // rent fallback — see the dedicated fallback test below.
+              recurringChargeSummary({
+                id: "cccccccc-0000-4000-8000-000000000000",
+                category: "rent",
+                amountMinor: 1_000_000,
+                participatesInSettlement: false,
+              }),
+              recurringChargeSummary({
+                id: "cccccccc-1111-4111-8111-111111111111",
+                category: "waste",
+                amountMinor: 500_000,
+                participatesInSettlement: false,
+              }),
+              recurringChargeSummary({
+                id: "cccccccc-2222-4222-8222-222222222222",
+                category: "water",
+                amountMinor: 65_000,
+                participatesInSettlement: true,
+              }),
+            ],
+          }),
+      },
+    });
+
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+    await screen.findByRole("heading", { name: "Poplatky" });
+
+    await screen.findByText("15 650,00 Kč");
+    expect(amountFollowing("Pevné poplatky")).toBe("15 000,00 Kč");
+    expect(amountFollowing("Zálohy k vyúčtování")).toBe("650,00 Kč");
+    expect(amountFollowing("Aktuálně celkem měsíčně")).toBe("15 650,00 Kč");
+    // Both the rent and waste groups are fixed.
+    expect(screen.getAllByText("Pevná platba")).toHaveLength(2);
+    expect(screen.getByText("Zálohová platba")).toBeInTheDocument();
+  });
+
+  it("falls back to the contract's own rent when no rent charge is effective, even with no charges at all", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: { GET: () => jsonResponse(contractSummary()) },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
+        GET: () => jsonResponse({ charges: [] }),
+      },
+    });
+
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+    await screen.findByRole("heading", { name: "Poplatky" });
+
+    // contractSummary()'s default monthlyRentAmountMinor is 1_450_000 —
+    // the fallback total must still show it even though the charge list
+    // is empty and renders the "Zatím žádné poplatky" empty state. It
+    // shows up three times: the contract card's own "Měsíční nájemné"
+    // field, and the fallback-driven "Pevné poplatky" and "Aktuálně
+    // celkem měsíčně" totals (settleableTotal is 0, so the grand total
+    // equals the fixed one here).
+    expect(await screen.findByText("Zatím žádné poplatky")).toBeInTheDocument();
+    expect(screen.getAllByText("14 500,00 Kč")).toHaveLength(3);
+    expect(
+      screen.getByText(/Zahrnuje smluvní nájemné 14 500,00 Kč ze smlouvy/),
+    ).toBeInTheDocument();
+  });
+
+  it("hides create/supersede actions on a cancelled contract, but still allows ending an open charge", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: {
+        GET: () => jsonResponse(contractSummary({ status: "cancelled", temporalState: "cancelled" })),
+      },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
+        GET: () => jsonResponse({ charges: [recurringChargeSummary()] }),
+      },
+    });
+
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+    await screen.findByText("Vodné a stočné", { selector: "span" });
+
+    // A cancelled contract can never receive a new charge — `create` and
+    // `supersede` both reject it outright — but `end` stays allowed
+    // (closing out a charge that predates a since-cancelled contract).
+    expect(screen.queryByRole("button", { name: "Přidat poplatek" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Upravit" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Ukončit" })).toBeInTheDocument();
+  });
+
+  it("shows a zero total for a contract that already ended, even with an open-ended charge", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: {
+        GET: () =>
+          jsonResponse(
+            contractSummary({
+              status: "terminated",
+              temporalState: "terminated",
+              startsOn: "2020-01-01",
+              terminatedOn: "2020-06-30",
+            }),
+          ),
+      },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
+        // validFrom "2020-01-01", validTo null — "effective by date" forever
+        // if the contract's own temporal state weren't consulted too.
+        GET: () => jsonResponse({ charges: [recurringChargeSummary()] }),
+      },
+    });
+
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+    await screen.findByRole("heading", { name: "Poplatky" });
+
+    expect(amountFollowing("Aktuálně celkem měsíčně")).toBe("0,00 Kč");
+    expect(
+      screen.getByText("Smlouva aktuálně neprobíhá, poplatky se momentálně neúčtují."),
+    ).toBeInTheDocument();
+  });
+
+  it("keeps a charge's settlement classification visible after it has been ended", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: { GET: () => jsonResponse(contractSummary()) },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
+        GET: () =>
+          jsonResponse({
+            charges: [recurringChargeSummary({ participatesInSettlement: true, validTo: "2020-06-30" })],
+          }),
+      },
+    });
+
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+    await screen.findByText("Vodné a stočné", { selector: "span" });
+
+    // No open version remains, so `openVersion` is undefined — the badge
+    // must still reflect the ended version's own participatesInSettlement
+    // rather than defaulting to "Pevná platba".
+    expect(screen.getByText("Zálohová platba")).toBeInTheDocument();
+    expect(screen.queryByText("Pevná platba")).not.toBeInTheDocument();
+  });
+
+  it("defaults the supersede dialog to today, not the old version's own start, for a long-running charge", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: { GET: () => jsonResponse(contractSummary()) },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
+        GET: () => jsonResponse({ charges: [recurringChargeSummary({ validFrom: "2020-01-01" })] }),
+      },
+    });
+    const user = userEvent.setup();
+
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+    await screen.findByText("Vodné a stočné", { selector: "span" });
+
+    await user.click(screen.getByRole("button", { name: "Upravit" }));
+    const dialog = await screen.findByRole("dialog", { name: "Upravit poplatek: Vodné a stočné" });
+
+    // Defaulting to validFrom + 1 day (2020-01-02) would retroactively
+    // backdate nearly the entire history the moment a user accepts the
+    // default — today is the only genuinely forward-looking choice here.
+    expect(within(dialog).getByLabelText("Platí od")).toHaveValue(todayIsoDate());
+  });
+
+  it("adds a new recurring charge through the dialog", async () => {
+    let createBody: Record<string, unknown> | undefined;
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: { GET: () => jsonResponse(contractSummary()) },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
+        GET: () => jsonResponse({ charges: [] }),
+        POST: (init) => {
+          createBody = init?.body ? (JSON.parse(init.body as string) as Record<string, unknown>) : undefined;
+          return jsonResponse(recurringChargeSummary(), 201);
+        },
+      },
+    });
+    const user = userEvent.setup();
+
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+    await screen.findByText("Zatím žádné poplatky");
+
+    await user.click(screen.getByRole("button", { name: "Přidat poplatek" }));
+    const dialog = await screen.findByRole("dialog", { name: "Přidat poplatek" });
+    await user.selectOptions(within(dialog).getByLabelText("Kategorie poplatku"), "water");
+    await user.type(within(dialog).getByLabelText("Částka (Kč)"), "650");
+    fireEvent.change(within(dialog).getByLabelText("Platí od"), { target: { value: "2027-01-01" } });
+    await user.click(within(dialog).getByRole("button", { name: "Přidat poplatek" }));
+
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Přidat poplatek" })).not.toBeInTheDocument(),
+    );
+    expect(createBody).toMatchObject({
+      category: "water",
+      customLabel: null,
+      amountMinor: 65_000,
+      currencyCode: "CZK",
+      validFrom: "2027-01-01",
+    });
+  });
+
+  it("surfaces a Czech message when a new charge's validFrom precedes the contract's start", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: { GET: () => jsonResponse(contractSummary()) },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
+        GET: () => jsonResponse({ charges: [] }),
+        POST: () =>
+          jsonResponse(
+            {
+              error: {
+                code: "validation_failed",
+                message: "invalid",
+                details: {
+                  fields: [
+                    {
+                      field: "validFrom",
+                      code: "before_contract_start",
+                      message: "validFrom must not be before the contract's startsOn.",
+                    },
+                  ],
+                },
+              },
+            },
+            400,
+          ),
+      },
+    });
+    const user = userEvent.setup();
+
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+    await screen.findByText("Zatím žádné poplatky");
+
+    await user.click(screen.getByRole("button", { name: "Přidat poplatek" }));
+    const dialog = await screen.findByRole("dialog", { name: "Přidat poplatek" });
+    await user.selectOptions(within(dialog).getByLabelText("Kategorie poplatku"), "water");
+    await user.type(within(dialog).getByLabelText("Částka (Kč)"), "650");
+    fireEvent.change(within(dialog).getByLabelText("Platí od"), { target: { value: "2026-01-01" } });
+    await user.click(within(dialog).getByRole("button", { name: "Přidat poplatek" }));
+
+    expect(
+      await within(dialog).findByText("Datum nesmí předcházet datu zahájení nájmu."),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("validFrom must not be before the contract's startsOn."),
+    ).not.toBeInTheDocument();
+  });
+
+  it("supersedes a charge's open version, keeping the closed one visible in history", async () => {
+    let charges: Record<string, unknown>[] = [recurringChargeSummary()];
+    let supersedeBody: Record<string, unknown> | undefined;
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: { GET: () => jsonResponse(contractSummary()) },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
+        GET: () => jsonResponse({ charges }),
+      },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges/${CHARGE_ID}/supersede`]: {
+        POST: (init) => {
+          supersedeBody = init?.body ? (JSON.parse(init.body as string) as Record<string, unknown>) : undefined;
+          const previous = recurringChargeSummary({ validTo: "2027-01-31" });
+          const current = recurringChargeSummary({
+            id: "cccccccc-2222-4222-8222-222222222222",
+            amountMinor: 70_000,
+            validFrom: "2027-02-01",
+            validTo: null,
+          });
+          charges = [previous, current];
+          return jsonResponse({ previous, current });
+        },
+      },
+    });
+    const user = userEvent.setup();
+
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+    // Scoped to a <span>: the "Přidat poplatek" dialog (always mounted,
+    // just closed) has its own "Vodné a stočné" text in a hidden <option>,
+    // which an unscoped query would ambiguously also match.
+    await screen.findByText("Vodné a stočné", { selector: "span" });
+
+    await user.click(screen.getByRole("button", { name: "Upravit" }));
+    const dialog = await screen.findByRole("dialog", { name: "Upravit poplatek: Vodné a stočné" });
+    await user.clear(within(dialog).getByLabelText("Částka (Kč)"));
+    await user.type(within(dialog).getByLabelText("Částka (Kč)"), "700");
+    fireEvent.change(within(dialog).getByLabelText("Platí od"), { target: { value: "2027-02-01" } });
+    await user.click(within(dialog).getByRole("button", { name: "Uložit změny" }));
+
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Upravit poplatek: Vodné a stočné" })).not.toBeInTheDocument(),
+    );
+    expect(supersedeBody).toMatchObject({ amountMinor: 70_000, validFrom: "2027-02-01" });
+    // Matched with the " ·" delimiter that follows the amount in a version
+    // row (unlike the totals card's bare "650,00 Kč", which the closed
+    // version still contributes to since it remains effective today).
+    expect(await screen.findByText(/700,00 Kč ·/)).toBeInTheDocument();
+    expect(screen.getByText(/650,00 Kč ·/)).toBeInTheDocument();
+    expect(screen.getByText("Historie")).toBeInTheDocument();
+  });
+
+  it("ends a charge's open version with no replacement", async () => {
+    let charges: Record<string, unknown>[] = [recurringChargeSummary()];
+    let endBody: Record<string, unknown> | undefined;
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: { GET: () => jsonResponse(contractSummary()) },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
+        GET: () => jsonResponse({ charges }),
+      },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges/${CHARGE_ID}/end`]: {
+        POST: (init) => {
+          endBody = init?.body ? (JSON.parse(init.body as string) as Record<string, unknown>) : undefined;
+          const ended = recurringChargeSummary({ validTo: "2027-06-30" });
+          charges = [ended];
+          return jsonResponse(ended);
+        },
+      },
+    });
+    const user = userEvent.setup();
+
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+    // Scoped to a <span>: the "Přidat poplatek" dialog (always mounted,
+    // just closed) has its own "Vodné a stočné" text in a hidden <option>,
+    // which an unscoped query would ambiguously also match.
+    await screen.findByText("Vodné a stočné", { selector: "span" });
+
+    // Scoped to the charge's own card: the contract detail page's header
+    // also has an "Ukončit" button (terminating the contract itself), so a
+    // page-wide query would be ambiguous.
+    const chargeCard = screen
+      .getByText("Vodné a stočné", { selector: "span" })
+      .closest("li") as HTMLElement;
+    await user.click(within(chargeCard).getByRole("button", { name: "Ukončit" }));
+    const dialog = await screen.findByRole("dialog", { name: "Ukončit poplatek: Vodné a stočné?" });
+    fireEvent.change(within(dialog).getByLabelText("Platí do"), { target: { value: "2027-06-30" } });
+    await user.click(within(dialog).getByRole("button", { name: "Ukončit poplatek" }));
+
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Ukončit poplatek: Vodné a stočné?" })).not.toBeInTheDocument(),
+    );
+    expect(endBody).toEqual({ validTo: "2027-06-30" });
+    // No open version remains, so there is nothing left to act on.
+    expect(within(chargeCard).queryByRole("button", { name: "Upravit" })).not.toBeInTheDocument();
+    expect(within(chargeCard).queryByRole("button", { name: "Ukončit" })).not.toBeInTheDocument();
   });
 });
 
