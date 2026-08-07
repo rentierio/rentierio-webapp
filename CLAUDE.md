@@ -268,6 +268,20 @@ its initial implementation:
   `monthlyRentAmountMinor`, `currencyCode`, `paymentDueDay`) — a
   metadata-only edit (note, contract number, deposit) leaves them alone.
   Both run in the same transaction as the status/field change.
+- **Creating, superseding, or ending a recurring charge clears the
+  obligations its old coverage computed, from the earliest affected month
+  onward** — the same rule as the previous bullet, since a charge's own
+  coverage changing invalidates already-generated rows just as much as a
+  contract-level change does (a Codex review on PR #74 caught this gap
+  for `end` specifically; `create`/`supersede` need the identical fix for
+  the same reason). `create` deletes from the new charge's own
+  `validFrom` month onward (it cannot affect an earlier month);
+  `supersede` deletes from the new version's `validFrom` month onward
+  (the version being replaced keeps its old terms, unchanged, for every
+  earlier month); `end` deletes from `endingValidTo`'s month onward (that
+  month needs re-proration to the now-shorter coverage, and may need a
+  new rent-fallback row for the newly uncovered days). All three run the
+  delete in the same transaction as their own insert/update.
 - **Partial months are prorated by calendar days relative to the full
   month**, in integer minor units, round-half-up on ties
   (`domain::monthly_obligation::prorate`) — never a float. A charge

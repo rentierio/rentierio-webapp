@@ -459,6 +459,18 @@ this code:
   calculation reads (`starts_on`, `ends_on`,
   `monthly_rent_amount_minor`, `currency_code`, `payment_due_day`) —
   never on a metadata-only edit.
+- **`recurring_charges::create`/`supersede`/`end` clear obligations their
+  own change invalidates, the same way** — a charge's coverage changing
+  is just as invalidating as a contract-level change, and generation
+  still never refreshes a row on its own. `create` deletes from the new
+  charge's own `validFrom` month onward (nothing earlier can be affected
+  by a charge that didn't exist yet); `supersede` deletes from the new
+  version's `validFrom` month onward (the version it replaces keeps its
+  terms, unchanged, for every earlier month); `end` deletes from
+  `ending_valid_to`'s month onward (re-proration plus a possible new
+  rent-fallback row for the newly uncovered days). A Codex review on
+  PR #74 caught this gap for `end`; `create`/`supersede` got the same fix
+  proactively rather than leaving the identical hole two functions over.
 - **A `period` is bounded to a fixed year range**
   (`domain::monthly_obligation::MIN_PERIOD_YEAR`/`MAX_PERIOD_YEAR`, 1900
   to 2200), on top of the "first of a month" check. `chrono::NaiveDate`'s

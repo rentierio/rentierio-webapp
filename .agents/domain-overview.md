@@ -234,6 +234,16 @@ used to show — see "Resolved questions" below.
   `monthlyRentAmountMinor`, `currencyCode`, `paymentDueDay`) actually
   changes — never on a metadata-only edit, which would defeat the point
   of on-demand generation being sticky until something relevant changes.
+- **The same question, for a recurring charge's own coverage changing
+  instead of the contract's terms.** Resolved identically:
+  `db::recurring_charges::create`/`supersede`/`end` each delete every
+  obligation for the contract from the earliest month their change could
+  affect — `create`/`supersede` from the new/superseding version's
+  `validFrom` month onward (an earlier month's terms are unchanged),
+  `end` from `endingValidTo`'s month onward. A Codex review on PR #74
+  caught the gap for `end` specifically; the identical fix was applied to
+  `create`/`supersede` for the same underlying reason rather than leaving
+  them with the same unaddressed hole.
 
 ## Deliberately open questions
 
