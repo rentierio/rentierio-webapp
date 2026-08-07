@@ -361,6 +361,48 @@ test.describe("rental contracts", () => {
     await expect(page.getByText("Jednotka je volná")).toBeVisible();
   });
 
+  test("closes a terminated contract's deposit with a reasoned deduction", async ({ page }) => {
+    const email = uniqueTestEmail("contracts-deposit-close");
+    await provisionUser(email, "E2E Deposit Closing Workspace");
+    await loginViaMagicLink(page, email);
+
+    await createPropertyWithUnit(page, "Dům Uzavření kauce", "Byt 1");
+    await openUnitDetail(page, "Byt 1");
+    await page.getByRole("link", { name: "Sjednat smlouvu" }).click();
+    await fillNewTenantStep(page, "Pavla", "Kauční");
+    await fillPeriodStep(page, "2020-01-01", { indefinite: true });
+    await fillFinancialStepAndReview(page, "12000", "15", "29000");
+    await page.getByRole("button", { name: "Uložit smlouvu" }).click();
+    await page.getByRole("heading", { name: "Dům Uzavření kauce · Byt 1" }).waitFor({ timeout: 10_000 });
+
+    await page.getByRole("button", { name: "Zapsat pohyb" }).click();
+    const entryDialog = page.getByRole("dialog", { name: "Zapsat pohyb kauce" });
+    await entryDialog.getByLabel("Částka").fill("29000");
+    await entryDialog.getByRole("button", { name: "Uložit pohyb" }).click();
+    await entryDialog.waitFor({ state: "hidden" });
+
+    await page.getByRole("button", { name: "Ukončit" }).click();
+    const terminateDialog = page.getByRole("dialog", { name: "Ukončit smlouvu?" });
+    await terminateDialog.getByLabel("Datum ukončení nájmu").fill(yesterdayIso());
+    await terminateDialog.getByRole("button", { name: "Ukončit smlouvu" }).click();
+    await expect(page.getByRole("button", { name: "Uzavřít kauci" })).toBeVisible();
+
+    await page.getByRole("button", { name: "Uzavřít kauci" }).click();
+    const closingDialog = page.getByRole("dialog", { name: "Uzavřít kauci" });
+    await closingDialog.getByRole("button", { name: "Přidat srážku" }).click();
+    await closingDialog.getByLabel("Částka srážky 1").fill("500");
+    await closingDialog.getByLabel("Důvod srážky 1").fill("Poškozený zámek");
+    await closingDialog.getByRole("button", { name: "Potvrdit uzavření" }).click();
+    await closingDialog.waitFor({ state: "hidden" });
+
+    const heldAmount = page
+      .getByText("Aktuálně drženo", { exact: true })
+      .locator("xpath=following-sibling::p[1]");
+    await expect(heldAmount).toHaveText("0,00 Kč");
+    await expect(page.getByText("Poškozený zámek")).toBeVisible();
+    await expect(page.getByText("Součást uzavření kauce").first()).toBeVisible();
+  });
+
   test("a contract terminated ahead of a future date still shows as current occupancy", async ({
     page,
   }) => {
