@@ -50,7 +50,7 @@ export function DepositTransactionDialog({ open, onClose, onSubmit, isPending, e
       <TextareaInput label={reasonRequired ? "Důvod (povinný)" : "Poznámka"} value={reason} onChange={(event) => setReason(event.target.value)} />
     </div>
     {errorMessage ? <div className="mt-3"><Alert tone="warning">{errorMessage}</Alert></div> : null}
-    <div className="mt-6 flex justify-end gap-3"><Button variant="secondary" onClick={onClose} disabled={isPending}>Zrušit</Button>
+    <div className="mt-6 flex justify-end gap-3"><Button type="button" variant="secondary" onClick={onClose} disabled={isPending}>Zrušit</Button>
       <Button type="submit" disabled={!valid || isPending}>{isPending ? "Ukládáme…" : "Uložit pohyb"}</Button></div>
     </form>
   </Dialog>;

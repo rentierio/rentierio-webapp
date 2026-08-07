@@ -212,6 +212,28 @@ describe("ContractDetailPage", () => {
     await waitFor(() => expect(capturedBody).toMatchObject({ kind: "receipt", amountMinor: 2_900_000, occurredOn: "2027-01-02" }));
   });
 
+  it("dismisses a valid deposit entry without submitting it", async () => {
+    let postCalls = 0;
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: { GET: () => jsonResponse(contractSummary()) },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/deposit-transactions`]: {
+        GET: () => jsonResponse({ requiredAmountMinor: 2_900_000, heldAmountMinor: 0, currencyCode: "CZK", transactions: [] }),
+        POST: () => { postCalls += 1; return jsonResponse({}, 201); },
+      },
+    });
+    const user = userEvent.setup();
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+    await screen.findByRole("heading", { name: "Kauce" });
+    await user.click(screen.getByRole("button", { name: "Zapsat pohyb" }));
+    const dialog = await screen.findByRole("dialog", { name: "Zapsat pohyb kauce" });
+    await user.type(within(dialog).getByLabelText("Částka"), "29000");
+    await user.click(within(dialog).getByRole("button", { name: "Zrušit" }));
+
+    expect(screen.queryByRole("dialog", { name: "Zapsat pohyb kauce" })).not.toBeInTheDocument();
+    expect(postCalls).toBe(0);
+  });
+
   it("excludes reversed transactions from category totals and explains the audit link", async () => {
     fetchSpy = mockFetchRoutesByMethod({
       ...baseAuthHandlers(),
