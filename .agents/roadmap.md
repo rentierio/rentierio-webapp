@@ -264,7 +264,7 @@ was split into smaller implementation units.
 
 ## Phase 4 — Security deposits
 
-### PR 4.1 — Deposit ledger backend
+### PR 4.1 — Deposit ledger backend (done)
 
 - Add deposit transactions linked to a rental contract.
 - Support receipt, increase, partial return, final return, deduction, reversal,
