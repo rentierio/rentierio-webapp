@@ -97,6 +97,8 @@ export function ContractDetailPage() {
   const isConfirmed = contract.status === "confirmed";
   const canCancel = contract.temporalState === "upcoming";
   const today = todayIsoDate();
+  const depositClosingEnd = contract.status === "terminated" ? contract.terminatedOn : contract.endsOn;
+  const canCloseDeposit = depositClosingEnd !== null && depositClosingEnd < today;
 
   return (
     <div className="flex flex-col gap-6">
@@ -185,7 +187,12 @@ export function ContractDetailPage() {
 
       <RecurringChargesSection contract={contract} />
 
-      <DepositLedgerSection contractId={contractId} canRecord={contract.status !== "cancelled"} />
+      <DepositLedgerSection
+        contractId={contractId}
+        canRecord={contract.status !== "cancelled"}
+        canClose={canCloseDeposit}
+        closingEarliestDate={depositClosingEnd ?? today}
+      />
 
       <ObligationTimelineSection
         contractId={contractId}

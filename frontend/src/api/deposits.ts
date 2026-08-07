@@ -15,6 +15,7 @@ export interface DepositTransaction {
   occurredOn: string;
   reason: string | null;
   reversesTransactionId: string | null;
+  closingId: string | null;
   createdAt: string;
 }
 
@@ -33,6 +34,27 @@ export interface DepositTransactionInput {
   reversesTransactionId: string | null;
 }
 
+export interface DepositClosingDeductionInput {
+  amountMinor: number;
+  reason: string;
+}
+
+export interface DepositClosingInput {
+  occurredOn: string;
+  deductions: DepositClosingDeductionInput[];
+}
+
+export interface DepositClosing {
+  id: string;
+  contractId: string;
+  occurredOn: string;
+  heldAmountBeforeMinor: number;
+  deductedAmountMinor: number;
+  returnedAmountMinor: number;
+  transactions: DepositTransaction[];
+  createdAt: string;
+}
+
 export const depositKeys = {
   ledger: (contractId: string) => ["depositLedger", contractId] as const,
 };
@@ -43,6 +65,12 @@ export function fetchDepositLedger(fetcher: AuthenticatedFetch, contractId: stri
 
 export function createDepositTransaction(fetcher: AuthenticatedFetch, contractId: string, input: DepositTransactionInput) {
   return requestJson<DepositTransaction>(fetcher, `/rental-contracts/${contractId}/deposit-transactions`, {
+    method: "POST", body: JSON.stringify(input),
+  });
+}
+
+export function closeDeposit(fetcher: AuthenticatedFetch, contractId: string, input: DepositClosingInput) {
+  return requestJson<DepositClosing>(fetcher, `/rental-contracts/${contractId}/deposit-close`, {
     method: "POST", body: JSON.stringify(input),
   });
 }

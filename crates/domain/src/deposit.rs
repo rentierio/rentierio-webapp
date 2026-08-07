@@ -12,6 +12,7 @@ use crate::rental_contract::MAX_AMOUNT_MINOR;
 use crate::validation::{push_optional, FieldError};
 
 pub const REASON_MAX_LEN: usize = 2000;
+pub const MAX_CLOSING_DEDUCTIONS: usize = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -78,6 +79,35 @@ pub struct ValidatedDepositTransaction {
     pub occurred_on: NaiveDate,
     pub reason: Option<String>,
     pub reverses_transaction_id: Option<Uuid>,
+}
+
+/// One reasoned amount retained from a deposit during a guided closing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewDepositDeduction {
+    pub amount_minor: i64,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedDepositDeduction {
+    pub amount_minor: i64,
+    pub reason: String,
+}
+
+/// An atomic closing: optional deductions followed by a final return of the
+/// remaining held amount. The database binds every generated movement to one
+/// immutable closing ID so future handover or settlement documents have a
+/// stable relation target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewDepositClosing {
+    pub occurred_on: NaiveDate,
+    pub deductions: Vec<NewDepositDeduction>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedDepositClosing {
+    pub occurred_on: NaiveDate,
+    pub deductions: Vec<ValidatedDepositDeduction>,
 }
 
 pub fn validate_new_deposit_transaction(
@@ -151,6 +181,66 @@ pub fn validate_new_deposit_transaction(
     })
 }
 
+pub fn validate_new_deposit_closing(
+    input: NewDepositClosing,
+) -> Result<ValidatedDepositClosing, Vec<FieldError>> {
+    let mut errors = Vec::new();
+    if input.deductions.len() > MAX_CLOSING_DEDUCTIONS {
+        errors.push(FieldError::new(
+            "deductions",
+            "too_many",
+            "Too many deductions in one deposit closing.",
+        ));
+    }
+
+    let deductions = input
+        .deductions
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, deduction)| {
+            let amount_is_valid =
+                deduction.amount_minor > 0 && deduction.amount_minor <= MAX_AMOUNT_MINOR;
+            if !amount_is_valid {
+                errors.push(FieldError::new(
+                    format!("deductions[{index}].amountMinor"),
+                    "invalid_amount",
+                    "A deposit deduction amount must be positive and within range.",
+                ));
+            }
+            let reason = push_optional(
+                &mut errors,
+                &format!("deductions[{index}].reason"),
+                Some(deduction.reason.as_str()),
+                REASON_MAX_LEN,
+            )
+            .unwrap_or(None);
+            let reason = match reason {
+                Some(reason) => reason,
+                None => {
+                    errors.push(FieldError::new(
+                        format!("deductions[{index}].reason"),
+                        "required",
+                        "A deposit deduction reason is required.",
+                    ));
+                    String::new()
+                }
+            };
+            amount_is_valid.then_some(ValidatedDepositDeduction {
+                amount_minor: deduction.amount_minor,
+                reason,
+            })
+        })
+        .collect();
+
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    Ok(ValidatedDepositClosing {
+        occurred_on: input.occurred_on,
+        deductions,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,5 +296,36 @@ mod tests {
             Some(1)
         ))
         .is_err());
+    }
+
+    #[test]
+    fn closing_normalizes_every_required_deduction_reason() {
+        let closing = validate_new_deposit_closing(NewDepositClosing {
+            occurred_on: NaiveDate::from_ymd_opt(2026, 8, 7).unwrap(),
+            deductions: vec![NewDepositDeduction {
+                amount_minor: 500,
+                reason: "  Repair to kitchen door  ".into(),
+            }],
+        })
+        .unwrap();
+        assert_eq!(closing.deductions[0].reason, "Repair to kitchen door");
+    }
+
+    #[test]
+    fn closing_rejects_a_missing_reason_or_non_positive_deduction() {
+        let invalid = NewDepositClosing {
+            occurred_on: NaiveDate::from_ymd_opt(2026, 8, 7).unwrap(),
+            deductions: vec![NewDepositDeduction {
+                amount_minor: 0,
+                reason: "  ".into(),
+            }],
+        };
+        let errors = validate_new_deposit_closing(invalid).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|error| error.field == "deductions[0].amountMinor"));
+        assert!(errors
+            .iter()
+            .any(|error| error.field == "deductions[0].reason"));
     }
 }
