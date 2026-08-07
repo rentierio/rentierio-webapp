@@ -371,6 +371,19 @@ its initial implementation:
   its status before inserting. A `confirmed` or `terminated` contract can
   still receive a new adjustment (e.g. one backfilled for a date before
   termination).
+- **Cancelling a contract deletes every adjustment already recorded
+  against it**, in the same transaction as the status change. An
+  adjustment's `effectiveOn` only has a lower bound (the contract's own
+  `startsOn`, not "today" — see below), so one can already exist against
+  a still-upcoming contract before it is ever cancelled; without this,
+  `create`'s refusal above would have no path left to clear it, the same
+  gap `rental_contracts::cancel` already closes for `monthly_obligations`
+  (see "Monthly obligations" above) and for the same reason: a cancelled
+  tenancy never started, so it can never still appear to owe one. This
+  does not extend to `terminate`/`update`: a terminated or edited
+  contract's tenancy did actually happen (at least in part), so its
+  existing adjustments remain valid history, unlike a cancelled
+  contract's.
 - **An adjustment's `currencyCode` must match its contract's** — the same
   rule every other financial term on a tenancy already follows
   (`domain::adjustment::validate_adjustment_currency_matches_contract`,

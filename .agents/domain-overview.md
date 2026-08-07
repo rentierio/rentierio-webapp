@@ -289,6 +289,17 @@ used to show — see "Resolved questions" below.
   contract's own `startsOn`) is enforced, mirroring
   `domain::recurring_charge::validate_new_charge_starts_on_or_after_
   contract`'s reasoning for a charge's `validFrom`.
+- **What happens to adjustments already recorded against a contract that
+  is then cancelled** — the same question PR 2.4 resolved for monthly
+  obligations? Resolved the same way: `rental_contracts::cancel` deletes
+  them too, in the same transaction as the status change. Because an
+  adjustment's `effectiveOn` has no upper bound check against "today"
+  (only the lower bound above), one can already exist against a
+  still-upcoming contract before it is ever cancelled — without this fix
+  (caught by a Codex review on PR #77), a cancelled tenancy that never
+  started would still appear to owe one. `terminate`/`update` do not get
+  the same treatment: a terminated or edited contract's tenancy did
+  actually happen, so its existing adjustments remain valid history.
 
 ## Deliberately open questions
 

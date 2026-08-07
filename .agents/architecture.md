@@ -503,6 +503,15 @@ worth knowing when touching this code:
   existence/status), a `cancelled` contract rejected outright (a tenancy
   that never started can't owe an adjustment either), and the
   adjustment's `currencyCode` must match its contract's.
+- **`rental_contracts::cancel` also deletes every adjustment already
+  recorded against the contract**, in the same transaction as the status
+  change — the same treatment it already gives `monthly_obligations`.
+  Since an adjustment's `effectiveOn` only has a lower bound (below), one
+  can already exist against a still-upcoming contract before it is ever
+  cancelled; without this, the create-time rejection above would have no
+  path left to clear it. `terminate`/`update` do **not** get the same
+  treatment: a terminated or edited contract's tenancy did actually
+  happen, so its existing adjustments stay valid history.
 - **`effectiveOn` has a lower bound but deliberately no upper one.**
   Cannot be before the contract's own `startsOn`
   (`domain::adjustment::validate_effective_on_not_before_contract_start`,
