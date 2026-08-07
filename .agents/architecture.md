@@ -38,17 +38,20 @@ concerns:
   them, with no dependency beyond general-purpose crates (`serde`,
   `chrono`, `uuid`, `thiserror`) — no `axum`, no `sqlx`. `Property` and
   `Unit` (`property.rs`, `unit.rs`), `Person`/`RentalContract`/
-  `ContractParty` (`person.rs`, `rental_contract.rs`), and
-  `RecurringCharge` (`recurring_charge.rs`) are implemented
+  `ContractParty` (`person.rs`, `rental_contract.rs`),
+  `RecurringCharge` (`recurring_charge.rs`), and the monthly obligation
+  engine (`monthly_obligation.rs`) are implemented
   (status/type enums, address/floor/area validation, contract
   lifecycle-vs-temporal-state derivation, party-list validation,
-  charge-category validation and effective-date derivation);
+  charge-category validation and effective-date derivation, obligation
+  generation from a contract's charges);
   `Payment`, `MeterReading`, `Settlement`, and `Document` are still just
   the planned vocabulary in `.agents/domain-overview.md`.
 - **`db`** implements persistence for `domain` types: the connection
   pool, a readiness check, and repository implementations as they're
   added (`properties.rs`, `units.rs`, `people.rs`, `rental_contracts.rs`,
-  alongside the auth-related repositories). Schema changes are SQL
+  `recurring_charges.rs`, `monthly_obligations.rs`, alongside the
+  auth-related repositories). Schema changes are SQL
   migration files applied via `sqlx-cli` (see `task db:migrate`/
   `db:revert`/`db:new`), not code in this crate. It depends on `domain`
   and `sqlx`, and is the only crate that knows SQL exists.
@@ -304,9 +307,10 @@ contract-level management UI (PR 2.3) — see
 `crates/domain/src/recurring_charge.rs`, the `recurring_charges`
 migrations, `crates/db/src/recurring_charges.rs`,
 `crates/api/src/recurring_charges/`, and
-`frontend/src/components/recurringCharges/`. There is still no
-monthly-obligation engine; that is a later, focused PR. Points worth
-knowing when touching this code:
+`frontend/src/components/recurringCharges/`. The monthly obligation
+engine that turns effective charges into billable rows is a separate
+domain slice — see "Monthly obligations" below. Points worth knowing
+when touching this code:
 
 - **Linked to a contract, not a unit or a person.** A `RecurringCharge`
   carries only a `contract_id`, resolved and workspace-checked by
@@ -368,7 +372,11 @@ knowing when touching this code:
   `validate_new_charge_starts_on_or_after_contract`. `end` never needs
   any of this — it only closes an existing version, never creates one.
   A `confirmed` or `terminated` contract can still receive charges via
-  `create`/`supersede`.
+  `create`/`supersede`. `end` still locks the contract `FOR SHARE` first,
+  same as `create`/`supersede` — not for a status/currency check, but so
+  it can never commit a charge closure in the middle of a concurrent
+  `db::monthly_obligations::generate_for_period` call on the same
+  contract (see "Monthly obligations" below).
 - **The frontend groups a contract's flat charge list into one card per
   definition** (`components/recurringCharges/chargeCategoryOptions.ts`'s
   `groupChargesByDefinition`, keyed by category + lower-cased custom
@@ -380,6 +388,95 @@ knowing when touching this code:
   `supersede`/`end` ever accept. There is deliberately no currency
   field on the create/edit forms — a charge's currency is always its
   contract's own, so the frontend fills it in rather than asking.
+
+## Monthly obligations
+
+The fourth tenant-management domain slice — `domain`/schema/repository/
+API all landed together (`.agents/roadmap.md`'s PR 2.4) — see
+`crates/domain/src/monthly_obligation.rs`, the `monthly_obligations`
+migration, `crates/db/src/monthly_obligations.rs`, and
+`crates/api/src/monthly_obligations/`. Calculation-only for this slice:
+there is still no obligation timeline UI, payment allocation, or
+settlements — all later, focused PRs. Points worth knowing when touching
+this code:
+
+- **Generation is on-demand, never automatic.** `POST .../obligations/
+  generate` with a `period` (must be the first of a calendar month —
+  `domain::monthly_obligation::validate_period_start`) is the only way
+  obligation rows come into existence; there is no scheduled job that
+  materializes them, mirroring the "temporal state is always derived, never
+  kept in sync by a background process" rule `rental_contract`'s lifecycle
+  already established.
+- **A charge's period is bounded by the contract's own effective occupied
+  window when generating obligations**, even though a charge's own
+  `validTo` is stored unbounded past the contract (deliberately, per
+  `domain::recurring_charge::validate_new_charge_starts_on_or_after_
+  contract`'s doc comment). `domain::monthly_obligation` intersects every
+  charge's period with `starts_on..=terminated_on`/`starts_on..=ends_on` —
+  the same window `rental_contracts_no_overlapping_occupancy`'s `CASE`
+  expression already uses — before ever pricing it.
+- **Partial months are prorated by calendar days relative to the full
+  month**, integer minor units, round-half-up
+  (`domain::monthly_obligation::prorate`); a `due_day` of 29-31 clamps to
+  a short month's actual last day (`clamp_due_day`). Both were explicitly
+  deferred by the `recurring_charges` migration's `due_day` column
+  comment — this is where they get decided.
+- **The contractual-rent fallback applies per uncovered gap, not per
+  month** (`domain::monthly_obligation::rent_coverage_gaps`) — a month
+  can need more than one fallback row (e.g. two separate gaps between
+  three rent-charge versions), so `monthly_obligations` has no
+  `(contract_id, period_start)` uniqueness constraint for fallback rows
+  (`recurring_charge_id IS NULL`); only a real charge-based row is
+  constrained to one per `(recurring_charge_id, period_start)`.
+- **`generate_for_period` locks the contract row `FOR UPDATE`, not `FOR
+  SHARE`** — unlike `recurring_charges::lock_and_check_contract`. Two
+  concurrent calls for the same contract must serialize on this lock so
+  their delete-then-insert pairs (see next point) can never interleave,
+  and the exclusive lock also blocks any concurrent recurring-charge
+  create/supersede/end on this contract (each takes only a `FOR SHARE`
+  lock on it first), so the charges read during generation are a
+  consistent snapshot. Verified with a real-PostgreSQL test running two
+  `generate_for_period` calls concurrently and asserting no duplicate
+  rows.
+- **Regeneration is a delete-then-insert inside one transaction** — every
+  existing row for the requested `(contract_id, period_start)` is deleted
+  and the freshly computed set is inserted, the same "close old, insert
+  new" replace-not-mutate shape `recurring_charges::supersede` uses. This
+  is what makes calling `generate_for_period` twice for the same period
+  idempotent (same computed rows, not doubled) rather than accumulating.
+- **`rental_contracts::cancel`, `terminate`, and `update` all clear
+  obligations their change invalidates**, in the same transaction as the
+  contract change. Generation never refreshes a row on its own, so
+  something has to when a row's terms stop being true: `cancel` deletes
+  everything (a cancelled tenancy never started, so it can never still
+  appear to owe one; `generate_for_period` already refuses a cancelled
+  contract outright, so without this, a future contract's pre-generated
+  obligations — cancellation is only ever allowed before a contract's
+  `startsOn` — would have no path left to be cleared); `terminate`
+  deletes from the termination month onward (that month needs
+  re-proration to the shorter window, later months no longer exist at
+  all); `update` deletes everything whenever it changes a field the
+  calculation reads (`starts_on`, `ends_on`,
+  `monthly_rent_amount_minor`, `currency_code`, `payment_due_day`) —
+  never on a metadata-only edit.
+- **`recurring_charges::create`/`supersede`/`end` clear obligations their
+  own change invalidates, the same way** — a charge's coverage changing
+  is just as invalidating as a contract-level change, and generation
+  still never refreshes a row on its own. `create` deletes from the new
+  charge's own `validFrom` month onward (nothing earlier can be affected
+  by a charge that didn't exist yet); `supersede` deletes from the new
+  version's `validFrom` month onward (the version it replaces keeps its
+  terms, unchanged, for every earlier month); `end` deletes from
+  `ending_valid_to`'s month onward (re-proration plus a possible new
+  rent-fallback row for the newly uncovered days). A Codex review on
+  PR #74 caught this gap for `end`; `create`/`supersede` got the same fix
+  proactively rather than leaving the identical hole two functions over.
+- **A `period` is bounded to a fixed year range**
+  (`domain::monthly_obligation::MIN_PERIOD_YEAR`/`MAX_PERIOD_YEAR`, 1900
+  to 2200), on top of the "first of a month" check. `chrono::NaiveDate`'s
+  own range is roughly ±262,000 years; a `period` near either extreme
+  would otherwise reach an internal `.expect()` while computing that
+  month's end — a real, HTTP-reachable panic, not just a theoretical one.
 
 ## What not to build yet
 

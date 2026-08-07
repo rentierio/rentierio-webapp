@@ -122,6 +122,16 @@ pub enum CreateChargeError {
 /// alone can express. A `confirmed` or `terminated` contract may still
 /// receive charges (including a backfilled one covering the period
 /// before termination).
+///
+/// Also deletes every `monthly_obligations` row for this contract from
+/// the new charge's `validFrom` month onward, in the same transaction —
+/// a period in that range may already have obligations generated without
+/// this charge in the mix (e.g. a rent-fallback row this new charge now
+/// covers, or simply a different total once this charge is included), so
+/// those rows are now wrong the same way `rental_contracts::terminate`/
+/// `update` describes for a contract-level change. Earlier periods are
+/// unaffected, since this charge cannot retroactively cover a month
+/// before its own `validFrom`.
 pub async fn create(
     pool: &PgPool,
     workspace_id: Uuid,
@@ -186,6 +196,17 @@ pub async fn create(
             CreateChargeError::Database(err)
         }
     })?;
+
+    sqlx::query(
+        "DELETE FROM monthly_obligations
+         WHERE contract_id = $1 AND workspace_id = $2
+           AND period_start >= date_trunc('month', $3::date)::date",
+    )
+    .bind(charge.contract_id)
+    .bind(workspace_id)
+    .bind(charge.valid_from)
+    .execute(&mut *tx)
+    .await?;
 
     tx.commit().await?;
     Ok(created)
@@ -258,6 +279,13 @@ pub enum SupersedeChargeError {
 /// already resolved it (see `api::recurring_charges::routes
 /// ::require_contract`) before ever calling this function; the contract
 /// lock here exists only to catch cancellation/currency, not existence.
+///
+/// Also deletes every `monthly_obligations` row for this contract from
+/// `new_terms.valid_from`'s month onward, in the same transaction — any
+/// period from that month on was priced using the version being replaced
+/// and is now wrong (same reasoning as [`create`]'s doc comment). Periods
+/// before that month keep the closed version's terms unchanged, so
+/// obligations already generated for them stay correct.
 pub async fn supersede(
     pool: &PgPool,
     id: Uuid,
@@ -352,6 +380,17 @@ pub async fn supersede(
         }
     })?;
 
+    sqlx::query(
+        "DELETE FROM monthly_obligations
+         WHERE contract_id = $1 AND workspace_id = $2
+           AND period_start >= date_trunc('month', $3::date)::date",
+    )
+    .bind(contract_id)
+    .bind(workspace_id)
+    .bind(new_terms.valid_from)
+    .execute(&mut *tx)
+    .await?;
+
     tx.commit().await?;
     Ok(Some((previous, current)))
 }
@@ -377,11 +416,29 @@ pub enum EndChargeError {
 /// already-ended) version returns [`EndChargeError::InvalidTransition`].
 /// Returns `Ok(None)` if no such charge exists for this contract in this
 /// workspace. Unlike [`create`]/[`supersede`], this never checks the
-/// parent contract's status: ending a version never inserts a new row,
+/// parent contract's *status*: ending a version never inserts a new row,
 /// so there is no new financial obligation for a cancelled contract to
 /// improperly acquire — closing out a charge that predates a
 /// since-cancelled contract is exactly the kind of cleanup this action
 /// should still allow.
+///
+/// It still locks the contract `FOR SHARE` first ([`lock_and_check_contract`],
+/// result discarded — a charge row existing already guarantees its
+/// contract does too, via the composite foreign key). Without this,
+/// `end` could commit between `db::monthly_obligations::generate_for_period`
+/// reading this charge's still-open `valid_to` and that same transaction
+/// completing, letting a freshly generated obligation price a charge that
+/// closed moments earlier. The `FOR SHARE` lock blocks behind
+/// `generate_for_period`'s exclusive `FOR UPDATE` lock on the same
+/// contract, so the two can never interleave — the same contract-first
+/// lock ordering [`create`]/[`supersede`] already use.
+///
+/// Also deletes every `monthly_obligations` row for this contract from
+/// `ending_valid_to`'s month onward, in the same transaction — that month
+/// needs re-proration to the now-shorter coverage (and possibly a new
+/// rent-fallback row for the days this charge no longer covers), and
+/// every later month no longer includes this charge at all. Same
+/// reasoning as [`create`]/[`supersede`]'s doc comments.
 pub async fn end(
     pool: &PgPool,
     id: Uuid,
@@ -390,6 +447,8 @@ pub async fn end(
     ending_valid_to: NaiveDate,
 ) -> Result<Option<RecurringCharge>, EndChargeError> {
     let mut tx = pool.begin().await?;
+
+    lock_and_check_contract(&mut tx, contract_id, workspace_id).await?;
 
     let existing = sqlx::query_as::<_, RecurringCharge>(&format!(
         "SELECT {CHARGE_COLUMNS} FROM recurring_charges
@@ -422,6 +481,17 @@ pub async fn end(
     .bind(contract_id)
     .bind(workspace_id)
     .fetch_one(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "DELETE FROM monthly_obligations
+         WHERE contract_id = $1 AND workspace_id = $2
+           AND period_start >= date_trunc('month', $3::date)::date",
+    )
+    .bind(contract_id)
+    .bind(workspace_id)
+    .bind(ending_valid_to)
+    .execute(&mut *tx)
     .await?;
 
     tx.commit().await?;
@@ -1409,5 +1479,225 @@ mod tests {
         .await
         .unwrap();
         assert!(wrong_workspace.is_none());
+    }
+
+    /// A period before the new charge's `validFrom` can't be affected by
+    /// it and must survive; a period on or after it was priced without
+    /// this charge in the mix and must be cleared — the Codex-flagged gap
+    /// (PR #74) for `end` applies identically to `create`.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn create_clears_obligations_from_the_new_charges_valid_from_month_onward() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+
+        crate::monthly_obligations::generate_for_period(
+            &pool,
+            contract_id,
+            workspace_id,
+            NaiveDate::from_ymd_opt(2027, 2, 1).unwrap(),
+        )
+        .await
+        .unwrap();
+        crate::monthly_obligations::generate_for_period(
+            &pool,
+            contract_id,
+            workspace_id,
+            NaiveDate::from_ymd_opt(2027, 3, 1).unwrap(),
+        )
+        .await
+        .unwrap();
+
+        create(
+            &pool,
+            workspace_id,
+            &sample_charge(
+                contract_id,
+                "water",
+                None,
+                25_000,
+                NaiveDate::from_ymd_opt(2027, 3, 1).unwrap(),
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+
+        let remaining =
+            crate::monthly_obligations::list_for_contract(&pool, contract_id, workspace_id)
+                .await
+                .unwrap();
+        assert_eq!(
+            remaining.len(),
+            1,
+            "only February (before the new charge) should survive"
+        );
+        assert_eq!(
+            remaining[0].period_start,
+            NaiveDate::from_ymd_opt(2027, 2, 1).unwrap()
+        );
+    }
+
+    /// The version being replaced keeps its terms for periods before the
+    /// new version's `validFrom`, so obligations already generated for
+    /// those periods stay correct; periods on or after it were priced
+    /// with the old amount and must be cleared.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn supersede_clears_obligations_from_the_new_versions_valid_from_month_onward() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+        let charge = create(
+            &pool,
+            workspace_id,
+            &sample_charge(
+                contract_id,
+                "water",
+                None,
+                25_000,
+                NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+
+        crate::monthly_obligations::generate_for_period(
+            &pool,
+            contract_id,
+            workspace_id,
+            NaiveDate::from_ymd_opt(2027, 2, 1).unwrap(),
+        )
+        .await
+        .unwrap();
+        crate::monthly_obligations::generate_for_period(
+            &pool,
+            contract_id,
+            workspace_id,
+            NaiveDate::from_ymd_opt(2027, 3, 1).unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let new_terms = domain::recurring_charge::validate_new_recurring_charge_version(
+            domain::recurring_charge::NewRecurringChargeVersion {
+                amount_minor: 30_000,
+                currency_code: "CZK".to_string(),
+                valid_from: NaiveDate::from_ymd_opt(2027, 3, 1).unwrap(),
+                valid_to: None,
+                due_day: 15,
+                participates_in_settlement: true,
+            },
+        )
+        .unwrap();
+        supersede(&pool, charge.id, workspace_id, contract_id, &new_terms)
+            .await
+            .unwrap();
+
+        let remaining =
+            crate::monthly_obligations::list_for_contract(&pool, contract_id, workspace_id)
+                .await
+                .unwrap();
+        // Each period has 2 rows (the water charge plus a rent fallback,
+        // since this contract has no rent-category charge at all) — only
+        // February's pair should survive.
+        assert_eq!(remaining.len(), 2, "only February's rows should survive");
+        assert!(remaining
+            .iter()
+            .all(|o| o.period_start == NaiveDate::from_ymd_opt(2027, 2, 1).unwrap()));
+    }
+
+    /// The exact scenario the Codex review on PR #74 flagged: an
+    /// obligation generated while a charge was still open must not
+    /// survive `end` closing that charge for the same month.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn end_clears_obligations_from_the_ending_valid_tos_month_onward() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+        let charge = create(
+            &pool,
+            workspace_id,
+            &sample_charge(
+                contract_id,
+                "water",
+                None,
+                25_000,
+                NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+
+        crate::monthly_obligations::generate_for_period(
+            &pool,
+            contract_id,
+            workspace_id,
+            NaiveDate::from_ymd_opt(2027, 2, 1).unwrap(),
+        )
+        .await
+        .unwrap();
+        crate::monthly_obligations::generate_for_period(
+            &pool,
+            contract_id,
+            workspace_id,
+            NaiveDate::from_ymd_opt(2027, 3, 1).unwrap(),
+        )
+        .await
+        .unwrap();
+
+        end(
+            &pool,
+            charge.id,
+            workspace_id,
+            contract_id,
+            NaiveDate::from_ymd_opt(2027, 3, 10).unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let remaining =
+            crate::monthly_obligations::list_for_contract(&pool, contract_id, workspace_id)
+                .await
+                .unwrap();
+        // Each period has 2 rows (the water charge plus a rent fallback,
+        // since this contract has no rent-category charge at all) — only
+        // February's pair should survive.
+        assert_eq!(remaining.len(), 2, "only February's rows should survive");
+        assert!(remaining
+            .iter()
+            .all(|o| o.period_start == NaiveDate::from_ymd_opt(2027, 2, 1).unwrap()));
+
+        let regenerated = crate::monthly_obligations::generate_for_period(
+            &pool,
+            contract_id,
+            workspace_id,
+            NaiveDate::from_ymd_opt(2027, 3, 1).unwrap(),
+        )
+        .await
+        .unwrap();
+        // The water charge now covers only Mar 1-10 (prorated); the rent
+        // fallback still covers the whole month unprorated, since there's
+        // no rent charge on this contract at all regardless of water's
+        // own coverage.
+        assert_eq!(
+            regenerated.len(),
+            2,
+            "the prorated water charge plus the full-month rent fallback"
+        );
+        let water = regenerated
+            .iter()
+            .find(|o| o.recurring_charge_id == Some(charge.id))
+            .unwrap();
+        assert!(water.is_prorated);
+        let fallback = regenerated
+            .iter()
+            .find(|o| o.recurring_charge_id.is_none())
+            .unwrap();
+        assert!(!fallback.is_prorated);
     }
 }
