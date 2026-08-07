@@ -19,6 +19,7 @@ import {
   TEMPORAL_STATE_TONES,
 } from "@/components/contracts/contractOptions";
 import { TerminateContractDialog } from "@/components/contracts/TerminateContractDialog";
+import { DepositLedgerSection } from "@/components/contracts/DepositLedgerSection";
 import { formatIsoDate, todayIsoDate } from "@/lib/date";
 import { formatMoney } from "@/lib/money";
 
@@ -175,6 +176,8 @@ export function ContractDetailPage() {
           </div>
         ) : null}
       </Card>
+
+      <DepositLedgerSection contractId={contractId} />
 
       <div>
         <h2 className="text-lg font-semibold text-slate-900">Nájemníci</h2>

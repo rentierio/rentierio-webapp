@@ -243,7 +243,7 @@ was split into smaller implementation units.
 - Keep required contractual deposit separate from actual money held.
 - Out of scope: deposit UI and generated confirmations.
 
-### PR 4.2 — Deposit balance UI
+### PR 4.2 — Deposit balance UI (done)
 
 - Add contract deposit summary and transaction history.
 - Show required, received, deducted, returned, and currently held amounts.
