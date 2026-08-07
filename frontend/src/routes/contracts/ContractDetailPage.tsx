@@ -40,6 +40,9 @@ function describeActionError(error: unknown, fallback: string): string {
   if (error.code === "invalid_contract_transition") {
     return "Tuto akci nelze na aktuální stav smlouvy provést.";
   }
+  if (error.code === "contract_has_held_deposit") {
+    return "Smlouvu nelze zrušit, dokud je na ní držená kauce.";
+  }
   if (error.code === "validation_failed" && error.fields && error.fields.length > 0) {
     const terminatedOnError = error.fields.find((field) => field.field === "terminatedOn");
     if (terminatedOnError) {
