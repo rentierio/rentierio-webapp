@@ -23,6 +23,7 @@
 pub mod crypto;
 pub mod deposit;
 pub mod email;
+pub mod monthly_obligation;
 pub mod person;
 pub mod property;
 pub mod recurring_charge;
