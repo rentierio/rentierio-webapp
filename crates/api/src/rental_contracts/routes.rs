@@ -627,6 +627,13 @@ pub async fn update_contract(
                         "currencyCode cannot be changed after a deposit movement exists.",
                     )])
                 }
+                db::rental_contracts::UpdateContractError::CurrencyLockedByAdjustments => {
+                    ApiError::ValidationFailed(vec![FieldError::new(
+                        "currencyCode",
+                        "immutable_after_adjustment",
+                        "currencyCode cannot be changed after an adjustment has been recorded.",
+                    )])
+                }
                 db::rental_contracts::UpdateContractError::Database(err) => {
                     map_db_error("updating rental contract", err)
                 }

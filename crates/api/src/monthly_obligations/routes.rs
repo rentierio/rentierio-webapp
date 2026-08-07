@@ -101,8 +101,11 @@ pub struct MonthlyObligationListResponse {
 // ---------------------------------------------------------------------
 
 /// Every obligation ever generated for this contract, across every
-/// period. There is no per-period filter yet — out of scope until an
-/// actual obligation UI needs one.
+/// period. There is no per-period filter: the obligation timeline UI
+/// (`ObligationTimelineSection`) fetches the full list and filters to the
+/// selected month client-side, the same "small system" reasoning
+/// `.agents/architecture.md` documents elsewhere — a per-period filter can
+/// be added if this list ever grows large enough to need one.
 pub async fn list_monthly_obligations(
     State(state): State<AppState>,
     ctx: AuthContext,

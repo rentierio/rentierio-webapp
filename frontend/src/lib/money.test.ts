@@ -68,6 +68,21 @@ describe("formatMinorAsMoney", () => {
     expect(minor).not.toBeNull();
     expect(formatMinorAsMoney(minor as number)).toBe("1234,56");
   });
+
+  // A computed total (e.g. a month's obligations netted against its
+  // adjustments — see `lib/obligationTotals.ts`) can legitimately be
+  // negative, unlike every amount `parseMoneyToMinor` itself produces.
+  it("preserves the sign for a negative amount under one major unit", () => {
+    expect(formatMinorAsMoney(-50)).toBe("-0,50");
+  });
+
+  it("preserves the sign for a negative amount of one or more major units", () => {
+    expect(formatMinorAsMoney(-150)).toBe("-1,50");
+  });
+
+  it("formats negative zero the same as zero", () => {
+    expect(formatMinorAsMoney(-0)).toBe("0,00");
+  });
 });
 
 describe("formatMoney", () => {
@@ -81,5 +96,13 @@ describe("formatMoney", () => {
 
   it("formats an amount under 1000 with no thousands separator", () => {
     expect(formatMoney(50_000, "CZK")).toBe("500,00 Kč");
+  });
+
+  it("preserves the sign for a negative total under one major unit", () => {
+    expect(formatMoney(-50, "CZK")).toBe("-0,50 Kč");
+  });
+
+  it("preserves the sign and thousands separators for a large negative total", () => {
+    expect(formatMoney(-145_000_000, "CZK")).toBe("-1 450 000,00 Kč");
   });
 });

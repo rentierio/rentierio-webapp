@@ -610,6 +610,15 @@ pub enum UpdateContractError {
     /// the same balance.
     #[error("contract currency cannot change after deposit movements exist")]
     CurrencyLockedByDepositLedger,
+    /// An adjustment's `currencyCode` is validated against the contract's
+    /// at creation time and never revalidated afterward (see
+    /// `domain::adjustment::validate_adjustment_currency_matches_contract`),
+    /// so changing the contract's currency afterward would silently leave
+    /// an existing adjustment mismatched against it — the same risk
+    /// `CurrencyLockedByDepositLedger` already guards against for the
+    /// deposit ledger.
+    #[error("contract currency cannot change after an adjustment has been recorded")]
+    CurrencyLockedByAdjustments,
     #[error(transparent)]
     Database(#[from] sqlx::Error),
 }
@@ -697,6 +706,16 @@ pub async fn update(
         .await?;
         if has_deposit_transactions {
             return Err(UpdateContractError::CurrencyLockedByDepositLedger);
+        }
+        let has_adjustments: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM adjustments\n             WHERE contract_id = $1 AND workspace_id = $2)",
+        )
+        .bind(id)
+        .bind(workspace_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if has_adjustments {
+            return Err(UpdateContractError::CurrencyLockedByAdjustments);
         }
     }
 
@@ -844,6 +863,19 @@ pub async fn cancel(
     .await?;
 
     sqlx::query("DELETE FROM monthly_obligations WHERE contract_id = $1 AND workspace_id = $2")
+        .bind(id)
+        .bind(workspace_id)
+        .execute(&mut *tx)
+        .await?;
+
+    // An adjustment's `effectiveOn` only has a lower bound (the contract's
+    // own `startsOn`, see `domain::adjustment`'s module doc comment), so
+    // one can already exist against a still-upcoming (not yet started)
+    // contract — exactly the contract this function only ever cancels.
+    // The same "a cancelled tenancy never started, so it can never still
+    // appear to owe one" rule `monthly_obligations` above already applies
+    // here.
+    sqlx::query("DELETE FROM adjustments WHERE contract_id = $1 AND workspace_id = $2")
         .bind(id)
         .bind(workspace_id)
         .execute(&mut *tx)
@@ -1558,6 +1590,46 @@ mod tests {
         assert!(
             remaining.is_empty(),
             "a cancelled contract's tenancy never started and can never owe an obligation"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn cancel_clears_adjustments_created_ahead_of_the_contracts_start() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let unit_id = create_unit(&pool, workspace_id).await;
+        let future_start = Utc::now().date_naive() + chrono::Duration::days(60);
+        let contract = sample_contract(unit_id, future_start, None);
+        let (created, _) =
+            create_with_parties(&pool, workspace_id, &contract, &one_new_tenant_party())
+                .await
+                .unwrap();
+
+        // An adjustment's `effectiveOn` only has a lower bound (the
+        // contract's own `startsOn`), so one can already exist against a
+        // still-upcoming contract, before it is ever cancelled.
+        let adjustment =
+            domain::adjustment::validate_new_adjustment(domain::adjustment::NewAdjustment {
+                kind: domain::adjustment::AdjustmentKind::Debit,
+                amount_minor: 5_000,
+                currency_code: "CZK".to_string(),
+                effective_on: future_start,
+                reason: "Late payment fee".to_string(),
+            })
+            .unwrap();
+        crate::adjustments::create(&pool, created.id, workspace_id, &adjustment)
+            .await
+            .unwrap();
+
+        cancel(&pool, created.id, workspace_id).await.unwrap();
+
+        let remaining = crate::adjustments::list_for_contract(&pool, created.id, workspace_id)
+            .await
+            .unwrap();
+        assert!(
+            remaining.is_empty(),
+            "a cancelled contract's tenancy never started and can never owe an adjustment"
         );
     }
 

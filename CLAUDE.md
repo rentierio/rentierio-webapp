@@ -330,9 +330,101 @@ its initial implementation:
   any real contract, but finite, unlike `chrono::NaiveDate`'s own range
   (roughly ±262,000 years), whose extremes would otherwise reach an
   internal `.expect()` while computing a month's end.
-- Out of scope for this slice, do not build speculatively: an obligation
-  timeline/breakdown UI, one-off debit/credit adjustments, payment
-  allocation, and settlements. These land in later, focused PRs — see
+- Out of scope for this slice, do not build speculatively: payment
+  allocation and settlements. These land in later, focused PRs — see
+  `.agents/roadmap.md`. (The obligation timeline/breakdown UI and one-off
+  debit/credit adjustments landed in the next slice, PR 2.5, below.)
+
+## One-off adjustments
+
+The fifth tenant-management domain slice (`.agents/roadmap.md`'s Phase
+2, PR 2.5) — see `.agents/domain-overview.md` for the full entity model.
+Rules from this slice apply to all future work in this area, not just
+its initial implementation:
+
+- An adjustment (`domain::adjustment::ValidatedAdjustment`) is a manual,
+  one-time debit (tenant owes more) or credit (tenant owes less) against
+  a contract's expected totals, linked to a `contract_id` only — never a
+  unit or person directly, the same linkage every other financial term
+  on a tenancy uses. It exists entirely outside the recurring-charge/
+  monthly-obligation machinery: it is never priced, prorated, or
+  generated, and never feeds into `monthly_obligations` rows.
+- **Deliberately simpler than the security-deposit ledger: there is no
+  reversal or correction kind, ever.** An adjustment is immutable,
+  append-only history — there is no `PATCH`/`DELETE` route on
+  `/rental-contracts/:contract_id/adjustments`, only `POST`/`GET`. A
+  mistake is corrected by recording a new, opposite adjustment with a
+  reason explaining the correction, not a dedicated reversal action tied
+  back to the original row. Do not add a reversal/correction kind later
+  without a concrete requirement that actually needs one — the deposit
+  ledger's reversal machinery solves a problem (an auditable link back to
+  a specific voided transaction, held-balance recalculation) an
+  adjustment does not have.
+- **A `reason` is always required**, unlike `DepositTransactionKind`'s
+  reason (only required for a subset of kinds) — "auditable" for a
+  one-off adjustment means every one explains itself, with no exception.
+- **A cancelled contract can never receive a new adjustment.** Same rule
+  as recurring charges: cancellation means the tenancy never started, so
+  it can never owe (or receive) an adjustment either —
+  `db::adjustments::create` locks the contract row `FOR SHARE` (the same
+  pattern `recurring_charges::lock_and_check_contract` uses) and checks
+  its status before inserting. A `confirmed` or `terminated` contract can
+  still receive a new adjustment (e.g. one backfilled for a date before
+  termination).
+- **Cancelling a contract deletes every adjustment already recorded
+  against it**, in the same transaction as the status change. An
+  adjustment's `effectiveOn` only has a lower bound (the contract's own
+  `startsOn`, not "today" — see below), so one can already exist against
+  a still-upcoming contract before it is ever cancelled; without this,
+  `create`'s refusal above would have no path left to clear it, the same
+  gap `rental_contracts::cancel` already closes for `monthly_obligations`
+  (see "Monthly obligations" above) and for the same reason: a cancelled
+  tenancy never started, so it can never still appear to owe one. This
+  does not extend to `terminate`/`update`: a terminated or edited
+  contract's tenancy did actually happen (at least in part), so its
+  existing adjustments remain valid history, unlike a cancelled
+  contract's.
+- **An adjustment's `currencyCode` must match its contract's** — the same
+  rule every other financial term on a tenancy already follows
+  (`domain::adjustment::validate_adjustment_currency_matches_contract`,
+  validated against the contract row locked in `create`'s own
+  transaction). The contract-level adjustments UI never shows a currency
+  field on its create form, for the same reason
+  `RecurringChargesSection` doesn't: there is no other valid choice, so
+  the frontend sends the contract's own currency automatically.
+- **An adjustment's `effectiveOn` cannot be before its contract's own
+  `startsOn`**
+  (`domain::adjustment::validate_effective_on_not_before_contract_start`,
+  checked on `create` only), mirroring
+  `validate_new_charge_starts_on_or_after_contract`'s reasoning for a
+  charge's `validFrom`. Unlike a charge's `validFrom`/`validTo` window,
+  there is deliberately no upper bound — a late fee or goodwill credit
+  for the tenancy's final days is still meaningful to record shortly
+  after it ends, and an adjustment is never priced against a coverage
+  window that an unbounded upper end could cause to double-count or omit
+  days from.
+- **"Expected totals by month" and "as of a selected date" are computed
+  entirely client-side** (`frontend/src/lib/obligationTotals.ts`'s
+  `computeMonthlyTotals`/`computeTotalAsOfDate`), combining the
+  monthly-obligations list (PR 2.4) and the adjustments list (PR 2.5)
+  the contract detail page already fetches — there is no backend
+  aggregation endpoint, and none should be added for this without a
+  concrete need this client-side computation can't meet. This follows
+  `.agents/architecture.md`'s "small system, boring architecture"
+  principle: a sum over two already-small, already-fetched lists doesn't
+  justify a new API surface. A "by month" row's total combines every
+  generated obligation for that `periodStart` with every adjustment whose
+  `effectiveOn` falls in that calendar month (a debit adds, a credit
+  subtracts); an "as of date" total instead counts every obligation whose
+  `dueOn` and every adjustment whose `effectiveOn` falls on or before the
+  chosen date. A month nobody has generated obligations for yet
+  contributes nothing to either — this reflects what has actually been
+  computed, not a promise about what a contract will eventually owe (the
+  same on-demand-only philosophy `domain::monthly_obligation` itself
+  follows).
+- Out of scope for this slice, do not build speculatively: payment
+  allocation and settlements, and recording incoming payments against an
+  adjustment or obligation. These land in later, focused PRs — see
   `.agents/roadmap.md`.
 
 ## Security deposits
@@ -405,11 +497,13 @@ the required deposit on `rental_contracts` remains only the contractual term.
 
 ## Boundaries for this stage of the project
 
-- Authentication, property/rentable-unit management, and people/rental
-  contracts exist (see "Properties and units" and "People and rental
-  contracts" above), but no `Payment`, utility meter, settlement, or
+- Authentication, property/rentable-unit management, people/rental
+  contracts, recurring charges, monthly obligations, and one-off
+  adjustments exist (see "Properties and units", "People and rental
+  contracts", "Recurring charges", "Monthly obligations", and "One-off
+  adjustments" above), but no `Payment`, utility meter, settlement, or
   document data/tables yet — those land in later, focused PRs
-  (`.agents/roadmap.md`'s Phase 2 onward). There is still no public
+  (`.agents/roadmap.md`'s Phase 3 onward). There is still no public
   self-registration; `/register` remains a presentation-only
   placeholder, and every user is created via the `provision_user`
   administrative binary.

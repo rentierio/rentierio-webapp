@@ -7,7 +7,9 @@ are implemented in `person.rs` and `rental_contract.rs`; `RecurringCharge`
 (Phase 2, PR 2.1) is implemented in `recurring_charge.rs`, together with
 the `recurring_charges` migration; the monthly obligation engine (Phase 2,
 PR 2.4) is implemented in `monthly_obligation.rs`, together with the
-`monthly_obligations` migration — see `.agents/roadmap.md`. Everything
+`monthly_obligations` migration; one-off contract adjustments (Phase 2,
+PR 2.5) are implemented in `adjustment.rs`, together with the
+`adjustments` migration — see `.agents/roadmap.md`. Everything
 else below is still just the shared vocabulary to design toward and the
 first thing to translate into `domain` crate types when its phase starts.
 Treat the unimplemented parts as a starting point to refine, not a locked
@@ -78,9 +80,21 @@ spec.
   exact `(contract, month)` pair rather than accumulating duplicates — see
   "Resolved questions" below for the calendar rules (partial-month
   proration, due-day clamping, per-gap rent fallback) this computation
-  applies. *Implemented — calculation and on-demand generation only; an
-  obligation timeline UI, payment allocation, and settlements are later,
-  focused PRs (PR 2.5 onward).*
+  applies. *Implemented, including the obligation timeline UI (PR 2.5);
+  payment allocation and settlements are later, focused PRs (Phase 3
+  onward).*
+- **Adjustment** (implemented as `Adjustment`) — a manual, one-time debit
+  (tenant owes more) or credit (tenant owes less) against a contract's
+  expected totals, outside the recurring-charge/obligation machinery
+  entirely — e.g. a one-off late fee, or a goodwill credit. Unlike the
+  security-deposit ledger, has no reversal/correction kind: it is
+  immutable and append-only, and a mistake is corrected by recording a
+  new, opposite adjustment with a reason explaining the correction. Every
+  adjustment requires a reason (unlike `DepositTransaction.reason`, which
+  is only required for a subset of kinds), an `effective_on` date used
+  for "expected totals by month"/"as of a date" purposes, and a currency
+  that must match its contract's. *Implemented, including the repository,
+  HTTP API, and React UI (`.agents/roadmap.md`'s PR 2.5).*
 - **Payment** — a record of rent (and possibly other charges) paid by a
   tenant against a contract: amount, date, and what it covers (e.g. which
   billing period), including whether/when a deposit was actually
@@ -116,6 +130,7 @@ UtilityMeter 1───* MeterReading
 Unit 1───* RentalContract *───* Person   (through ContractParty)
 RentalContract 1───* RecurringCharge
 RentalContract 1───* MonthlyObligation   (RecurringCharge 0..1───* MonthlyObligation)
+RentalContract 1───* Adjustment
 RentalContract 1───* Payment
 RentalContract 1───* AnnualSettlement
 (Property | Unit | Person | RentalContract | AnnualSettlement) 1───* Document
@@ -244,6 +259,47 @@ used to show — see "Resolved questions" below.
   caught the gap for `end` specifically; the identical fix was applied to
   `create`/`supersede` for the same underlying reason rather than leaving
   them with the same unaddressed hole.
+
+## Resolved questions (Phase 2, PR 2.5)
+
+- **Should an adjustment support a reversal/correction kind like the
+  security-deposit ledger's `DepositTransactionKind::Reversal`/
+  `Correction`?** Resolved: no — deliberately simpler. An adjustment is
+  immutable, append-only history; a mistake is corrected by recording a
+  new, opposite adjustment with a reason explaining the correction, not a
+  dedicated reversal action. Nothing in the roadmap's acceptance criteria
+  asked for one, and the deposit ledger's reversal machinery exists to
+  solve a problem (an auditable link back to a specific voided
+  transaction, held-balance recalculation) an adjustment doesn't have.
+- **Where should "expected totals by month" and "as of a selected date"
+  be computed — a new backend aggregation endpoint, or client-side?**
+  Resolved: entirely client-side (`frontend/src/lib/obligationTotals.ts`),
+  combining the already-fetched monthly-obligations list (PR 2.4) and
+  adjustments list (PR 2.5) with no new API surface. Justified by
+  `.agents/architecture.md`'s explicit "small system" philosophy — a
+  single-workspace-at-a-time sum over two lists that are already small
+  doesn't need a dedicated backend computation.
+- **Should an adjustment's `effectiveOn` be bounded above by the
+  contract's `endsOn`/`terminatedOn`, the way a monthly obligation's
+  charge period is?** Resolved: no, deliberately left unbounded — a late
+  fee or goodwill credit for the tenancy's final days is still meaningful
+  to record shortly after it ends, and (unlike a monthly obligation) an
+  adjustment isn't priced against a coverage window that could
+  double-count or omit days. Only the lower bound (not before the
+  contract's own `startsOn`) is enforced, mirroring
+  `domain::recurring_charge::validate_new_charge_starts_on_or_after_
+  contract`'s reasoning for a charge's `validFrom`.
+- **What happens to adjustments already recorded against a contract that
+  is then cancelled** — the same question PR 2.4 resolved for monthly
+  obligations? Resolved the same way: `rental_contracts::cancel` deletes
+  them too, in the same transaction as the status change. Because an
+  adjustment's `effectiveOn` has no upper bound check against "today"
+  (only the lower bound above), one can already exist against a
+  still-upcoming contract before it is ever cancelled — without this fix
+  (caught by a Codex review on PR #77), a cancelled tenancy that never
+  started would still appear to owe one. `terminate`/`update` do not get
+  the same treatment: a terminated or edited contract's tenancy did
+  actually happen, so its existing adjustments remain valid history.
 
 ## Deliberately open questions
 
