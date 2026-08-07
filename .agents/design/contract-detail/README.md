@@ -89,14 +89,14 @@ Replaces the current `PageHeading` + button row.
 **Structure (white, `border-b border-slate-200`):**
 
 1. Breadcrumb, `px-6 pt-3.5`, `text-[13px] text-slate-500`:
-   `Smlouvy · Klatovská 108 · Byt 1` — the property and unit are links
+   `Smlouvy · Ukázková 108 · Byt 1` — the property and unit are links
    (`text-brand-600`).
 2. Title row, `px-6 pb-4 pt-2`, `flex items-end justify-between gap-6`:
    - Left: `h1` `text-2xl font-semibold tracking-tight text-slate-900` with the
      `StatusBadge` for the temporal state inline, plus a second badge when a
      draft amendment exists (`Nepodepsaný dodatek`, tone `warning`). Under it a
      `text-sm text-slate-500` summary line:
-     `Potvrzená · 7. 8. 2026 – 7. 8. 2027 · splatnost 15. v měsíci · Martin Maxa`.
+     `Potvrzená · 7. 8. 2026 – 7. 8. 2027 · splatnost 15. v měsíci · Jan Novák`.
    - Right: the current monthly total, `text-2xl font-semibold text-slate-900`
      with a `text-sm text-slate-500` `/ měsíc` suffix, and under it
      `15 350,00 pevné · 2 500,00 zálohy` (`text-[13px] text-slate-500`); then the
@@ -235,7 +235,7 @@ existing `Stepper` component. Steps: **Šablona → Obsah smlouvy → Doplňují
 údaje → Náhled a vygenerování**. Screen shown in the design is step 2.
 
 **Header:** `Vygenerovat nájemní smlouvu` (`text-lg font-semibold`) with
-`Klatovská 108 · Byt 1 · Martin Maxa` beneath; `Zavřít` on the right.
+`Ukázková 108 · Byt 1 · Jan Novák` beneath; `Zavřít` on the right.
 
 **Body:** `grid grid-cols-[1fr_420px]`, left `p-6 pr-7 border-r border-slate-200`,
 right `bg-slate-50 p-6`.
@@ -422,8 +422,6 @@ PDF preview panel is a placeholder for the Typst output.
   - `4b` — Dokumenty tab, timeline, amendment dialog, empty state
   - `4c` — document generation wizard, step 2
   - `5a` — Předání a klíče tab
-- `github.md` in the project root records the repository association and which
-  source files each screen was recreated from.
 
 Source files the design was derived from:
 `frontend/src/routes/contracts/ContractDetailPage.tsx`,
