@@ -15,6 +15,8 @@
 //! effective-dated charge terms (rent and utility/service categories)
 //! linked to a rental contract — see that module's doc comment for how it
 //! relates to a contract's own stored rent field.
+//! [`utility_meter`] (Phase 5, PR 5.1) is a physical meter attached to a
+//! property or one of its units — never to a tenant, same as [`unit`](mod@unit).
 //! The [`crypto`], [`email`], [`user`], and [`workspace`] modules hold the
 //! authentication and workspace-boundary vocabulary shared between `db` and
 //! `api`. No I/O, no `sqlx`, no `axum` anywhere in this crate — that's what
@@ -31,5 +33,6 @@ pub mod recurring_charge;
 pub mod rental_contract;
 pub mod unit;
 pub mod user;
+pub mod utility_meter;
 pub mod validation;
 pub mod workspace;

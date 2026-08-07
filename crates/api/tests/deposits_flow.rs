@@ -349,6 +349,25 @@ async fn closing_an_ended_contract_records_reasoned_deductions_and_returns_exact
         "deposit_closing_transaction_immutable"
     );
 
+    let post_closing_receipt = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            transactions_uri.clone(),
+            &token,
+            Some(json!({
+                "kind": "receipt", "amountMinor": 1, "occurredOn": "2026-02-02",
+                "reason": null, "reversesTransactionId": null,
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(post_closing_receipt.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        json_body(post_closing_receipt).await["error"]["code"],
+        "deposit_closed"
+    );
+
     let ledger = app
         .clone()
         .oneshot(request("GET", transactions_uri, &token, None))
@@ -475,5 +494,50 @@ async fn closing_rejects_a_future_contract_even_when_the_client_supplies_a_futur
     assert_eq!(
         json_body(response).await["error"]["code"],
         "deposit_closing_not_available"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn closing_rejects_a_date_before_an_existing_later_deposit_movement() {
+    let (app, state) = app().await;
+    let (workspace_id, token) = workspace_and_token(&state).await;
+    let contract_id = contract(&state, workspace_id).await;
+    sqlx::query("UPDATE rental_contracts SET ends_on = '2026-01-31' WHERE id = $1")
+        .bind(contract_id)
+        .execute(&state.db_pool)
+        .await
+        .unwrap();
+    let transactions_uri = format!("/rental-contracts/{contract_id}/deposit-transactions");
+    let close_uri = format!("/rental-contracts/{contract_id}/deposit-close");
+
+    let receipt = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            transactions_uri,
+            &token,
+            Some(json!({
+                "kind": "receipt", "amountMinor": 500_000, "occurredOn": "2026-02-02",
+                "reason": null, "reversesTransactionId": null,
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(receipt.status(), StatusCode::CREATED);
+
+    let closing = app
+        .oneshot(request(
+            "POST",
+            close_uri,
+            &token,
+            Some(json!({ "occurredOn": "2026-02-01", "deductions": [] })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(closing.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        json_body(closing).await["error"]["code"],
+        "deposit_closing_date_before_transaction"
     );
 }

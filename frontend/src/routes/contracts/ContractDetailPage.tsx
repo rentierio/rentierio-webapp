@@ -23,7 +23,7 @@ import { RecurringChargesSection } from "@/components/recurringCharges/Recurring
 import { DepositLedgerSection } from "@/components/contracts/DepositLedgerSection";
 import { AdjustmentsSection } from "@/components/obligations/AdjustmentsSection";
 import { ObligationTimelineSection } from "@/components/obligations/ObligationTimelineSection";
-import { formatIsoDate, todayIsoDate } from "@/lib/date";
+import { formatIsoDate, utcTodayIsoDate } from "@/lib/date";
 import { formatMoney } from "@/lib/money";
 
 // `field.message` on an `ApiFieldError` is English and meant for logs, not
@@ -96,7 +96,7 @@ export function ContractDetailPage() {
   const contract = contractQuery.data;
   const isConfirmed = contract.status === "confirmed";
   const canCancel = contract.temporalState === "upcoming";
-  const today = todayIsoDate();
+  const today = utcTodayIsoDate();
   const depositClosingEnd = contract.status === "terminated" ? contract.terminatedOn : contract.endsOn;
   const canCloseDeposit = depositClosingEnd !== null && depositClosingEnd < today;
 

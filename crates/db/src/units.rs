@@ -218,7 +218,11 @@ pub enum ArchiveUnitError {
 
 /// Archive a unit. Idempotent: archiving an already-archived unit is a
 /// successful no-op that returns its current (already archived) row,
-/// rather than an error or a second `updated_at` bump.
+/// rather than an error or a second `updated_at` bump. Also archives every
+/// active sub-meter of this unit in the same transaction — an archived
+/// unit never leaves an active meter behind, the same invariant
+/// `utility_meters::create_for_unit` relies on to reject creating a new
+/// one under an archived unit.
 ///
 /// The unit row is locked `FOR UPDATE` for the whole check-then-archive
 /// sequence, which is what closes the race against a concurrent rental
@@ -273,6 +277,15 @@ pub async fn archive(
     .bind(id)
     .bind(workspace_id)
     .fetch_one(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "UPDATE utility_meters SET status = 'archived', updated_at = now()
+         WHERE unit_id = $1 AND workspace_id = $2 AND status = 'active'",
+    )
+    .bind(id)
+    .bind(workspace_id)
+    .execute(&mut *tx)
     .await?;
 
     tx.commit().await?;
@@ -524,6 +537,44 @@ mod tests {
             .unwrap();
         assert_eq!(first.status, "archived");
         assert_eq!(second.status, "archived");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn archive_also_archives_the_units_own_sub_meters() {
+        let pool = test_pool().await;
+        let (workspace_id, property) = create_test_property(&pool).await;
+        let unit = create_ok(&pool, workspace_id, property.id, &sample_unit("Byt 1")).await;
+
+        let meter = crate::utility_meters::create_for_unit(
+            &pool,
+            workspace_id,
+            unit.id,
+            &domain::utility_meter::validate_new_utility_meter(
+                domain::utility_meter::NewUtilityMeter {
+                    meter_type: "electricity".to_string(),
+                    name: "Elektroměr".to_string(),
+                    serial_number: None,
+                    measurement_unit: "kWh".to_string(),
+                    decimal_places: 0,
+                    installed_on: chrono::NaiveDate::from_ymd_opt(2020, 1, 1).unwrap(),
+                    removed_on: None,
+                },
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        archive(&pool, unit.id, workspace_id).await.unwrap();
+
+        let archived_meter =
+            crate::utility_meters::find_by_id_and_workspace(&pool, meter.id, workspace_id)
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(archived_meter.status, "archived");
     }
 
     #[tokio::test]

@@ -80,6 +80,8 @@ pub enum CreateDepositTransactionError {
     WouldMakeHeldBalanceNegative,
     #[error("a movement belonging to a deposit closing cannot be reversed")]
     ClosingTransactionImmutable,
+    #[error("a closed deposit cannot receive additional movements")]
+    DepositClosed,
     #[error(transparent)]
     Database(#[from] sqlx::Error),
 }
@@ -96,6 +98,8 @@ pub enum CloseDepositError {
     NoHeldDeposit,
     #[error("deductions cannot exceed the held deposit")]
     DeductionsExceedHeld,
+    #[error("a deposit cannot be closed before existing later movements")]
+    ClosingDateBeforeTransaction,
     #[error(transparent)]
     Database(#[from] sqlx::Error),
 }
@@ -124,6 +128,36 @@ async fn held_amount_for_contract(
     )
     .bind(contract_id)
     .bind(workspace_id)
+    .fetch_one(&mut **tx)
+    .await
+}
+
+async fn has_closing_for_contract(
+    tx: &mut Transaction<'_, Postgres>,
+    contract_id: Uuid,
+    workspace_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM deposit_closings\n         WHERE contract_id = $1 AND workspace_id = $2)",
+    )
+    .bind(contract_id)
+    .bind(workspace_id)
+    .fetch_one(&mut **tx)
+    .await
+}
+
+async fn has_transactions_after(
+    tx: &mut Transaction<'_, Postgres>,
+    contract_id: Uuid,
+    workspace_id: Uuid,
+    occurred_on: NaiveDate,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM deposit_transactions\n         WHERE contract_id = $1 AND workspace_id = $2 AND occurred_on > $3)",
+    )
+    .bind(contract_id)
+    .bind(workspace_id)
+    .bind(occurred_on)
     .fetch_one(&mut **tx)
     .await
 }
@@ -175,7 +209,6 @@ pub async fn create(
     if status == "cancelled" {
         return Err(CreateDepositTransactionError::ContractCancelled);
     }
-
     let amount_minor = match input.kind {
         DepositTransactionKind::Receipt | DepositTransactionKind::Increase => input
             .amount_minor
@@ -223,6 +256,13 @@ pub async fn create(
             -target_amount
         }
     };
+
+    // The contract lock serializes this check with `close`. Keep it after
+    // reversal-target validation so a reversal of a closing row retains its
+    // more specific immutable-closing error.
+    if has_closing_for_contract(&mut tx, contract_id, workspace_id).await? {
+        return Err(CreateDepositTransactionError::DepositClosed);
+    }
 
     if amount_minor < 0 {
         let held_amount_minor =
@@ -287,6 +327,9 @@ pub async fn close(
     if status == "cancelled" {
         return Err(CloseDepositError::ContractCancelled);
     }
+    if has_closing_for_contract(&mut tx, contract_id, workspace_id).await? {
+        return Err(CloseDepositError::NoHeldDeposit);
+    }
     let effective_end = if status == "terminated" {
         terminated_on
     } else {
@@ -298,6 +341,11 @@ pub async fn close(
     let today = Utc::now().date_naive();
     if effective_end >= today || input.occurred_on < effective_end || input.occurred_on > today {
         return Err(CloseDepositError::ContractNotEnded);
+    }
+    // A historical closing cannot consume money recorded later than its own
+    // date. Otherwise the ledger would show a return before its receipt.
+    if has_transactions_after(&mut tx, contract_id, workspace_id, input.occurred_on).await? {
+        return Err(CloseDepositError::ClosingDateBeforeTransaction);
     }
 
     let held_amount_before_minor =

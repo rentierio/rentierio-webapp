@@ -331,13 +331,24 @@ was split into smaller implementation units.
 Meters and readings belong to a property or unit. They never belong directly to
 one tenant. Contract links explain handover boundaries only.
 
-### PR 5.1 — Meter registry backend
+### PR 5.1 — Meter registry backend (done)
 
-- Add property/unit meter domain and schema.
-- Support electricity, cold water, hot water, gas, heat, and custom types.
-- Store name, serial number, measurement unit, precision, installation date,
-  optional removal date, and status.
-- Out of scope: meter UI and readings.
+- Added `domain::utility_meter` (a `MeterType` enum — electricity, cold
+  water, hot water, gas, heat, custom — plus validated meter fields) and the
+  `utility_meters` migration, `db::utility_meters` repository, and HTTP API
+  nested under a property or a unit (`/properties/:property_id/meters`,
+  `/units/:unit_id/meters`, plus `/meters/:meter_id` and
+  `/meters/:meter_id/archive`).
+- Stores name, optional serial number, measurement unit, decimal precision,
+  installation date, optional removal date, and status (active/archived).
+- Decided a meter's ownership shape: `property_id` always set, `unit_id`
+  set only for a sub-meter, kept consistent by a composite foreign key
+  (`utility_meters(unit_id, property_id, workspace_id) -> units(id,
+  property_id, workspace_id)`) — see `CLAUDE.md`'s "Utility meters" section
+  and `.agents/domain-overview.md`'s "Resolved questions (Phase 5, PR
+  5.1)".
+- Out of scope, as planned: meter UI (PR 5.2) and readings (PR 5.3
+  onward).
 
 ### PR 5.2 — Meter registry UI
 
@@ -702,14 +713,20 @@ cannot execute raw HTML or raw Typst.
 
 ## Immediate execution order
 
-1. Continue with Phase 3, PR 3.1 — manual payment records (Phase 2 in full —
-   PR 2.1 charge category and recurring-charge domain, PR 2.2
-   recurring-charge CRUD, PR 2.3 contract charge management UI, PR 2.4 the
-   monthly obligation engine, and PR 2.5 the obligation timeline and
-   adjustments UI — is done).
-2. Continue through the numbered PRs in order unless priorities or domain
-   assumptions change.
-3. Update this roadmap whenever an item is completed, combined with a tightly
+1. PR 5.1 (Meter registry backend) was completed out of the previously
+   documented order, by explicit user choice — Phases 3-4 were deliberately
+   skipped ahead of, not because they became unnecessary. Phase 2 is now
+   also fully done (PR 2.5, the obligation timeline and adjustments UI,
+   landed independently), so nothing from the earlier skip remains pending.
+2. Two reasonable next steps: PR 5.2 — the meter registry UI (list, create,
+   detail, edit, remove, and archive flows for PR 5.1's backend), finishing
+   the slice just started; or resuming strict numeric order at Phase 3,
+   PR 3.1 — manual payment records. Either is a legitimate choice; this is
+   noted rather than resolved so the next session doesn't have to
+   rediscover the tradeoff.
+3. Continue through the remaining numbered PRs in order unless priorities or
+   domain assumptions change again.
+4. Update this roadmap whenever an item is completed, combined with a tightly
    coupled neighbor, split further, or reprioritized.
 
 Do not begin a later numbered PR inside an earlier one merely because it is

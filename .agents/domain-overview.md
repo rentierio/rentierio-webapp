@@ -100,9 +100,14 @@ spec.
   billing period), including whether/when a deposit was actually
   received or returned. Needed to answer "who is current, who is behind."
   *Not implemented.*
-- **Utility Meter** — a physical meter (water, electricity, gas, heat,
-  ...) attached to a unit or property. Has a type and unit of measure.
-  *Not implemented.*
+- **Utility Meter** (implemented as `UtilityMeter`) — a physical meter
+  attached to a property (a "main meter") or, optionally, one of that
+  property's units (a "sub-meter") — never directly to a tenant. Has a
+  type (electricity, cold water, hot water, gas, heat, or custom), name,
+  optional serial number, measurement unit, decimal precision, installation
+  date, optional removal date, and status (active/archived). Scope
+  (property, and optionally unit) is fixed at creation. *Implemented — a
+  registry only; readings and consumption are PR 5.3 onward.*
 - **Meter Reading** — a value recorded for a meter at a point in time.
   Used to track consumption between readings. *Not implemented.*
 - **Annual Settlement** — a yearly reconciliation per tenant/contract:
@@ -125,6 +130,7 @@ the unit. See `CLAUDE.md`'s "Properties and units" section.
 
 ```
 Property 1───* Unit
+Property 1───* UtilityMeter
 Unit 1───* UtilityMeter
 UtilityMeter 1───* MeterReading
 Unit 1───* RentalContract *───* Person   (through ContractParty)
@@ -300,6 +306,58 @@ used to show — see "Resolved questions" below.
   started would still appear to owe one. `terminate`/`update` do not get
   the same treatment: a terminated or edited contract's tenancy did
   actually happen, so its existing adjustments remain valid history.
+
+## Resolved questions (Phase 5, PR 5.1)
+
+- **A meter can belong to a property or one of its units — how is that
+  represented, and how is the property/unit pair kept consistent?**
+  Resolved: `property_id` is always set; `unit_id` is set only for a
+  sub-meter. A composite foreign key,
+  `utility_meters(unit_id, property_id, workspace_id) -> units(id,
+  property_id, workspace_id)`, guarantees a sub-meter's unit really
+  belongs to the exact property/workspace stored on the same row —
+  Postgres's standard `MATCH SIMPLE` behavior skips this check entirely
+  when `unit_id IS NULL`. This required adding
+  `units_id_property_id_workspace_id_unique` to `units` so the composite
+  foreign key has something to reference.
+- **Does a meter's registry status (active/archived) also track whether
+  it's been physically removed/replaced?** Resolved: no, they're
+  independent. `status` is the same archived-never-deleted
+  registry-visibility lifecycle every other entity has; `removed_on` is a
+  separate physical fact that can be set without archiving the row, so a
+  removed-but-not-yet-archived meter's history stays visible in the
+  default list.
+- **Does a `custom` meter type need its own free-text label, the way
+  `RecurringCharge::Custom` does?** Resolved: no — a meter already has a
+  required `name` field for every type, so a second free-text column would
+  be redundant.
+- **Is `serial_number` required, given the roadmap only calls out removal
+  date as explicitly optional?** Resolved: nullable. A landlord often
+  doesn't have an old meter's serial number on hand when first registering
+  it in the system, and requiring it would block that common case.
+- **Are `measurement_unit` and `decimal_places` editable after creation,
+  like name/serial number/dates, or fixed like `meter_type`?** Resolved:
+  fixed. Both describe the physical device just as much as `meter_type`
+  does; once meter readings exist (a later phase), silently changing
+  either would reinterpret or truncate every historical reading computed
+  from them. A mis-registered meter is corrected by archiving it and
+  creating a new one, not by editing it in place.
+- **Does an archived meter still appear in the "meters for this property/
+  unit" list, and does archiving a property or unit do anything to its
+  meters?** Resolved, as one consistent answer to both halves: an archived
+  meter drops out of `list_active_for_property_and_workspace`/
+  `list_active_for_unit_and_workspace` (mirroring
+  `units::list_active_for_property`'s "active" naming and filter), and
+  `properties::archive`/`units::archive` archive every meter belonging to
+  the property/unit being archived, in the same transaction. Without the
+  second half, an archived property could strand an active meter whose
+  serial number then stays reserved workspace-wide with no discoverable
+  owner in any UI list built against the first half.
+- **Can a new meter be created under an already-archived property/unit?**
+  Resolved: no — `create_for_property`/`create_for_unit` reject an
+  archived parent exactly like `units::create` already rejects an archived
+  property, keeping the previous bullet's cascade meaningful: a parent
+  never re-gains an active meter once archiving has cleared them all away.
 
 ## Deliberately open questions
 

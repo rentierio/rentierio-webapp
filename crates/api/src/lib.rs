@@ -19,6 +19,7 @@ pub mod routes;
 pub mod secret;
 pub mod state;
 pub mod telemetry;
+pub mod utility_meters;
 
 use std::sync::Arc;
 
@@ -40,6 +41,7 @@ use rate_limit::AuthGovernorConfig;
 use recurring_charges::routes as recurring_charges_routes;
 use rental_contracts::routes as rental_contracts_routes;
 use state::AppState;
+use utility_meters::routes as utility_meters_routes;
 
 const REQUEST_ID_HEADER: &str = "x-request-id";
 
@@ -188,6 +190,29 @@ pub fn build_router(state: AppState, auth_governor_config: Arc<AuthGovernorConfi
         get(adjustments_routes::list_adjustments).post(adjustments_routes::create_adjustment),
     );
 
+    // Utility meter registry (Phase 5, PR 5.1) — a meter belongs to a
+    // property (main meter) or one of its units (sub-meter); see
+    // `utility_meters`'s module doc comment.
+    let utility_meters_router = Router::new()
+        .route(
+            "/properties/:property_id/meters",
+            get(utility_meters_routes::list_meters_for_property)
+                .post(utility_meters_routes::create_meter_for_property),
+        )
+        .route(
+            "/units/:unit_id/meters",
+            get(utility_meters_routes::list_meters_for_unit)
+                .post(utility_meters_routes::create_meter_for_unit),
+        )
+        .route(
+            "/meters/:meter_id",
+            get(utility_meters_routes::get_meter).patch(utility_meters_routes::update_meter),
+        )
+        .route(
+            "/meters/:meter_id/archive",
+            post(utility_meters_routes::archive_meter),
+        );
+
     Router::new()
         .route("/health", get(routes::health))
         .route("/ready", get(routes::ready))
@@ -198,6 +223,7 @@ pub fn build_router(state: AppState, auth_governor_config: Arc<AuthGovernorConfi
         .merge(recurring_charges_router)
         .merge(monthly_obligations_router)
         .merge(adjustments_router)
+        .merge(utility_meters_router)
         .fallback(routes::not_found)
         .with_state(state)
         // Layers are applied outermost-last: `SetRequestIdLayer` must see
