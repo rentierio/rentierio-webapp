@@ -193,7 +193,7 @@ describe("ContractDetailPage", () => {
     fetchSpy = mockFetchRoutesByMethod({
       ...baseAuthHandlers(),
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: {
-        GET: () => jsonResponse(contractSummary({ temporalState: "ended", endsOn: "2027-12-31" })),
+        GET: () => jsonResponse(contractSummary({ temporalState: "ended", endsOn: "2020-12-31" })),
       },
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/deposit-transactions`]: {
         GET: () => jsonResponse({
@@ -225,6 +225,51 @@ describe("ContractDetailPage", () => {
     await waitFor(() => expect(capturedBody).toMatchObject({
       deductions: [{ amountMinor: 50_000, reason: "Poškozený zámek" }],
     }));
+  });
+
+  it("hides deposit closing until a terminated contract's effective end has passed", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: {
+        GET: () => jsonResponse(contractSummary({
+          status: "terminated", temporalState: "terminated", terminatedOn: "2099-01-31",
+        })),
+      },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/deposit-transactions`]: {
+        GET: () => jsonResponse({
+          requiredAmountMinor: 2_900_000, heldAmountMinor: 2_900_000, currencyCode: "CZK", transactions: [],
+        }),
+      },
+    });
+
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+    await screen.findByRole("heading", { name: "Kauce" });
+    expect(screen.queryByRole("button", { name: "Uzavřít kauci" })).not.toBeInTheDocument();
+  });
+
+  it("limits a guided closing to one hundred deductions", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: {
+        GET: () => jsonResponse(contractSummary({ temporalState: "ended", endsOn: "2020-12-31" })),
+      },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/deposit-transactions`]: {
+        GET: () => jsonResponse({
+          requiredAmountMinor: 2_900_000, heldAmountMinor: 2_900_000, currencyCode: "CZK", transactions: [],
+        }),
+      },
+    });
+
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+    await screen.findByRole("heading", { name: "Kauce" });
+    fireEvent.click(screen.getByRole("button", { name: "Uzavřít kauci" }));
+    const dialog = await screen.findByRole("dialog", { name: "Uzavřít kauci" });
+    const addDeduction = within(dialog).getByRole("button", { name: "Přidat srážku" });
+    for (let index = 0; index < 100; index += 1) {
+      fireEvent.click(addDeduction);
+    }
+    expect(within(dialog).getAllByLabelText(/Částka srážky/u)).toHaveLength(100);
+    expect(addDeduction).toBeDisabled();
   });
 
   it("creates a deposit receipt from the Czech entry dialog", async () => {

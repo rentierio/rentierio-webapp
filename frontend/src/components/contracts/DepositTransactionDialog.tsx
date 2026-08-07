@@ -14,7 +14,7 @@ const EXPLANATIONS: Record<Exclude<DepositTransactionKind, "reversal">, string> 
   receipt: "První přijetí kauce od nájemce zvyšuje drženou částku.",
   increase: "Dodatečně přijatá část kauce zvyšuje drženou částku.",
   partial_return: "Část kauce vrácená nájemci snižuje drženou částku.",
-  final_return: "Konečné vrácení kauce zaznamená uzavření výplaty bez automatické kontroly zůstatku.",
+  final_return: "Konečné vrácení kauce sníží zůstatek, ale nemůže vrátit více, než je aktuálně drženo.",
   deduction: "Částka použitá na škodu nebo dluh snižuje drženou kauci. Důvod je povinný.",
   correction: "Oprava může zůstatek zvýšit nebo snížit. Pro snížení zadejte částku se znaménkem minus.",
 };

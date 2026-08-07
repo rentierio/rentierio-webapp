@@ -14,10 +14,13 @@ interface DraftDeduction {
   reason: string;
 }
 
+const MAX_CLOSING_DEDUCTIONS = 100;
+
 export function DepositClosingDialog({
   open,
   heldAmountMinor,
   currencyCode,
+  earliestOccurredOn,
   isPending,
   errorMessage,
   onClose,
@@ -26,6 +29,7 @@ export function DepositClosingDialog({
   open: boolean;
   heldAmountMinor: number;
   currencyCode: string;
+  earliestOccurredOn: string;
   isPending: boolean;
   errorMessage: string | null;
   onClose: () => void;
@@ -92,12 +96,12 @@ export function DepositClosingDialog({
         </div>
 
         <div className="mt-4">
-          <TextInput label="Datum uzavření" type="date" value={occurredOn} onChange={(event) => setOccurredOn(event.target.value)} />
+          <TextInput label="Datum uzavření" type="date" min={earliestOccurredOn} max={todayIsoDate()} value={occurredOn} onChange={(event) => setOccurredOn(event.target.value)} />
         </div>
 
         <fieldset className="mt-5">
           <legend className="font-medium text-slate-900">Srážky z kauce</legend>
-          <p className="mt-1 text-sm text-slate-500">Přidejte jen částky, které zůstávají pronajímateli. Každá potřebuje důvod.</p>
+          <p className="mt-1 text-sm text-slate-500">Přidejte jen částky, které zůstávají pronajímateli. Každá potřebuje důvod. Lze zadat nejvýše 100 srážek.</p>
           <div className="mt-3 flex flex-col gap-3">
             {deductions.map((deduction, index) => (
               <div key={index} className="rounded-md border border-slate-200 p-3">
@@ -134,7 +138,7 @@ export function DepositClosingDialog({
             type="button"
             variant="secondary"
             className="mt-3"
-            disabled={isPending}
+            disabled={isPending || deductions.length >= MAX_CLOSING_DEDUCTIONS}
             onClick={() => setDeductions((current) => [...current, { amount: "", reason: "" }])}
           >
             Přidat srážku
