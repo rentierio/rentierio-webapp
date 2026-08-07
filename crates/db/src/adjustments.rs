@@ -151,6 +151,25 @@ mod tests {
     }
 
     async fn create_contract(pool: &PgPool, workspace_id: Uuid) -> Uuid {
+        create_contract_starting(
+            pool,
+            workspace_id,
+            NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+        )
+        .await
+    }
+
+    /// Like [`create_contract`], but with a caller-chosen `starts_on` —
+    /// needed by any test that also cancels the contract, since
+    /// cancellation requires `starts_on` to still be in the future
+    /// relative to *today* (unlike every other adjustment test here, which
+    /// only cares about dates relative to each other, not to the real
+    /// clock).
+    async fn create_contract_starting(
+        pool: &PgPool,
+        workspace_id: Uuid,
+        starts_on: NaiveDate,
+    ) -> Uuid {
         let property = validate_new_property(NewProperty {
             name: format!("Prop {}", Uuid::new_v4()),
             street: "Testovaci".to_string(),
@@ -192,7 +211,7 @@ mod tests {
         let contract = validate_new_rental_contract(NewRentalContract {
             unit_id,
             contract_number: None,
-            starts_on: NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+            starts_on,
             ends_on: None,
             monthly_rent_amount_minor: 1_450_000,
             currency_code: "CZK".to_string(),
@@ -280,16 +299,17 @@ mod tests {
     async fn create_rejects_a_cancelled_contract() {
         let pool = test_pool().await;
         let workspace_id = create_workspace(&pool).await;
-        let contract_id = create_contract(&pool, workspace_id).await;
+        // Cancellation requires starts_on to still be in the future
+        // relative to today, unlike this file's other tests — a fixed
+        // future-looking date like 2027-01-01 would silently stop being
+        // in the future one day.
+        let future_start = Utc::now().date_naive() + chrono::Duration::days(60);
+        let contract_id = create_contract_starting(&pool, workspace_id, future_start).await;
         crate::rental_contracts::cancel(&pool, contract_id, workspace_id)
             .await
             .unwrap();
 
-        let adjustment = sample_adjustment(
-            AdjustmentKind::Credit,
-            2_000,
-            NaiveDate::from_ymd_opt(2027, 3, 15).unwrap(),
-        );
+        let adjustment = sample_adjustment(AdjustmentKind::Credit, 2_000, future_start);
         let result = create(&pool, contract_id, workspace_id, &adjustment).await;
         assert!(matches!(
             result,

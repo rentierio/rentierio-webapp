@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { ContractInput } from "@/api/rentalContracts";
 import { contractKeys, updateContract } from "@/api/rentalContracts";
 import { personKeys } from "@/api/people";
+import { monthlyObligationKeys } from "@/api/monthlyObligations";
 import { useAuth } from "@/auth/useAuth";
 
 export function useUpdateContract(contractId: string) {
@@ -21,6 +22,13 @@ export function useUpdateContract(contractId: string) {
       // personKeys.detail cache — invalidate the whole "people" family,
       // not just the list.
       void queryClient.invalidateQueries({ queryKey: personKeys.all });
+      // An edit deletes every obligation whenever it changes a field the
+      // calculation reads (startsOn/endsOn/rent/currency/paymentDueDay) —
+      // never on a metadata-only edit. The frontend can't tell which case
+      // just happened, so it always refetches; a metadata-only edit just
+      // costs one harmless extra request instead of risking a stale,
+      // already-deleted row staying on screen after a terms change.
+      void queryClient.invalidateQueries({ queryKey: monthlyObligationKeys.forContract(contractId) });
     },
   });
 }

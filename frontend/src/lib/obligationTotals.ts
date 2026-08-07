@@ -8,8 +8,11 @@ export interface MonthlyTotal {
   totalMinor: number;
 }
 
-/** A debit increases what's owed, a credit decreases it — the same signed
- * interpretation `domain::adjustment`'s module doc comment describes. */
+/** A debit increases what's owed, a credit decreases it — the frontend
+ * mirror of `domain::adjustment::AdjustmentKind::signed_amount_minor`, the
+ * same relationship `lib/date.ts`'s `isEffectiveOnDate` has to
+ * `domain::recurring_charge::is_effective_on`. Keep the two in sync if
+ * either changes. */
 function adjustmentSignedAmountMinor(adjustment: Adjustment): number {
   return adjustment.kind === "debit" ? adjustment.amountMinor : -adjustment.amountMinor;
 }

@@ -610,6 +610,15 @@ pub enum UpdateContractError {
     /// the same balance.
     #[error("contract currency cannot change after deposit movements exist")]
     CurrencyLockedByDepositLedger,
+    /// An adjustment's `currencyCode` is validated against the contract's
+    /// at creation time and never revalidated afterward (see
+    /// `domain::adjustment::validate_adjustment_currency_matches_contract`),
+    /// so changing the contract's currency afterward would silently leave
+    /// an existing adjustment mismatched against it — the same risk
+    /// `CurrencyLockedByDepositLedger` already guards against for the
+    /// deposit ledger.
+    #[error("contract currency cannot change after an adjustment has been recorded")]
+    CurrencyLockedByAdjustments,
     #[error(transparent)]
     Database(#[from] sqlx::Error),
 }
@@ -697,6 +706,16 @@ pub async fn update(
         .await?;
         if has_deposit_transactions {
             return Err(UpdateContractError::CurrencyLockedByDepositLedger);
+        }
+        let has_adjustments: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM adjustments\n             WHERE contract_id = $1 AND workspace_id = $2)",
+        )
+        .bind(id)
+        .bind(workspace_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if has_adjustments {
+            return Err(UpdateContractError::CurrencyLockedByAdjustments);
         }
     }
 

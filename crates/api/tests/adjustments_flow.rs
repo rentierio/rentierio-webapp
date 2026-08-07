@@ -167,6 +167,19 @@ fn new_tenant_party(first_name: &str, is_primary: bool) -> Value {
 /// adjustment test needs. Always starts 2027-01-01, indefinite, 1,450,000
 /// minor units/month, CZK.
 async fn create_contract_via_http(app: &axum::Router, token: &str) -> String {
+    create_contract_via_http_starting(app, token, "2027-01-01").await
+}
+
+/// Like [`create_contract_via_http`], but with a caller-chosen `startsOn` —
+/// needed by any test that also cancels the contract, since cancellation
+/// requires `startsOn` to still be in the future relative to *today*
+/// (unlike every other adjustment test here, which only cares about dates
+/// relative to each other, not to the real clock).
+async fn create_contract_via_http_starting(
+    app: &axum::Router,
+    token: &str,
+    starts_on: &str,
+) -> String {
     let unit_id = create_unit_via_http(app, token).await;
     let response = app
         .clone()
@@ -177,7 +190,7 @@ async fn create_contract_via_http(app: &axum::Router, token: &str) -> String {
             Some(json!({
                 "unitId": unit_id,
                 "contractNumber": "2027-001",
-                "startsOn": "2027-01-01",
+                "startsOn": starts_on,
                 "endsOn": null,
                 "monthlyRentAmountMinor": 1_450_000,
                 "currencyCode": "CZK",
@@ -386,7 +399,11 @@ async fn create_rejects_an_effective_on_before_the_contracts_starts_on() {
 async fn create_rejects_a_cancelled_contract() {
     let (app, state) = test_app().await;
     let (_workspace, token) = provision_workspace(&state, "adjustments-cancelled").await;
-    let contract_id = create_contract_via_http(&app, &token).await;
+    // Cancellation requires startsOn to still be in the future relative to
+    // today, unlike this file's other tests — a fixed future-looking date
+    // like "2027-01-01" would silently stop being in the future one day.
+    let future_start = (Utc::now().date_naive() + chrono::Duration::days(60)).to_string();
+    let contract_id = create_contract_via_http_starting(&app, &token, &future_start).await;
 
     let cancel_response = app
         .clone()
@@ -404,13 +421,55 @@ async fn create_rejects_a_cancelled_contract() {
         &app,
         &token,
         &contract_id,
-        sample_adjustment_payload("debit", 5_000, "2027-03-15"),
+        sample_adjustment_payload("debit", 5_000, &future_start),
     )
     .await;
     assert_eq!(response.status(), StatusCode::CONFLICT);
     assert_eq!(
         json_body(response).await["error"]["code"],
         "contract_cancelled"
+    );
+}
+
+/// Regression test for a review finding on PR #77: an adjustment recorded
+/// against a still-upcoming contract must not survive that contract being
+/// cancelled — `db::rental_contracts::cancel` deletes it in the same
+/// transaction as the status change (unit-tested directly in
+/// `crates/db/src/rental_contracts.rs`); this covers the same behavior
+/// through the real HTTP API end to end.
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn cancelling_a_contract_clears_its_adjustments() {
+    let (app, state) = test_app().await;
+    let (_workspace, token) = provision_workspace(&state, "adjustments-cancel-clears").await;
+    let future_start = (Utc::now().date_naive() + chrono::Duration::days(60)).to_string();
+    let contract_id = create_contract_via_http_starting(&app, &token, &future_start).await;
+
+    let create_response = create_adjustment(
+        &app,
+        &token,
+        &contract_id,
+        sample_adjustment_payload("debit", 5_000, &future_start),
+    )
+    .await;
+    assert_eq!(create_response.status(), StatusCode::CREATED);
+
+    let cancel_response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            &format!("/rental-contracts/{contract_id}/cancel"),
+            &token,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(cancel_response.status(), StatusCode::OK);
+
+    let listed = json_body(list_adjustments(&app, &token, &contract_id).await).await;
+    assert!(
+        listed["adjustments"].as_array().unwrap().is_empty(),
+        "a cancelled contract's tenancy never started and can never owe an adjustment"
     );
 }
 

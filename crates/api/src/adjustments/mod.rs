@@ -5,10 +5,10 @@
 //!
 //! Every handler in [`routes`] takes the authenticated
 //! [`crate::auth::context::AuthContext`] and threads its `workspace_id`
-//! into every `db::adjustments` call, and resolves the parent contract
-//! through a workspace-scoped lookup inside the same transaction as the
-//! insert — see `.agents/architecture.md`'s workspace-isolation rule. A
-//! contract belonging to a different workspace is always reported as
+//! into every `db::adjustments` call, and first resolves the parent
+//! contract through a workspace-scoped lookup — see
+//! `.agents/architecture.md`'s workspace-isolation rule. A contract
+//! belonging to a different workspace is always reported as
 //! [`crate::error::ApiError::ContractNotFound`], never a distinguishable
 //! "forbidden" response.
 

@@ -35,8 +35,18 @@ function currentMonthInput(): string {
   return todayIsoDate().slice(0, 7);
 }
 
+const MONTH_INPUT_PATTERN = /^(\d{4})-(\d{2})$/;
+
+/** A blank or malformed `periodStart` (an emptied `<input type="month">`,
+ * or free-text typed into a browser that falls back to a plain text field
+ * for it — Firefox has no native month picker) must never fall through to
+ * rendering the literal string `"undefined"` in this Czech-only UI. */
 function monthLabel(periodStart: string): string {
-  const [year, month] = periodStart.split("-");
+  const match = MONTH_INPUT_PATTERN.exec(periodStart);
+  if (!match) {
+    return "—";
+  }
+  const [, year, month] = match;
   const monthNames = [
     "Leden", "Únor", "Březen", "Duben", "Květen", "Červen",
     "Červenec", "Srpen", "Září", "Říjen", "Listopad", "Prosinec",
@@ -117,10 +127,21 @@ export function ObligationTimelineSection({
   const monthlyTotals = computeMonthlyTotals(obligations, adjustments);
   const totalAsOfDate = computeTotalAsOfDate(obligations, adjustments, asOfDate);
 
-  const selectedPeriodStart = monthInput ? `${monthInput}-01` : "";
+  const isMonthInputValid = MONTH_INPUT_PATTERN.test(monthInput);
+  const selectedPeriodStart = isMonthInputValid ? `${monthInput}-01` : "";
   const selectedMonthObligations = obligations
     .filter((obligation) => obligation.periodStart === selectedPeriodStart)
     .sort((a, b) => a.category.localeCompare(b.category));
+  // A period can genuinely have zero obligations after a real generate
+  // call (it falls entirely outside the contract's occupied window — see
+  // `domain::monthly_obligation`'s module doc comment) — that is a
+  // different, more informative state than "nobody has generated this
+  // month yet", so it's tracked via the mutation's own last result rather
+  // than conflated with it.
+  const generatedEmptyForSelectedPeriod =
+    generateObligations.isSuccess &&
+    generateObligations.variables === selectedPeriodStart &&
+    generateObligations.data.obligations.length === 0;
 
   return (
     <div className="flex flex-col gap-4">
@@ -147,7 +168,7 @@ export function ObligationTimelineSection({
                   setGenerateError(describeGenerateError(error, "Poplatky se nepodařilo vygenerovat.")),
               });
             }}
-            disabled={generateObligations.isPending || !monthInput}
+            disabled={generateObligations.isPending || !isMonthInputValid}
           >
             {generateObligations.isPending ? "Generujeme…" : "Vygenerovat"}
           </Button>
@@ -159,8 +180,18 @@ export function ObligationTimelineSection({
 
       {selectedMonthObligations.length === 0 ? (
         <EmptyState
-          title={`Pro měsíc ${monthLabel(selectedPeriodStart)} zatím nic nebylo vygenerováno`}
-          description={canGenerate ? "Vyberte měsíc výše a klikněte na „Vygenerovat“." : "Zatím bez dat."}
+          title={
+            generatedEmptyForSelectedPeriod
+              ? `Pro měsíc ${monthLabel(selectedPeriodStart)} nevznikly žádné poplatky`
+              : `Pro měsíc ${monthLabel(selectedPeriodStart)} zatím nic nebylo vygenerováno`
+          }
+          description={
+            generatedEmptyForSelectedPeriod
+              ? "Tento měsíc je mimo dobu nájmu podle smlouvy."
+              : canGenerate
+                ? "Vyberte měsíc výše a klikněte na „Vygenerovat“."
+                : "Zatím bez dat."
+          }
         />
       ) : (
         <Card>

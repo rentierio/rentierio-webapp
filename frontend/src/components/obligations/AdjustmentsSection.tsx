@@ -18,7 +18,11 @@ import { formatMoney } from "@/lib/money";
 // RecurringChargesSection's FIELD_ERROR_MESSAGES.
 const FIELD_ERROR_MESSAGES: Record<string, Record<string, string>> = {
   amountMinor: {
-    out_of_range: "Zadejte částku větší než nula.",
+    // The backend uses one code for both "too small" and "too large" (the
+    // same convention `domain::recurring_charge`/`domain::rental_contract`
+    // already use for their own amount fields) — the message must read
+    // correctly for either direction, not just assume zero/negative.
+    out_of_range: "Zadejte kladnou částku, která nepřekračuje maximální povolenou výši.",
   },
   currencyCode: {
     must_match_contract_currency: "Měna úpravy musí odpovídat měně smlouvy.",

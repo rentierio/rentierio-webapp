@@ -32,6 +32,25 @@ impl AdjustmentKind {
             Self::Credit => "credit",
         }
     }
+
+    /// `amount_minor` (always stored as a positive magnitude — see the
+    /// `adjustments` migration's column comment) as a signed contribution
+    /// to a running total: a debit increases what's owed, a credit
+    /// decreases it. This is the canonical home for that arithmetic rule —
+    /// `frontend/src/lib/obligationTotals.ts`'s
+    /// `adjustmentSignedAmountMinor` is its documented frontend mirror,
+    /// the same relationship `lib/date.ts`'s `isEffectiveOnDate` has to
+    /// [`crate::recurring_charge::is_effective_on`]. Kept in `domain`
+    /// rather than alongside `deposit`'s analogous sign handling (which
+    /// lives in the `db` crate only because a reversal's sign requires a
+    /// database round-trip to look up its target) since this rule needs
+    /// no I/O at all.
+    pub fn signed_amount_minor(self, amount_minor: i64) -> i64 {
+        match self {
+            Self::Debit => amount_minor,
+            Self::Credit => -amount_minor,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -196,6 +215,12 @@ mod tests {
     }
 
     #[test]
+    fn a_debit_adds_and_a_credit_subtracts() {
+        assert_eq!(AdjustmentKind::Debit.signed_amount_minor(5_000), 5_000);
+        assert_eq!(AdjustmentKind::Credit.signed_amount_minor(5_000), -5_000);
+    }
+
+    #[test]
     fn accepts_a_valid_debit_and_credit() {
         assert!(
             validate_new_adjustment(input(AdjustmentKind::Debit, 5_000, "Late payment fee"))
@@ -225,6 +250,32 @@ mod tests {
             validate_new_adjustment(input(AdjustmentKind::Debit, MAX_AMOUNT_MINOR + 1, "Reason"))
                 .unwrap_err();
         assert!(errors.iter().any(|e| e.field == "amountMinor"));
+    }
+
+    #[test]
+    fn accepts_an_amount_exactly_at_the_maximum() {
+        assert!(
+            validate_new_adjustment(input(AdjustmentKind::Debit, MAX_AMOUNT_MINOR, "Reason"))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn accepts_a_reason_at_the_maximum_length_and_rejects_one_over_it() {
+        // Multi-byte Czech characters pin `chars().count()` (character
+        // count) against `REASON_MAX_LEN`, matching the database's own
+        // `char_length()` bound rather than a byte-length count that would
+        // reject a shorter, valid Czech reason.
+        let at_max: String = "ě".repeat(REASON_MAX_LEN);
+        assert_eq!(at_max.chars().count(), REASON_MAX_LEN);
+        assert!(validate_new_adjustment(input(AdjustmentKind::Debit, 1_000, &at_max)).is_ok());
+
+        let over_max: String = "ě".repeat(REASON_MAX_LEN + 1);
+        let errors =
+            validate_new_adjustment(input(AdjustmentKind::Debit, 1_000, &over_max)).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "reason" && e.code == "too_long"));
     }
 
     #[test]

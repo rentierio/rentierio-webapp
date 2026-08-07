@@ -74,29 +74,30 @@ export function CreateAdjustmentDialog({
             value={amount}
             onChange={(event) => setAmount(event.target.value)}
             placeholder="500,00"
-            hint={`Měna se přebírá ze smlouvy (${currencyCode}).`}
+            inputMode="decimal"
+            // The field error takes over the hint slot when present —
+            // `TextInput` already wires `hint` to `aria-describedby`, so a
+            // screen reader announces the actual reason instead of just
+            // `aria-invalid`'s bare "invalid".
+            hint={fieldErrors?.amountMinor ?? `Měna se přebírá ze smlouvy (${currencyCode}).`}
             aria-invalid={fieldErrors?.amountMinor ? true : undefined}
           />
-          {fieldErrors?.amountMinor ? (
-            <p className="text-sm text-red-600">{fieldErrors.amountMinor}</p>
-          ) : null}
           <TextInput
             label="Datum účinnosti"
             type="date"
             value={effectiveOn}
             onChange={(event) => setEffectiveOn(event.target.value)}
+            hint={fieldErrors?.effectiveOn}
             aria-invalid={fieldErrors?.effectiveOn ? true : undefined}
           />
-          {fieldErrors?.effectiveOn ? (
-            <p className="text-sm text-red-600">{fieldErrors.effectiveOn}</p>
-          ) : null}
           <TextareaInput
             label="Důvod (povinný)"
             value={reason}
             onChange={(event) => setReason(event.target.value)}
+            maxLength={2000}
+            hint={fieldErrors?.reason}
             aria-invalid={fieldErrors?.reason ? true : undefined}
           />
-          {fieldErrors?.reason ? <p className="text-sm text-red-600">{fieldErrors.reason}</p> : null}
         </div>
         {submitError ? (
           <div className="mt-3">
