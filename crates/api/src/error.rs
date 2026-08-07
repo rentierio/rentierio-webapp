@@ -153,7 +153,7 @@ pub enum ApiError {
     UtilityMeterNotFound,
     /// An active meter with a matching (trimmed, case-insensitive) serial
     /// number already exists in this workspace.
-    DuplicateMeterSerialNumber,
+    UtilityMeterDuplicateSerialNumber,
 }
 
 impl ApiError {
@@ -197,7 +197,7 @@ impl ApiError {
             | ApiError::DepositClosingTransactionImmutable
             | ApiError::DepositClosed
             | ApiError::DepositClosingDateBeforeTransaction
-            | ApiError::DuplicateMeterSerialNumber => StatusCode::CONFLICT,
+            | ApiError::UtilityMeterDuplicateSerialNumber => StatusCode::CONFLICT,
         }
     }
 
@@ -245,7 +245,7 @@ impl ApiError {
                 "deposit_closing_date_before_transaction"
             }
             ApiError::UtilityMeterNotFound => "utility_meter_not_found",
-            ApiError::DuplicateMeterSerialNumber => "duplicate_meter_serial_number",
+            ApiError::UtilityMeterDuplicateSerialNumber => "utility_meter_duplicate_serial_number",
         }
     }
 
@@ -331,7 +331,7 @@ impl ApiError {
                 "A deposit cannot be closed before an already recorded later movement."
             }
             ApiError::UtilityMeterNotFound => "The requested utility meter was not found.",
-            ApiError::DuplicateMeterSerialNumber => {
+            ApiError::UtilityMeterDuplicateSerialNumber => {
                 "A meter with this serial number is already registered in this workspace."
             }
         }
@@ -499,7 +499,7 @@ mod tests {
             ApiError::InvalidRecurringChargeTransition,
             ApiError::ContractCancelled,
             ApiError::UtilityMeterNotFound,
-            ApiError::DuplicateMeterSerialNumber,
+            ApiError::UtilityMeterDuplicateSerialNumber,
         ] {
             let message = err.message();
             for forbidden in ["sqlx", "SELECT", "panic", "/home", "postgres://"] {

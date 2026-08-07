@@ -211,7 +211,9 @@ pub enum ArchivePropertyError {
 /// unit in the property has a current-or-future confirmed rental
 /// contract, the whole archival is rejected with
 /// [`ArchivePropertyError::HasCurrentOrFutureContract`] — never silently
-/// skipped or worked around.
+/// skipped or worked around. Once the property itself is archived, every
+/// meter belonging to it (its own main meters and every one of its units'
+/// sub-meters) is archived too, in the same transaction.
 ///
 /// The existence check, unit locks, active-unit count, and the archival
 /// itself all run inside one transaction (with the property row and every
@@ -279,6 +281,21 @@ pub async fn archive(
             return Err(ArchivePropertyError::HasActiveUnits { active_unit_count });
         }
     }
+
+    // Every unit under this property is now archived (either just above, or
+    // it already had none/zero active ones). Archive every meter that
+    // belongs to the property directly — its own main meters and, since
+    // `utility_meters.property_id` is set regardless of `unit_id`, every
+    // unit's sub-meters too — so an archived property never leaves an
+    // active meter behind, matching `units::archive`'s own cascade.
+    sqlx::query(
+        "UPDATE utility_meters SET status = 'archived', updated_at = now()
+         WHERE property_id = $1 AND workspace_id = $2 AND status = 'active'",
+    )
+    .bind(existing.id)
+    .bind(workspace_id)
+    .execute(&mut *tx)
+    .await?;
 
     let archived = sqlx::query_as::<_, Property>(&format!(
         "UPDATE properties SET status = 'archived', updated_at = now()
@@ -627,6 +644,68 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(unit.status, "archived");
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn archive_also_archives_the_propertys_own_and_its_units_meters() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let (property, created_units) = create_with_units(
+            &pool,
+            workspace_id,
+            &sample_property(),
+            &[sample_unit("Byt 1")],
+        )
+        .await
+        .unwrap();
+
+        let new_meter = |name: &str| {
+            domain::utility_meter::validate_new_utility_meter(
+                domain::utility_meter::NewUtilityMeter {
+                    meter_type: "electricity".to_string(),
+                    name: name.to_string(),
+                    serial_number: None,
+                    measurement_unit: "kWh".to_string(),
+                    decimal_places: 0,
+                    installed_on: chrono::NaiveDate::from_ymd_opt(2020, 1, 1).unwrap(),
+                    removed_on: None,
+                },
+            )
+            .unwrap()
+        };
+
+        let main_meter = crate::utility_meters::create_for_property(
+            &pool,
+            workspace_id,
+            property.id,
+            &new_meter("Hlavní elektroměr"),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let sub_meter = crate::utility_meters::create_for_unit(
+            &pool,
+            workspace_id,
+            created_units[0].id,
+            &new_meter("Elektroměr bytu"),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        archive(&pool, property.id, workspace_id, true)
+            .await
+            .unwrap();
+
+        for meter_id in [main_meter.id, sub_meter.id] {
+            let meter =
+                crate::utility_meters::find_by_id_and_workspace(&pool, meter_id, workspace_id)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(meter.status, "archived");
         }
     }
 

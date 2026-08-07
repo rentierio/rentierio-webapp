@@ -185,15 +185,18 @@ pub fn validate_new_utility_meter(
 }
 
 /// The editable-fields subset of [`NewUtilityMeter`] for
-/// `PATCH /meters/:meter_id`. Scope (`property_id`/`unit_id`) and
-/// `meter_type` are immutable after creation — see this module's doc
-/// comment — so they are not part of this type.
+/// `PATCH /meters/:meter_id`. Scope (`property_id`/`unit_id`), `meter_type`,
+/// `measurement_unit`, and `decimal_places` are all immutable after
+/// creation — the latter two describe the physical device just as much as
+/// `meter_type` does, and once readings exist (a later phase) silently
+/// changing either would reinterpret or truncate every historical reading
+/// derived from them. A meter registered with the wrong unit/precision is
+/// corrected by archiving it and creating a new one, not by editing it in
+/// place — see this module's doc comment.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UtilityMeterEdit {
     pub name: String,
     pub serial_number: Option<String>,
-    pub measurement_unit: String,
-    pub decimal_places: i16,
     pub installed_on: NaiveDate,
     pub removed_on: Option<NaiveDate>,
 }
@@ -203,8 +206,6 @@ pub struct UtilityMeterEdit {
 pub struct ValidatedUtilityMeterEdit {
     pub name: String,
     pub serial_number: Option<String>,
-    pub measurement_unit: String,
-    pub decimal_places: i16,
     pub installed_on: NaiveDate,
     pub removed_on: Option<NaiveDate>,
 }
@@ -221,13 +222,6 @@ pub fn validate_utility_meter_edit(
         input.serial_number.as_deref(),
         SERIAL_NUMBER_MAX_LEN,
     );
-    let measurement_unit = push_required(
-        &mut errors,
-        "measurementUnit",
-        &input.measurement_unit,
-        MEASUREMENT_UNIT_MAX_LEN,
-    );
-    let decimal_places = push_decimal_places(&mut errors, input.decimal_places);
     let removed_on = push_removed_on(&mut errors, input.installed_on, input.removed_on);
 
     if !errors.is_empty() {
@@ -237,8 +231,6 @@ pub fn validate_utility_meter_edit(
     Ok(ValidatedUtilityMeterEdit {
         name: name.expect("validated above: errors is empty"),
         serial_number: serial_number.expect("validated above: errors is empty"),
-        measurement_unit: measurement_unit.expect("validated above: errors is empty"),
-        decimal_places: decimal_places.expect("validated above: errors is empty"),
         installed_on: input.installed_on,
         removed_on: removed_on.expect("validated above: errors is empty"),
     })
@@ -438,8 +430,6 @@ mod tests {
         let edit = UtilityMeterEdit {
             name: "Elektroměr".to_string(),
             serial_number: None,
-            measurement_unit: "kWh".to_string(),
-            decimal_places: 0,
             installed_on,
             removed_on: Some(installed_on - chrono::Duration::days(1)),
         };

@@ -36,7 +36,7 @@ fn map_create_error(
 ) -> ApiError {
     match err {
         db::utility_meters::CreateUtilityMeterError::DuplicateSerialNumber => {
-            ApiError::DuplicateMeterSerialNumber
+            ApiError::UtilityMeterDuplicateSerialNumber
         }
         db::utility_meters::CreateUtilityMeterError::Database(err) => map_db_error(context, err),
     }
@@ -77,8 +77,6 @@ impl From<UtilityMeterInput> for domain::utility_meter::NewUtilityMeter {
 pub struct UtilityMeterEditInput {
     pub name: String,
     pub serial_number: Option<String>,
-    pub measurement_unit: String,
-    pub decimal_places: i16,
     pub installed_on: NaiveDate,
     pub removed_on: Option<NaiveDate>,
 }
@@ -88,8 +86,6 @@ impl From<UtilityMeterEditInput> for domain::utility_meter::UtilityMeterEdit {
         domain::utility_meter::UtilityMeterEdit {
             name: input.name,
             serial_number: input.serial_number,
-            measurement_unit: input.measurement_unit,
-            decimal_places: input.decimal_places,
             installed_on: input.installed_on,
             removed_on: input.removed_on,
         }
@@ -191,7 +187,7 @@ pub async fn list_meters_for_property(
         .map_err(|err| map_db_error("loading property for meter listing", err))?
         .ok_or(ApiError::PropertyNotFound)?;
 
-    let meters = db::utility_meters::list_for_property_and_workspace(
+    let meters = db::utility_meters::list_active_for_property_and_workspace(
         &state.db_pool,
         property_id,
         ctx.workspace_id,
@@ -239,10 +235,13 @@ pub async fn list_meters_for_unit(
         .map_err(|err| map_db_error("loading unit for meter listing", err))?
         .ok_or(ApiError::UnitNotFound)?;
 
-    let meters =
-        db::utility_meters::list_for_unit_and_workspace(&state.db_pool, unit_id, ctx.workspace_id)
-            .await
-            .map_err(|err| map_db_error("listing meters for unit", err))?;
+    let meters = db::utility_meters::list_active_for_unit_and_workspace(
+        &state.db_pool,
+        unit_id,
+        ctx.workspace_id,
+    )
+    .await
+    .map_err(|err| map_db_error("listing meters for unit", err))?;
 
     Ok(Json(UtilityMeterListResponse {
         meters: meters.into_iter().map(UtilityMeterSummary::from).collect(),
@@ -273,9 +272,10 @@ pub async fn get_meter(
 
 /// Replaces a meter's own editable fields — every field is required in the
 /// body; there is no field-level partial update despite the HTTP method.
-/// Workspace, property, unit, id, meter type, timestamps, and status are
-/// never accepted here — scope/type are fixed at creation, and status
-/// changes only go through `POST /meters/:meter_id/archive`.
+/// Workspace, property, unit, id, meter type, measurement unit, decimal
+/// precision, timestamps, and status are never accepted here — scope,
+/// type, unit of measure, and precision are all fixed at creation, and
+/// status changes only go through `POST /meters/:meter_id/archive`.
 pub async fn update_meter(
     State(state): State<AppState>,
     ctx: AuthContext,

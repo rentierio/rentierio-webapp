@@ -356,6 +356,28 @@ the required deposit on `rental_contracts` remains only the contractual term.
   does not introduce a document domain or file storage. Closing movements
   cannot be individually reversed; a later correction/replacement workflow
   must preserve the original closing for documents already linked to it.
+- **Once a contract's deposit is closed, no further deposit transaction of
+  any kind may be created** — not a new receipt, correction, or reversal —
+  enforced inside the same locked-contract transaction `create`/`close`
+  already use, so it holds under concurrent entries too. This is the
+  application-level backstop for the previous bullet: a correction to a
+  closed deposit must go through the not-yet-built replacement workflow,
+  never the ordinary transaction endpoint.
+- **A closing's own date can never precede an already-recorded later
+  transaction.** Closing settles the balance *as of* its date; accepting an
+  earlier date while a later movement already exists would show a return
+  happening before the receipt that funded it. Rejected the same way an
+  unended contract or a future date is — before any deduction/final-return
+  row is written.
+- The frontend deposit ledger (`DepositLedgerSection.tsx`) mirrors this
+  finality: once any transaction carries a `closingId`, "Zapsat pohyb",
+  "Uzavřít kauci", and "Stornovat" are hidden rather than left to fail
+  server-side, and `DepositClosingDialog`'s date field uses
+  `lib/date.ts`'s `utcTodayIsoDate` (not the local-timezone `todayIsoDate`)
+  for its `today` default/max, since the server's own "today" for this
+  check is UTC (`Utc::now().date_naive()`) — using the browser's local date
+  here would disagree with the server by a day during the UTC-to-Prague
+  offset window.
 
 ## Utility meters
 
@@ -368,12 +390,21 @@ implementation:
   one of that property's units (a "sub-meter") — never directly to a
   tenant, the same rule "Properties and units" above already establishes
   for occupancy. `utility_meters.property_id` is always set;
-  `utility_meters.unit_id` is set only for a sub-meter. Scope is fixed at
-  creation and never changes afterward — there is no "move meter"
-  operation; creation is exposed as two entry points
+  `utility_meters.unit_id` is set only for a sub-meter. Scope, `meter_type`,
+  `measurement_unit`, and `decimal_places` are all fixed at creation and
+  never change afterward — there is no "move meter" operation, and
+  `measurement_unit`/`decimal_places` describe the physical device just as
+  much as `meter_type` does, so silently changing either once readings
+  exist (a later phase) would reinterpret or truncate every historical
+  reading derived from them. A meter registered with the wrong scope, unit,
+  or precision is corrected by archiving it and creating a new one, not by
+  editing it in place. Creation is exposed as two entry points
   (`POST /properties/:property_id/meters` and
   `POST /units/:unit_id/meters`) so a client never supplies a `property_id`
-  that could mismatch a unit's own property.
+  that could mismatch a unit's own property, and both reject an archived
+  property/unit the same way `units::create` already rejects an archived
+  property — a meter is never created active under a parent that is
+  already read-only history.
 - **A sub-meter's `unit_id` must belong to the exact `property_id`/
   `workspace_id` already stored on its own row — enforced by a composite
   foreign key**, `utility_meters(unit_id, property_id, workspace_id) ->
@@ -390,16 +421,30 @@ implementation:
   unlike `recurring_charges`' `custom` category, carries no separate
   free-text label column — a meter's required `name` field already serves
   that purpose for a `custom` meter.
+- **Archiving a property or unit archives every meter that belongs to it,
+  in the same transaction** (`db::properties::archive`,
+  `db::units::archive`) — an archived property/unit never leaves an active
+  meter behind, and this is exactly what makes the previous bullet's
+  archived-parent rejection on create consistent: a parent is never
+  "closed for new meters" while an old one under it stays active. A
+  property's own meter-archiving update matches on `property_id` alone, so
+  it covers its own main meters and every one of its units' sub-meters in
+  one statement, regardless of whether `cascade_archive_units` was used.
 - `status` (`active`/`archived`) and `removed_on` are deliberately
   independent facts, not one field driving the other. `status` is the
   registry-visibility lifecycle — the same archived-never-deleted
-  semantics "Properties and units" already establishes, with no
-  dependency-blocking check on archive (unlike a unit/property blocking on
-  an active contract) because no child table depends on a meter row yet.
-  `removed_on` is a physical fact (the meter was physically taken out of
-  service / replaced on-site on that date) that can be set without
-  archiving the record, so its history stays visible in the active list
-  until a separate archive action hides it.
+  semantics "Properties and units" already establishes; archiving a meter
+  itself has no dependency-blocking check (unlike a unit/property blocking
+  on an active contract) because no child table depends on a meter row
+  yet. `removed_on` is a physical fact (the meter was physically taken out
+  of service / replaced on-site on that date) that can be set without
+  archiving the record. The active-meter listings
+  (`db::utility_meters::list_active_for_property_and_workspace`/
+  `list_active_for_unit_and_workspace`, mirroring
+  `units::list_active_for_property`'s naming and `status = 'active'`
+  filter) are what actually hides an archived meter — a removed-but-not-
+  archived meter's history stays visible in them until a separate archive
+  action drops it out.
 - Active serial numbers are unique per workspace using a normalized
   (trimmed, case-insensitive) comparison
   (`utility_meters_active_serial_number_unique`, a partial unique index

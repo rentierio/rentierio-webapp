@@ -279,6 +279,29 @@ used to show — see "Resolved questions" below.
   date as explicitly optional?** Resolved: nullable. A landlord often
   doesn't have an old meter's serial number on hand when first registering
   it in the system, and requiring it would block that common case.
+- **Are `measurement_unit` and `decimal_places` editable after creation,
+  like name/serial number/dates, or fixed like `meter_type`?** Resolved:
+  fixed. Both describe the physical device just as much as `meter_type`
+  does; once meter readings exist (a later phase), silently changing
+  either would reinterpret or truncate every historical reading computed
+  from them. A mis-registered meter is corrected by archiving it and
+  creating a new one, not by editing it in place.
+- **Does an archived meter still appear in the "meters for this property/
+  unit" list, and does archiving a property or unit do anything to its
+  meters?** Resolved, as one consistent answer to both halves: an archived
+  meter drops out of `list_active_for_property_and_workspace`/
+  `list_active_for_unit_and_workspace` (mirroring
+  `units::list_active_for_property`'s "active" naming and filter), and
+  `properties::archive`/`units::archive` archive every meter belonging to
+  the property/unit being archived, in the same transaction. Without the
+  second half, an archived property could strand an active meter whose
+  serial number then stays reserved workspace-wide with no discoverable
+  owner in any UI list built against the first half.
+- **Can a new meter be created under an already-archived property/unit?**
+  Resolved: no — `create_for_property`/`create_for_unit` reject an
+  archived parent exactly like `units::create` already rejects an archived
+  property, keeping the previous bullet's cascade meaningful: a parent
+  never re-gains an active meter once archiving has cleared them all away.
 
 ## Deliberately open questions
 

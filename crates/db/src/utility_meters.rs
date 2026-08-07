@@ -10,7 +10,11 @@
 //! Meter creation is exposed as two entry points, [`create_for_property`]
 //! and [`create_for_unit`], so a caller never supplies a `property_id` that
 //! could mismatch a unit's own property — [`create_for_unit`] resolves
-//! `property_id` from the unit itself.
+//! `property_id` from the unit itself. Both reject an archived parent, and
+//! archiving a property or unit ([`crate::properties::archive`],
+//! [`crate::units::archive`]) archives its own meters in the same
+//! transaction — an archived parent never has an active meter, in either
+//! direction.
 
 use chrono::{DateTime, NaiveDate, Utc};
 use domain::utility_meter::{ValidatedUtilityMeter, ValidatedUtilityMeterEdit};
@@ -71,8 +75,8 @@ fn map_insert_error(err: sqlx::Error) -> CreateUtilityMeterError {
     }
 }
 
-async fn insert(
-    pool: &PgPool,
+async fn insert<'e, E: sqlx::PgExecutor<'e>>(
+    executor: E,
     workspace_id: Uuid,
     property_id: Uuid,
     unit_id: Option<Uuid>,
@@ -95,61 +99,91 @@ async fn insert(
     .bind(meter.decimal_places)
     .bind(meter.installed_on)
     .bind(meter.removed_on)
-    .fetch_one(pool)
+    .fetch_one(executor)
     .await
 }
 
-/// Create a main meter under an existing property in this workspace.
-/// Returns `Ok(None)` if no such property exists (wrong workspace or
-/// unknown id) — a property does not need to be active, since a meter has
-/// no bearing on the property's own archival rules.
+/// Create a main meter under an existing, still-active property in this
+/// workspace. Returns `Ok(None)` if no such property exists (wrong
+/// workspace, unknown id, or the property is archived — archived
+/// properties are read-only and never gain new meters, the same rule
+/// `units::create` already applies for units).
+///
+/// The property lookup and the insert run in one transaction, with the
+/// property row locked `FOR SHARE` — the same pairing `units::create` uses
+/// against `properties::archive`'s `FOR UPDATE` lock, so a concurrent
+/// archive can't race a meter into existence under a property that just
+/// became archived (and `properties::archive` itself now archives the
+/// property's meters, so a meter created here is never later stranded
+/// active under an archived parent).
 pub async fn create_for_property(
     pool: &PgPool,
     workspace_id: Uuid,
     property_id: Uuid,
     meter: &ValidatedUtilityMeter,
 ) -> Result<Option<UtilityMeter>, CreateUtilityMeterError> {
-    let exists: Option<bool> =
-        sqlx::query_scalar("SELECT true FROM properties WHERE id = $1 AND workspace_id = $2")
-            .bind(property_id)
-            .bind(workspace_id)
-            .fetch_optional(pool)
-            .await?;
+    let mut tx = pool.begin().await?;
 
-    if exists != Some(true) {
+    let is_active_property: Option<bool> = sqlx::query_scalar(
+        "SELECT status = 'active' FROM properties WHERE id = $1 AND workspace_id = $2 FOR SHARE",
+    )
+    .bind(property_id)
+    .bind(workspace_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    if is_active_property != Some(true) {
         return Ok(None);
     }
 
-    let created = insert(pool, workspace_id, property_id, None, meter)
+    let created = insert(&mut *tx, workspace_id, property_id, None, meter)
         .await
         .map_err(map_insert_error)?;
+    tx.commit().await?;
     Ok(Some(created))
 }
 
-/// Create a sub-meter under an existing unit in this workspace, deriving
-/// `property_id` from the unit itself so a sub-meter's property can never
-/// mismatch its unit's own property. Returns `Ok(None)` if no such unit
-/// exists (wrong workspace or unknown id).
+/// Create a sub-meter under an existing, still-active unit in this
+/// workspace, deriving `property_id` from the unit itself so a sub-meter's
+/// property can never mismatch its unit's own property. Returns `Ok(None)`
+/// if no such unit exists (wrong workspace, unknown id, or the unit is
+/// archived).
+///
+/// Only the unit's own status is checked, not its property's separately:
+/// `properties::archive` never archives a property while it still has an
+/// active unit (its non-cascade path requires zero active units, and its
+/// cascade path archives every active unit first), so an active unit's
+/// property is always active too. The unit lookup and the insert run in
+/// one transaction with the unit row locked `FOR SHARE`, mirroring
+/// `create_for_property` above and `units::create`'s own pairing against
+/// `units::archive`'s `FOR UPDATE` lock.
 pub async fn create_for_unit(
     pool: &PgPool,
     workspace_id: Uuid,
     unit_id: Uuid,
     meter: &ValidatedUtilityMeter,
 ) -> Result<Option<UtilityMeter>, CreateUtilityMeterError> {
-    let property_id: Option<Uuid> =
-        sqlx::query_scalar("SELECT property_id FROM units WHERE id = $1 AND workspace_id = $2")
-            .bind(unit_id)
-            .bind(workspace_id)
-            .fetch_optional(pool)
-            .await?;
+    let mut tx = pool.begin().await?;
 
-    let Some(property_id) = property_id else {
+    let unit: Option<(Uuid, bool)> = sqlx::query_as(
+        "SELECT property_id, status = 'active' FROM units WHERE id = $1 AND workspace_id = $2 FOR SHARE",
+    )
+    .bind(unit_id)
+    .bind(workspace_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some((property_id, is_active_unit)) = unit else {
         return Ok(None);
     };
+    if !is_active_unit {
+        return Ok(None);
+    }
 
-    let created = insert(pool, workspace_id, property_id, Some(unit_id), meter)
+    let created = insert(&mut *tx, workspace_id, property_id, Some(unit_id), meter)
         .await
         .map_err(map_insert_error)?;
+    tx.commit().await?;
     Ok(Some(created))
 }
 
@@ -167,16 +201,19 @@ pub async fn find_by_id_and_workspace(
     .await
 }
 
-/// Every meter under a property (main meters and every unit's sub-meters
-/// alike), ordered most recently created first.
-pub async fn list_for_property_and_workspace(
+/// Active meters under a property (main meters and every unit's sub-meters
+/// alike), ordered most recently created first. Excludes archived meters —
+/// the same "active" list convention `units::list_active_for_property`
+/// already uses; an archived meter remains reachable individually via
+/// [`find_by_id_and_workspace`], it just drops out of this listing.
+pub async fn list_active_for_property_and_workspace(
     pool: &PgPool,
     property_id: Uuid,
     workspace_id: Uuid,
 ) -> Result<Vec<UtilityMeter>, sqlx::Error> {
     sqlx::query_as::<_, UtilityMeter>(&format!(
         "SELECT {UTILITY_METER_COLUMNS} FROM utility_meters
-         WHERE property_id = $1 AND workspace_id = $2
+         WHERE property_id = $1 AND workspace_id = $2 AND status = 'active'
          ORDER BY created_at DESC"
     ))
     .bind(property_id)
@@ -185,16 +222,18 @@ pub async fn list_for_property_and_workspace(
     .await
 }
 
-/// A single unit's own sub-meters only (never that unit's property's main
-/// meters), ordered most recently created first.
-pub async fn list_for_unit_and_workspace(
+/// A single unit's own active sub-meters only (never that unit's
+/// property's main meters, and never an archived sub-meter — see
+/// [`list_active_for_property_and_workspace`]), ordered most recently
+/// created first.
+pub async fn list_active_for_unit_and_workspace(
     pool: &PgPool,
     unit_id: Uuid,
     workspace_id: Uuid,
 ) -> Result<Vec<UtilityMeter>, sqlx::Error> {
     sqlx::query_as::<_, UtilityMeter>(&format!(
         "SELECT {UTILITY_METER_COLUMNS} FROM utility_meters
-         WHERE unit_id = $1 AND workspace_id = $2
+         WHERE unit_id = $1 AND workspace_id = $2 AND status = 'active'
          ORDER BY created_at DESC"
     ))
     .bind(unit_id)
@@ -204,11 +243,13 @@ pub async fn list_for_unit_and_workspace(
 }
 
 /// Replaces a meter's own editable fields — never `workspace_id`,
-/// `property_id`, `unit_id`, `id`, `meter_type`, timestamps, or `status`
-/// (status changes only go through [`archive`]; scope and type are fixed
-/// at creation — see this module's doc comment). Returns `Ok(None)` if the
-/// meter does not exist in this workspace, or if it is archived — archived
-/// meters are read-only history and cannot be edited back to life.
+/// `property_id`, `unit_id`, `id`, `meter_type`, `measurement_unit`,
+/// `decimal_places`, timestamps, or `status` (status changes only go
+/// through [`archive`]; scope, type, unit of measure, and precision are
+/// all fixed at creation — see this module's and `domain::utility_meter`'s
+/// doc comments). Returns `Ok(None)` if the meter does not exist in this
+/// workspace, or if it is archived — archived meters are read-only history
+/// and cannot be edited back to life.
 pub async fn update(
     pool: &PgPool,
     id: Uuid,
@@ -217,15 +258,13 @@ pub async fn update(
 ) -> Result<Option<UtilityMeter>, CreateUtilityMeterError> {
     sqlx::query_as::<_, UtilityMeter>(&format!(
         "UPDATE utility_meters
-         SET name = $1, serial_number = $2, measurement_unit = $3, decimal_places = $4,
-             installed_on = $5, removed_on = $6, updated_at = now()
-         WHERE id = $7 AND workspace_id = $8 AND status = 'active'
+         SET name = $1, serial_number = $2, installed_on = $3, removed_on = $4,
+             updated_at = now()
+         WHERE id = $5 AND workspace_id = $6 AND status = 'active'
          RETURNING {UTILITY_METER_COLUMNS}"
     ))
     .bind(&edit.name)
     .bind(&edit.serial_number)
-    .bind(&edit.measurement_unit)
-    .bind(edit.decimal_places)
     .bind(edit.installed_on)
     .bind(edit.removed_on)
     .bind(id)
@@ -420,6 +459,42 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn create_for_property_rejects_an_archived_property() {
+        let pool = test_pool().await;
+        let (workspace_id, property_id, _unit_id) = setup_workspace_property_and_unit(&pool).await;
+        crate::properties::archive(&pool, property_id, workspace_id, true)
+            .await
+            .unwrap();
+
+        let result = create_for_property(&pool, workspace_id, property_id, &sample_meter(None))
+            .await
+            .unwrap();
+        assert!(
+            result.is_none(),
+            "an archived property must never gain new meters"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn create_for_unit_rejects_an_archived_unit() {
+        let pool = test_pool().await;
+        let (workspace_id, _property_id, unit_id) = setup_workspace_property_and_unit(&pool).await;
+        crate::units::archive(&pool, unit_id, workspace_id)
+            .await
+            .unwrap();
+
+        let result = create_for_unit(&pool, workspace_id, unit_id, &sample_meter(None))
+            .await
+            .unwrap();
+        assert!(
+            result.is_none(),
+            "an archived unit must never gain new sub-meters"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
     async fn duplicate_active_serial_number_in_workspace_is_rejected() {
         let pool = test_pool().await;
         let (workspace_id, property_id, _unit_id) = setup_workspace_property_and_unit(&pool).await;
@@ -499,7 +574,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
-    async fn list_for_property_includes_main_and_sub_meters() {
+    async fn list_active_for_property_includes_main_and_sub_meters() {
         let pool = test_pool().await;
         let (workspace_id, property_id, unit_id) = setup_workspace_property_and_unit(&pool).await;
 
@@ -517,16 +592,66 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        let all = list_for_property_and_workspace(&pool, property_id, workspace_id)
+        let all = list_active_for_property_and_workspace(&pool, property_id, workspace_id)
             .await
             .unwrap();
         assert_eq!(all.len(), 2);
 
-        let unit_only = list_for_unit_and_workspace(&pool, unit_id, workspace_id)
+        let unit_only = list_active_for_unit_and_workspace(&pool, unit_id, workspace_id)
             .await
             .unwrap();
         assert_eq!(unit_only.len(), 1);
         assert_eq!(unit_only[0].unit_id, Some(unit_id));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn list_active_excludes_archived_meters() {
+        let pool = test_pool().await;
+        let (workspace_id, property_id, unit_id) = setup_workspace_property_and_unit(&pool).await;
+
+        let main = create_for_property(
+            &pool,
+            workspace_id,
+            property_id,
+            &sample_meter(Some("MAIN-1")),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let sub = create_for_unit(&pool, workspace_id, unit_id, &sample_meter(Some("SUB-1")))
+            .await
+            .unwrap()
+            .unwrap();
+        archive(&pool, main.id, workspace_id).await.unwrap();
+        archive(&pool, sub.id, workspace_id).await.unwrap();
+
+        let for_property = list_active_for_property_and_workspace(&pool, property_id, workspace_id)
+            .await
+            .unwrap();
+        assert!(for_property.is_empty());
+
+        let for_unit = list_active_for_unit_and_workspace(&pool, unit_id, workspace_id)
+            .await
+            .unwrap();
+        assert!(for_unit.is_empty());
+
+        assert!(find_by_id_and_workspace(&pool, main.id, workspace_id)
+            .await
+            .unwrap()
+            .is_some());
+    }
+
+    fn sample_edit(installed_on: NaiveDate) -> domain::utility_meter::ValidatedUtilityMeterEdit {
+        domain::utility_meter::validate_utility_meter_edit(
+            domain::utility_meter::UtilityMeterEdit {
+                name: "Renamed".to_string(),
+                serial_number: None,
+                installed_on,
+                removed_on: None,
+            },
+        )
+        .unwrap()
     }
 
     #[tokio::test]
@@ -540,18 +665,7 @@ mod tests {
             .unwrap();
         archive(&pool, meter.id, workspace_id).await.unwrap();
 
-        let edit = domain::utility_meter::validate_utility_meter_edit(
-            domain::utility_meter::UtilityMeterEdit {
-                name: "Renamed".to_string(),
-                serial_number: None,
-                measurement_unit: "kWh".to_string(),
-                decimal_places: 0,
-                installed_on: meter.installed_on,
-                removed_on: None,
-            },
-        )
-        .unwrap();
-
+        let edit = sample_edit(meter.installed_on);
         let result = update(&pool, meter.id, workspace_id, &edit).await.unwrap();
         assert!(result.is_none());
     }
@@ -569,18 +683,7 @@ mod tests {
             .await
             .unwrap();
 
-        let edit = domain::utility_meter::validate_utility_meter_edit(
-            domain::utility_meter::UtilityMeterEdit {
-                name: "Renamed".to_string(),
-                serial_number: None,
-                measurement_unit: "kWh".to_string(),
-                decimal_places: 0,
-                installed_on: meter.installed_on,
-                removed_on: None,
-            },
-        )
-        .unwrap();
-
+        let edit = sample_edit(meter.installed_on);
         let result = update(&pool, meter.id, other_workspace.id, &edit)
             .await
             .unwrap();
