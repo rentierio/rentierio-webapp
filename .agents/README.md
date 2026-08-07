@@ -10,6 +10,7 @@ this repository. Read these files before making non-trivial changes.
 | [`domain-overview.md`](./domain-overview.md) | The business domain: entities, relationships, and lifecycle. |
 | [`coding-guidelines.md`](./coding-guidelines.md) | Conventions to follow when writing Rust in this repo. |
 | [`roadmap.md`](./roadmap.md) | Planned phases of work, in order. |
+| [`design/`](./design/) | Design handoffs for upcoming UI work — reference prototypes, not production code. |
 
 ## Current state
 
