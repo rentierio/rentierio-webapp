@@ -20,6 +20,7 @@ import {
 } from "@/components/contracts/contractOptions";
 import { TerminateContractDialog } from "@/components/contracts/TerminateContractDialog";
 import { RecurringChargesSection } from "@/components/recurringCharges/RecurringChargesSection";
+import { DepositLedgerSection } from "@/components/contracts/DepositLedgerSection";
 import { formatIsoDate, todayIsoDate } from "@/lib/date";
 import { formatMoney } from "@/lib/money";
 
@@ -178,6 +179,8 @@ export function ContractDetailPage() {
       </Card>
 
       <RecurringChargesSection contract={contract} />
+
+      <DepositLedgerSection contractId={contractId} canRecord={contract.status !== "cancelled"} />
 
       <div>
         <h2 className="text-lg font-semibold text-slate-900">Nájemníci</h2>

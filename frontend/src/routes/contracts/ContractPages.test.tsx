@@ -161,7 +161,7 @@ describe("ContractDetailPage", () => {
     expect(await screen.findByRole("heading", { name: "Dům Křižíkova · Byt 1" })).toBeInTheDocument();
     expect(screen.getByText("Číslo smlouvy: 2027-001")).toBeInTheDocument();
     expect(screen.getByText("14 500,00 Kč")).toBeInTheDocument();
-    expect(screen.getByText("29 000,00 Kč")).toBeInTheDocument();
+    expect(screen.getAllByText("29 000,00 Kč").length).toBeGreaterThan(0);
     expect(screen.getByRole("link", { name: "Jan Novák" })).toBeInTheDocument();
     expect(screen.getByText("Hlavní kontakt")).toBeInTheDocument();
   });
@@ -288,6 +288,30 @@ describe("ContractDetailPage", () => {
     });
     renderApp(`/app/contracts/${CONTRACT_ID}`);
     expect(await screen.findByText(/Aktuálně držená částka zahrnuje také jednu evidovanou opravu/u)).toBeInTheDocument();
+  });
+
+  it("keeps cancelled-contract deposit history read-only", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: {
+        GET: () => jsonResponse(contractSummary({ status: "cancelled", temporalState: "cancelled" })),
+      },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/deposit-transactions`]: {
+        GET: () => jsonResponse({
+          requiredAmountMinor: 2_900_000, heldAmountMinor: 2_900_000, currencyCode: "CZK",
+          transactions: [
+            { id: "d1", contractId: CONTRACT_ID, kind: "receipt", amountMinor: 2_900_000, balanceEffectMinor: 2_900_000, currencyCode: "CZK", occurredOn: "2027-01-02", reason: null, reversesTransactionId: null, createdAt: "2027-01-02T10:00:00Z" },
+          ],
+        }),
+      },
+    });
+
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+
+    await screen.findByRole("heading", { name: "Kauce" });
+    expect(screen.queryByRole("button", { name: "Zapsat pohyb" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Stornovat přijetí/u })).not.toBeInTheDocument();
+    expect(screen.getAllByText("29 000,00 Kč").length).toBeGreaterThan(0);
   });
 
   it("shows a not-found message for a contract outside this workspace", async () => {
