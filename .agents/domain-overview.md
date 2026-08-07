@@ -5,7 +5,9 @@ and `Unit` (Phase 1a) are implemented in `crates/domain/src/property.rs`
 and `unit.rs`; `Person` and `RentalContract`/`ContractParty` (Phase 1b)
 are implemented in `person.rs` and `rental_contract.rs`; `RecurringCharge`
 (Phase 2, PR 2.1) is implemented in `recurring_charge.rs`, together with
-the `recurring_charges` migration — see `.agents/roadmap.md`. Everything
+the `recurring_charges` migration; the monthly obligation engine (Phase 2,
+PR 2.4) is implemented in `monthly_obligation.rs`, together with the
+`monthly_obligations` migration — see `.agents/roadmap.md`. Everything
 else below is still just the shared vocabulary to design toward and the
 first thing to translate into `domain` crate types when its phase starts.
 Treat the unimplemented parts as a starting point to refine, not a locked
@@ -65,8 +67,20 @@ spec.
   (`RentalContract` + category + custom label), and non-overlapping
   effective periods per identity are enforced by a PostgreSQL exclusion
   constraint. *Implemented, including the repository, HTTP API, and React
-  UI (`.agents/roadmap.md`'s PRs 2.2-2.3); generated monthly obligations
-  are a later, focused PR (PR 2.4).*
+  UI (`.agents/roadmap.md`'s PRs 2.2-2.3).*
+- **Monthly Obligation** (implemented as a `db::monthly_obligations` row,
+  computed by `domain::monthly_obligation::generate_obligations_for_period`)
+  — a materialized, billable row: for one contract, one calendar month,
+  and one charge definition (or the contract's own rent, as a fallback for
+  a gap no `rent`-category charge covers), the amount owed and the date
+  it's due. Generation is on-demand (`POST .../obligations/generate`), not
+  automatic, and always replaces whatever was previously stored for that
+  exact `(contract, month)` pair rather than accumulating duplicates — see
+  "Resolved questions" below for the calendar rules (partial-month
+  proration, due-day clamping, per-gap rent fallback) this computation
+  applies. *Implemented — calculation and on-demand generation only; an
+  obligation timeline UI, payment allocation, and settlements are later,
+  focused PRs (PR 2.5 onward).*
 - **Payment** — a record of rent (and possibly other charges) paid by a
   tenant against a contract: amount, date, and what it covers (e.g. which
   billing period), including whether/when a deposit was actually
@@ -101,6 +115,7 @@ Unit 1───* UtilityMeter
 UtilityMeter 1───* MeterReading
 Unit 1───* RentalContract *───* Person   (through ContractParty)
 RentalContract 1───* RecurringCharge
+RentalContract 1───* MonthlyObligation   (RecurringCharge 0..1───* MonthlyObligation)
 RentalContract 1───* Payment
 RentalContract 1───* AnnualSettlement
 (Property | Unit | Person | RentalContract | AnnualSettlement) 1───* Document
@@ -161,6 +176,45 @@ used to show — see "Resolved questions" below.
   version. See `CLAUDE.md`'s "Recurring charges" section for the
   durable rule this implies for every later PR that needs "the current
   monthly rent".
+
+## Resolved questions (Phase 2, PR 2.4)
+
+- **How does a charge's effective period interact with the end of a
+  tenancy, when a charge's own `validTo` is left deliberately unbounded
+  past the contract?** Resolved: bounded by the contract's own effective
+  occupied window when generating obligations — `starts_on..=
+  terminated_on` once terminated, `starts_on..=ends_on` otherwise
+  (unbounded above when `ends_on` is `None`) — the same window
+  `rental_contracts_no_overlapping_occupancy`'s `CASE` expression already
+  uses. A charge's stored `validTo` itself stays unbounded; only
+  obligation *generation* clips to the contract's window.
+- **What is partial first/last month behavior, and due-day behavior for
+  short months?** Resolved: partial months are prorated by calendar days
+  relative to the *full* month's day count (round-half-up, integer minor
+  units, never a float) — a charge version covering the whole requested
+  month is billed at its exact amount, never a drifted "31/31 proration".
+  A `due_day` of 29-31 clamps to a shorter month's actual last day (a
+  due day of 31 in April resolves to April 30th), not a rollover into the
+  next month or a skipped charge.
+- **Does the contractual-rent fallback (deferred since PR 2.1) apply per
+  month, or per uncovered gap within a month?** Resolved: per gap. A month
+  with a `rent`-category charge covering only part of it (started or
+  ended mid-month, or two versions leave a gap between them) still owes
+  the contract's own `monthly_rent_amount_minor` for exactly the
+  uncovered days — never the whole month just because *a* rent charge
+  existed somewhere in it, and never omitted just because *some* rent
+  charge did too.
+- **How is generation made idempotent and safe under concurrent
+  execution?** Resolved: `generate_for_period` locks the parent contract
+  row `FOR UPDATE`, then deletes and reinserts every obligation row for
+  that exact `(contract_id, period_start)` in one transaction. The
+  exclusive lock serializes concurrent calls for the same contract (so
+  their delete-then-insert pairs can never interleave) and also blocks
+  any concurrent recurring-charge create/supersede/end on it (each of
+  those takes only a `FOR SHARE` lock on the contract first), so the
+  charges read during generation are a consistent snapshot. Verified with
+  a real-PostgreSQL test running two `generate_for_period` calls
+  concurrently and asserting no duplicate rows.
 
 ## Deliberately open questions
 
