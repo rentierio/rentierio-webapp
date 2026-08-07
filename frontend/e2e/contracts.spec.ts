@@ -242,7 +242,7 @@ test.describe("rental contracts", () => {
     await page.getByRole("button", { name: "Uložit smlouvu" }).click();
     await page.getByRole("heading", { name: "Dům Kauce · Byt 1" }).waitFor({ timeout: 10_000 });
 
-    await page.getByRole("heading", { name: "Kauce" }).waitFor();
+    await page.getByRole("heading", { name: "Kauce", exact: true }).waitFor();
     await page.getByRole("button", { name: "Zapsat pohyb" }).click();
     const entryDialog = page.getByRole("dialog", { name: "Zapsat pohyb kauce" });
     await entryDialog.getByLabel("Částka").fill("29000");
