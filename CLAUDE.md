@@ -357,6 +357,61 @@ the required deposit on `rental_contracts` remains only the contractual term.
   cannot be individually reversed; a later correction/replacement workflow
   must preserve the original closing for documents already linked to it.
 
+## Utility meters
+
+The first Phase 5 slice (`.agents/roadmap.md`'s PR 5.1) — see
+`.agents/domain-overview.md` for the full entity model. Rules from this
+slice apply to all future work in this area, not just its initial
+implementation:
+
+- A utility meter belongs to a property (a "main meter") or, optionally, to
+  one of that property's units (a "sub-meter") — never directly to a
+  tenant, the same rule "Properties and units" above already establishes
+  for occupancy. `utility_meters.property_id` is always set;
+  `utility_meters.unit_id` is set only for a sub-meter. Scope is fixed at
+  creation and never changes afterward — there is no "move meter"
+  operation; creation is exposed as two entry points
+  (`POST /properties/:property_id/meters` and
+  `POST /units/:unit_id/meters`) so a client never supplies a `property_id`
+  that could mismatch a unit's own property.
+- **A sub-meter's `unit_id` must belong to the exact `property_id`/
+  `workspace_id` already stored on its own row — enforced by a composite
+  foreign key**, `utility_meters(unit_id, property_id, workspace_id) ->
+  units(id, property_id, workspace_id)`, not only application code. This
+  required adding `units_id_property_id_workspace_id_unique` (a `UNIQUE
+  (id, property_id, workspace_id)` constraint on `units`, additive to the
+  original properties/units migration) so the composite foreign key has
+  something to reference. Standard Postgres `MATCH SIMPLE` behavior means
+  the check is skipped entirely when `unit_id IS NULL` (a main meter) —
+  `utility_meters(property_id, workspace_id) -> properties(id,
+  workspace_id)` is the separate, always-checked foreign key for that case.
+- `meter_type` is a string-backed enum with stable English identifiers
+  (`electricity`, `cold_water`, `hot_water`, `gas`, `heat`, `custom`) and,
+  unlike `recurring_charges`' `custom` category, carries no separate
+  free-text label column — a meter's required `name` field already serves
+  that purpose for a `custom` meter.
+- `status` (`active`/`archived`) and `removed_on` are deliberately
+  independent facts, not one field driving the other. `status` is the
+  registry-visibility lifecycle — the same archived-never-deleted
+  semantics "Properties and units" already establishes, with no
+  dependency-blocking check on archive (unlike a unit/property blocking on
+  an active contract) because no child table depends on a meter row yet.
+  `removed_on` is a physical fact (the meter was physically taken out of
+  service / replaced on-site on that date) that can be set without
+  archiving the record, so its history stays visible in the active list
+  until a separate archive action hides it.
+- Active serial numbers are unique per workspace using a normalized
+  (trimmed, case-insensitive) comparison
+  (`utility_meters_active_serial_number_unique`, a partial unique index
+  mirroring `units_property_id_active_name_normalized_unique`'s shape) —
+  the same physical meter can't be registered twice while both records are
+  active. `serial_number` itself is nullable: a landlord often doesn't have
+  an old meter's serial number on hand when first registering it.
+- Out of scope for this slice, do not build speculatively: meter UI,
+  meter readings, consumption calculation, and replacement/rollover
+  history — these land in later, focused PRs (`.agents/roadmap.md`'s PR
+  5.2 onward).
+
 ## Testing and validation
 
 - Add tests for new behavior. Prefer a real PostgreSQL instance
