@@ -9,6 +9,7 @@ import {
   mockFetchRoutesByMethod,
 } from "@/test/authMocks";
 import { renderApp } from "@/test/renderApp";
+import { todayIsoDate } from "@/lib/date";
 
 const CONTRACT_ID = "aaaaaaaa-2222-4222-8222-222222222222";
 const PERSON_ID = "77777777-7777-4777-8777-777777777777";
@@ -315,6 +316,15 @@ describe("ContractDetailPage", () => {
         GET: () =>
           jsonResponse({
             charges: [
+              // An effective `rent` charge is included so this test only
+              // exercises the fixed/settleable split, not the contractual
+              // rent fallback — see the dedicated fallback test below.
+              recurringChargeSummary({
+                id: "cccccccc-0000-4000-8000-000000000000",
+                category: "rent",
+                amountMinor: 1_000_000,
+                participatesInSettlement: false,
+              }),
               recurringChargeSummary({
                 id: "cccccccc-1111-4111-8111-111111111111",
                 category: "waste",
@@ -335,11 +345,82 @@ describe("ContractDetailPage", () => {
     renderApp(`/app/contracts/${CONTRACT_ID}`);
     await screen.findByRole("heading", { name: "Poplatky" });
 
-    expect(await screen.findByText("5 000,00 Kč")).toBeInTheDocument();
+    expect(await screen.findByText("15 000,00 Kč")).toBeInTheDocument();
     expect(screen.getByText("650,00 Kč")).toBeInTheDocument();
-    expect(screen.getByText("5 650,00 Kč")).toBeInTheDocument();
-    expect(screen.getByText("Pevná platba")).toBeInTheDocument();
+    expect(screen.getByText("15 650,00 Kč")).toBeInTheDocument();
+    // Both the rent and waste groups are fixed.
+    expect(screen.getAllByText("Pevná platba")).toHaveLength(2);
     expect(screen.getByText("Zálohová platba")).toBeInTheDocument();
+  });
+
+  it("falls back to the contract's own rent when no rent charge is effective, even with no charges at all", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: { GET: () => jsonResponse(contractSummary()) },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
+        GET: () => jsonResponse({ charges: [] }),
+      },
+    });
+
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+    await screen.findByRole("heading", { name: "Poplatky" });
+
+    // contractSummary()'s default monthlyRentAmountMinor is 1_450_000 —
+    // the fallback total must still show it even though the charge list
+    // is empty and renders the "Zatím žádné poplatky" empty state. It
+    // shows up three times: the contract card's own "Měsíční nájemné"
+    // field, and the fallback-driven "Pevné poplatky" and "Aktuálně
+    // celkem měsíčně" totals (settleableTotal is 0, so the grand total
+    // equals the fixed one here).
+    expect(await screen.findByText("Zatím žádné poplatky")).toBeInTheDocument();
+    expect(screen.getAllByText("14 500,00 Kč")).toHaveLength(3);
+    expect(
+      screen.getByText(/Zahrnuje smluvní nájemné 14 500,00 Kč ze smlouvy/),
+    ).toBeInTheDocument();
+  });
+
+  it("keeps a charge's settlement classification visible after it has been ended", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: { GET: () => jsonResponse(contractSummary()) },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
+        GET: () =>
+          jsonResponse({
+            charges: [recurringChargeSummary({ participatesInSettlement: true, validTo: "2020-06-30" })],
+          }),
+      },
+    });
+
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+    await screen.findByText("Vodné a stočné", { selector: "span" });
+
+    // No open version remains, so `openVersion` is undefined — the badge
+    // must still reflect the ended version's own participatesInSettlement
+    // rather than defaulting to "Pevná platba".
+    expect(screen.getByText("Zálohová platba")).toBeInTheDocument();
+    expect(screen.queryByText("Pevná platba")).not.toBeInTheDocument();
+  });
+
+  it("defaults the supersede dialog to today, not the old version's own start, for a long-running charge", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: { GET: () => jsonResponse(contractSummary()) },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
+        GET: () => jsonResponse({ charges: [recurringChargeSummary({ validFrom: "2020-01-01" })] }),
+      },
+    });
+    const user = userEvent.setup();
+
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+    await screen.findByText("Vodné a stočné", { selector: "span" });
+
+    await user.click(screen.getByRole("button", { name: "Upravit" }));
+    const dialog = await screen.findByRole("dialog", { name: "Upravit poplatek: Vodné a stočné" });
+
+    // Defaulting to validFrom + 1 day (2020-01-02) would retroactively
+    // backdate nearly the entire history the moment a user accepts the
+    // default — today is the only genuinely forward-looking choice here.
+    expect(within(dialog).getByLabelText("Platí od")).toHaveValue(todayIsoDate());
   });
 
   it("adds a new recurring charge through the dialog", async () => {

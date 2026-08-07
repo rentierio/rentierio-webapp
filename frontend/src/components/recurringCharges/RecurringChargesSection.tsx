@@ -143,6 +143,7 @@ export function RecurringChargesSection({ contract }: { contract: ContractSummar
   const groups = groupChargesByDefinition(chargesQuery.data.charges);
   let fixedTotal = 0;
   let settleableTotal = 0;
+  let rentEffectiveToday = false;
   for (const group of groups) {
     const effective = group.versions.find((version) =>
       isEffectiveOnDate(version.validFrom, version.validTo, today),
@@ -150,11 +151,24 @@ export function RecurringChargesSection({ contract }: { contract: ContractSummar
     if (!effective) {
       continue;
     }
+    if (group.category === "rent") {
+      rentEffectiveToday = true;
+    }
     if (effective.participatesInSettlement) {
       settleableTotal += effective.amountMinor;
     } else {
       fixedTotal += effective.amountMinor;
     }
+  }
+  // `rent`-category charges are the source of truth for what rent is due
+  // once one exists (domain::recurring_charge's module doc comment), but
+  // the contract's own monthlyRentAmountMinor remains the fallback
+  // whenever none is effective today — no rent charge was ever added, its
+  // first version starts later, or a gap exists between two versions. Rent
+  // is never a settled zálohová platba, so the fallback always counts as
+  // fixed.
+  if (!rentEffectiveToday) {
+    fixedTotal += contract.monthlyRentAmountMinor;
   }
 
   return (
@@ -175,95 +189,108 @@ export function RecurringChargesSection({ contract }: { contract: ContractSummar
         </button>
       </div>
 
+      <Card className="grid gap-4 sm:grid-cols-3">
+        <div>
+          <p className="text-sm text-slate-500">Pevné poplatky</p>
+          <p className="text-sm text-slate-900">{formatMoney(fixedTotal, contract.currencyCode)}</p>
+        </div>
+        <div>
+          <p className="text-sm text-slate-500">Zálohy k vyúčtování</p>
+          <p className="text-sm text-slate-900">{formatMoney(settleableTotal, contract.currencyCode)}</p>
+        </div>
+        <div>
+          <p className="text-sm text-slate-500">Aktuálně celkem měsíčně</p>
+          <p className="text-sm font-semibold text-slate-900">
+            {formatMoney(fixedTotal + settleableTotal, contract.currencyCode)}
+          </p>
+        </div>
+        {!rentEffectiveToday ? (
+          <p className="text-xs text-slate-500 sm:col-span-3">
+            Zahrnuje smluvní nájemné {formatMoney(contract.monthlyRentAmountMinor, contract.currencyCode)}{" "}
+            ze smlouvy, protože poplatek „Nájemné“ nemá pro dnešní den žádnou platnou verzi.
+          </p>
+        ) : null}
+      </Card>
+
       {groups.length === 0 ? (
         <EmptyState
           title="Zatím žádné poplatky"
           description="Přidejte nájemné nebo služby, které si tento nájemce platí."
         />
       ) : (
-        <>
-          <Card className="grid gap-4 sm:grid-cols-3">
-            <div>
-              <p className="text-sm text-slate-500">Pevné poplatky</p>
-              <p className="text-sm text-slate-900">{formatMoney(fixedTotal, contract.currencyCode)}</p>
-            </div>
-            <div>
-              <p className="text-sm text-slate-500">Zálohy k vyúčtování</p>
-              <p className="text-sm text-slate-900">{formatMoney(settleableTotal, contract.currencyCode)}</p>
-            </div>
-            <div>
-              <p className="text-sm text-slate-500">Aktuálně celkem měsíčně</p>
-              <p className="text-sm font-semibold text-slate-900">
-                {formatMoney(fixedTotal + settleableTotal, contract.currencyCode)}
-              </p>
-            </div>
-          </Card>
-
-          <ul className="flex flex-col gap-3">
-            {groups.map((group) => {
-              const openVersion = findOpenVersion(group.versions);
-              return (
-                <li key={`${group.category}:${group.customLabel ?? ""}`}>
-                  <Card className="flex flex-col gap-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span className="font-medium text-slate-900">
-                          {formatChargeCategory(group.category, group.customLabel)}
-                        </span>
-                        <StatusBadge tone={openVersion?.participatesInSettlement ? "positive" : "neutral"}>
-                          {openVersion?.participatesInSettlement ? "Zálohová platba" : "Pevná platba"}
-                        </StatusBadge>
-                      </div>
-                      {openVersion ? (
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            className={buttonClasses("ghost")}
-                            onClick={() => {
-                              setSupersedeTarget(openVersion);
-                              setSupersedeDialogKey((key) => key + 1);
-                              setSupersedeError(null);
-                              setSupersedeFieldErrors(null);
-                            }}
-                          >
-                            Upravit
-                          </button>
-                          <button
-                            type="button"
-                            className={buttonClasses("ghost")}
-                            onClick={() => {
-                              setEndTarget(openVersion);
-                              setEndValidTo(today > openVersion.validFrom ? today : openVersion.validFrom);
-                              setEndError(null);
-                            }}
-                          >
-                            Ukončit
-                          </button>
-                        </div>
-                      ) : null}
+        <ul className="flex flex-col gap-3">
+          {groups.map((group) => {
+            const openVersion = findOpenVersion(group.versions);
+            // The most recent version by validFrom (the backend orders a
+            // contract's flat charge list by category/customLabel/
+            // validFrom, so a group's own versions stay in that order) —
+            // unlike `openVersion`, this is defined even once a charge has
+            // been ended, so the header badge still reflects its last
+            // known settlement classification instead of always falling
+            // back to "Pevná platba".
+            const mostRecentVersion = group.versions[group.versions.length - 1];
+            return (
+              <li key={`${group.category}:${group.customLabel ?? ""}`}>
+                <Card className="flex flex-col gap-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="font-medium text-slate-900">
+                        {formatChargeCategory(group.category, group.customLabel)}
+                      </span>
+                      <StatusBadge tone={mostRecentVersion?.participatesInSettlement ? "positive" : "neutral"}>
+                        {mostRecentVersion?.participatesInSettlement ? "Zálohová platba" : "Pevná platba"}
+                      </StatusBadge>
                     </div>
-
-                    <ul className="flex flex-col gap-1">
-                      {group.versions.map((version) => (
-                        <li
-                          key={version.id}
-                          className="flex flex-wrap items-center justify-between gap-2 text-sm text-slate-700"
+                    {openVersion ? (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          className={buttonClasses("ghost")}
+                          onClick={() => {
+                            setSupersedeTarget(openVersion);
+                            setSupersedeDialogKey((key) => key + 1);
+                            setSupersedeError(null);
+                            setSupersedeFieldErrors(null);
+                          }}
                         >
-                          <span>
-                            {formatMoney(version.amountMinor, version.currencyCode)} ·{" "}
-                            {formatChargePeriod(version.validFrom, version.validTo)} · splatnost{" "}
-                            {version.dueDay}.
-                          </span>
-                          {versionStateBadge(version, today)}
-                        </li>
-                      ))}
-                    </ul>
-                  </Card>
-                </li>
-              );
-            })}
-          </ul>
-        </>
+                          Upravit
+                        </button>
+                        <button
+                          type="button"
+                          className={buttonClasses("ghost")}
+                          onClick={() => {
+                            setEndTarget(openVersion);
+                            setEndValidTo(today > openVersion.validFrom ? today : openVersion.validFrom);
+                            setEndError(null);
+                          }}
+                        >
+                          Ukončit
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+
+                  <ul className="flex flex-col gap-1">
+                    {group.versions.map((version) => (
+                      <li
+                        key={version.id}
+                        className="flex flex-wrap items-center justify-between gap-2 text-sm text-slate-700"
+                      >
+                        <span>
+                          {formatMoney(version.amountMinor, version.currencyCode)} ·{" "}
+                          {formatChargePeriod(version.validFrom, version.validTo)} · splatnost{" "}
+                          {version.dueDay}. ·{" "}
+                          {version.participatesInSettlement ? "záloha" : "pevná platba"}
+                        </span>
+                        {versionStateBadge(version, today)}
+                      </li>
+                    ))}
+                  </ul>
+                </Card>
+              </li>
+            );
+          })}
+        </ul>
       )}
 
       <CreateRecurringChargeDialog
@@ -299,7 +326,17 @@ export function RecurringChargesSection({ contract }: { contract: ContractSummar
           currencyCode={contract.currencyCode}
           defaultValues={{
             ...toChargeTermsDraft(supersedeTarget),
-            validFrom: addDaysToIsoDate(supersedeTarget.validFrom, 1),
+            // The earliest date the server will accept (strictly after the
+            // current version's own validFrom) is usually long in the
+            // past by the time someone edits a charge — defaulting to it
+            // outright would retroactively backdate almost the entire
+            // history the moment a user accepts the default. Today is the
+            // genuinely forward-looking default whenever it's already past
+            // that earliest allowed date.
+            validFrom:
+              today > addDaysToIsoDate(supersedeTarget.validFrom, 1)
+                ? today
+                : addDaysToIsoDate(supersedeTarget.validFrom, 1),
           }}
           isSubmitting={supersedeCharge.isPending}
           submitError={supersedeError}
