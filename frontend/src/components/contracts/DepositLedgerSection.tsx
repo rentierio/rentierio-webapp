@@ -1,8 +1,9 @@
 import { useState } from "react";
 
-import type { DepositTransaction, DepositTransactionInput, DepositTransactionKind } from "@/api/deposits";
+import type { DepositClosingInput, DepositTransaction, DepositTransactionInput, DepositTransactionKind } from "@/api/deposits";
 import { ApiRequestError } from "@/api/http";
-import { useCreateDepositTransaction, useDepositLedger } from "@/api/useDepositLedger";
+import { useCloseDeposit, useCreateDepositTransaction, useDepositLedger } from "@/api/useDepositLedger";
+import { DepositClosingDialog } from "@/components/contracts/DepositClosingDialog";
 import { DepositTransactionDialog } from "@/components/contracts/DepositTransactionDialog";
 import { Alert } from "@/components/ui/Alert";
 import { Button } from "@/components/ui/Button";
@@ -26,14 +27,19 @@ function actionError(error: unknown) {
   if (!(error instanceof ApiRequestError)) return "Pohyb kauce se nepodařilo uložit.";
   if (error.code === "deposit_transaction_already_reversed") return "Tento pohyb už byl stornován. Historii jsme znovu načetli.";
   if (error.code === "deposit_transaction_not_found") return "Původní pohyb už není dostupný. Historii jsme znovu načetli.";
+  if (error.code === "deposit_return_exceeds_held") return "Nelze vrátit více, než je aktuálně drženo na kauci.";
+  if (error.code === "deposit_closing_not_available") return "Kauci lze uzavřít až po skončení nájmu a pokud na ní zůstává kladný zůstatek.";
+  if (error.code === "deposit_deductions_exceed_held") return "Srážky nemohou překročit aktuálně drženou kauci.";
   if (error.code === "validation_failed") return "Zkontrolujte částku, datum a povinný důvod.";
   return "Pohyb kauce se nepodařilo uložit.";
 }
 
-export function DepositLedgerSection({ contractId, canRecord }: { contractId: string; canRecord: boolean }) {
+export function DepositLedgerSection({ contractId, canRecord, canClose }: { contractId: string; canRecord: boolean; canClose: boolean }) {
   const ledger = useDepositLedger(contractId);
   const create = useCreateDepositTransaction(contractId);
+  const close = useCloseDeposit(contractId);
   const [entryOpen, setEntryOpen] = useState(false);
+  const [closingOpen, setClosingOpen] = useState(false);
   const [reversalTarget, setReversalTarget] = useState<DepositTransaction | null>(null);
   const [reversalReason, setReversalReason] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -44,6 +50,16 @@ export function DepositLedgerSection({ contractId, canRecord }: { contractId: st
       setError(actionError(mutationError));
       if (["deposit_transaction_already_reversed", "deposit_transaction_not_found"].includes(mutationError.code)) void ledger.refetch();
     } });
+  };
+  const submitClosing = (input: DepositClosingInput) => {
+    setError(null);
+    close.mutate(input, {
+      onSuccess: () => setClosingOpen(false),
+      onError: (mutationError) => {
+        setError(actionError(mutationError));
+        void ledger.refetch();
+      },
+    });
   };
 
   if (ledger.isPending) return <p className="text-sm text-slate-500">Načítáme kauci…</p>;
@@ -58,15 +74,16 @@ export function DepositLedgerSection({ contractId, canRecord }: { contractId: st
   const corrections = activeTransactions.filter((row) => row.kind === "correction");
 
   return <section className="flex flex-col gap-4" aria-labelledby="deposit-heading">
-    <div className="flex items-center justify-between gap-4"><div><h2 id="deposit-heading" className="text-lg font-semibold text-slate-900">Kauce</h2><p className="text-sm text-slate-500">Smluvní požadavek a skutečně evidované peníze jsou vedeny odděleně.</p></div>{canRecord ? <Button onClick={() => { setError(null); setEntryOpen(true); }}>Zapsat pohyb</Button> : null}</div>
+    <div className="flex items-center justify-between gap-4"><div><h2 id="deposit-heading" className="text-lg font-semibold text-slate-900">Kauce</h2><p className="text-sm text-slate-500">Smluvní požadavek a skutečně evidované peníze jsou vedeny odděleně.</p></div><div className="flex flex-wrap justify-end gap-2">{canClose && canRecord && data.heldAmountMinor > 0 ? <Button variant="secondary" onClick={() => { setError(null); setClosingOpen(true); }}>Uzavřít kauci</Button> : null}{canRecord ? <Button onClick={() => { setError(null); setEntryOpen(true); }}>Zapsat pohyb</Button> : null}</div></div>
     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
       {[['Požadováno', data.requiredAmountMinor], ['Přijato', received], ['Sraženo', deducted], ['Vráceno', returned], ['Aktuálně drženo', data.heldAmountMinor]].map(([label, amount]) =>
         <Card key={label as string} className={label === 'Aktuálně drženo' ? "border-brand-300 bg-brand-50" : ""}><p className="text-xs font-medium uppercase tracking-wide text-slate-500">{label}</p><p className="mt-1 text-lg font-semibold text-slate-900">{formatMoney(amount as number, data.currencyCode)}</p></Card>)}
     </div>
     {corrections.length > 0 ? <p className="text-xs text-slate-500">Aktuálně držená částka zahrnuje také {corrections.length === 1 ? "jednu evidovanou opravu" : `${corrections.length} evidované opravy`}. Opravy jsou rozepsané v historii níže.</p> : null}
     {data.transactions.length === 0 ? <EmptyState title="Zatím bez pohybů kauce" description="Až přijmete nebo vrátíte kauci, záznam se zobrazí zde." /> :
-      <Card className="overflow-x-auto p-0"><table className="w-full text-left text-sm"><caption className="sr-only">Historie všech pohybů kauce včetně oprav a storen</caption><thead className="border-b bg-slate-50 text-slate-600"><tr><th className="px-4 py-3">Datum</th><th className="px-4 py-3">Pohyb</th><th className="px-4 py-3">Částka</th><th className="px-4 py-3">Důvod</th><th className="px-4 py-3"><span className="sr-only">Akce</span></th></tr></thead><tbody>{data.transactions.map((row) => { const target = row.reversesTransactionId ? data.transactions.find((candidate) => candidate.id === row.reversesTransactionId) : undefined; const isReversed = reversedIds.has(row.id); return <tr key={row.id} className="border-b last:border-0"><td className="px-4 py-3 whitespace-nowrap">{formatIsoDate(row.occurredOn)}</td><td className="px-4 py-3 font-medium">{LABELS[row.kind]}{isReversed ? <span className="ml-2 text-xs font-normal text-slate-500">(stornováno)</span> : null}{target ? <span className="block text-xs font-normal text-slate-500">Storno: {LABELS[target.kind]} z {formatIsoDate(target.occurredOn)}</span> : null}</td><td className="px-4 py-3 whitespace-nowrap">{row.balanceEffectMinor > 0 ? "+" : "−"}{formatMoney(Math.abs(row.balanceEffectMinor), row.currencyCode)}</td><td className="px-4 py-3 text-slate-600">{row.reason ?? "—"}</td><td className="px-4 py-3 text-right">{canRecord && row.kind !== "reversal" && !isReversed ? <Button variant="secondary" aria-label={`Stornovat ${LABELS[row.kind].toLowerCase()} ze dne ${formatIsoDate(row.occurredOn)}`} onClick={() => { setError(null); setReversalReason(""); setReversalTarget(row); }}>Stornovat</Button> : null}</td></tr>; })}</tbody></table></Card>}
+      <Card className="overflow-x-auto p-0"><table className="w-full text-left text-sm"><caption className="sr-only">Historie všech pohybů kauce včetně oprav, uzavření a storen</caption><thead className="border-b bg-slate-50 text-slate-600"><tr><th className="px-4 py-3">Datum</th><th className="px-4 py-3">Pohyb</th><th className="px-4 py-3">Částka</th><th className="px-4 py-3">Důvod</th><th className="px-4 py-3"><span className="sr-only">Akce</span></th></tr></thead><tbody>{data.transactions.map((row) => { const target = row.reversesTransactionId ? data.transactions.find((candidate) => candidate.id === row.reversesTransactionId) : undefined; const isReversed = reversedIds.has(row.id); return <tr key={row.id} className="border-b last:border-0"><td className="px-4 py-3 whitespace-nowrap">{formatIsoDate(row.occurredOn)}</td><td className="px-4 py-3 font-medium">{LABELS[row.kind]}{isReversed ? <span className="ml-2 text-xs font-normal text-slate-500">(stornováno)</span> : null}{row.closingId ? <span className="block text-xs font-normal text-slate-500">Součást uzavření kauce</span> : null}{target ? <span className="block text-xs font-normal text-slate-500">Storno: {LABELS[target.kind]} z {formatIsoDate(target.occurredOn)}</span> : null}</td><td className="px-4 py-3 whitespace-nowrap">{row.balanceEffectMinor > 0 ? "+" : "−"}{formatMoney(Math.abs(row.balanceEffectMinor), row.currencyCode)}</td><td className="px-4 py-3 text-slate-600">{row.reason ?? "—"}</td><td className="px-4 py-3 text-right">{canRecord && row.kind !== "reversal" && !isReversed ? <Button variant="secondary" aria-label={`Stornovat ${LABELS[row.kind].toLowerCase()} ze dne ${formatIsoDate(row.occurredOn)}`} onClick={() => { setError(null); setReversalReason(""); setReversalTarget(row); }}>Stornovat</Button> : null}</td></tr>; })}</tbody></table></Card>}
     {entryOpen ? <DepositTransactionDialog open onClose={() => setEntryOpen(false)} isPending={create.isPending} errorMessage={error} onSubmit={(input) => submit(input, () => setEntryOpen(false))} /> : null}
+    {closingOpen ? <DepositClosingDialog open heldAmountMinor={data.heldAmountMinor} currencyCode={data.currencyCode} isPending={close.isPending} errorMessage={error} onClose={() => setClosingOpen(false)} onSubmit={submitClosing} /> : null}
     <Dialog open={reversalTarget !== null} onClose={() => { if (!create.isPending) setReversalTarget(null); }} title="Stornovat pohyb kauce?"><form onSubmit={(event) => { event.preventDefault(); if (reversalTarget && reversalReason.trim() && !create.isPending) submit({ kind: "reversal", amountMinor: null, occurredOn: todayIsoDate(), reason: reversalReason.trim(), reversesTransactionId: reversalTarget.id }, () => setReversalTarget(null)); }}><p>Storno původní záznam nesmaže. Přidá nový pohyb s přesně opačným dopadem, aby historie zůstala dohledatelná.</p><div className="mt-4"><TextareaInput label="Důvod storna (povinný)" value={reversalReason} onChange={(event) => setReversalReason(event.target.value)} /></div>{error ? <div className="mt-3"><Alert tone="warning">{error}</Alert></div> : null}<div className="mt-6 flex justify-end gap-3"><Button type="button" variant="secondary" disabled={create.isPending} onClick={() => setReversalTarget(null)}>Zrušit</Button><Button type="submit" disabled={!reversalReason.trim() || create.isPending}>{create.isPending ? "Ukládáme…" : "Potvrdit storno"}</Button></div></form></Dialog>
   </section>;
 }

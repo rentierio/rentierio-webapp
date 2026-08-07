@@ -183,7 +183,11 @@ export function ContractDetailPage() {
 
       <RecurringChargesSection contract={contract} />
 
-      <DepositLedgerSection contractId={contractId} canRecord={contract.status !== "cancelled"} />
+      <DepositLedgerSection
+        contractId={contractId}
+        canRecord={contract.status !== "cancelled"}
+        canClose={contract.temporalState === "ended" || contract.temporalState === "terminated"}
+      />
 
       <div>
         <h2 className="text-lg font-semibold text-slate-900">Nájemníci</h2>

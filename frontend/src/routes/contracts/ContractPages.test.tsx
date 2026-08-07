@@ -188,6 +188,45 @@ describe("ContractDetailPage", () => {
     expect(screen.getByText("Srážka")).toBeInTheDocument();
   });
 
+  it("guides an ended contract through deductions and the calculated final return", async () => {
+    let capturedBody: Record<string, unknown> | undefined;
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: {
+        GET: () => jsonResponse(contractSummary({ temporalState: "ended", endsOn: "2027-12-31" })),
+      },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/deposit-transactions`]: {
+        GET: () => jsonResponse({
+          requiredAmountMinor: 2_900_000, heldAmountMinor: 2_900_000, currencyCode: "CZK", transactions: [
+            { id: "d1", contractId: CONTRACT_ID, kind: "receipt", amountMinor: 2_900_000, balanceEffectMinor: 2_900_000, currencyCode: "CZK", occurredOn: "2027-01-02", reason: null, reversesTransactionId: null, closingId: null, createdAt: "2027-01-02T10:00:00Z" },
+          ],
+        }),
+      },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/deposit-close`]: {
+        POST: (init) => {
+          capturedBody = JSON.parse(init?.body as string) as Record<string, unknown>;
+          return jsonResponse({ id: "closing-1", ...capturedBody, transactions: [] }, 201);
+        },
+      },
+    });
+    const user = userEvent.setup();
+
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+    await screen.findByRole("heading", { name: "Kauce" });
+    await user.click(screen.getByRole("button", { name: "Uzavřít kauci" }));
+    const dialog = await screen.findByRole("dialog", { name: "Uzavřít kauci" });
+    expect(within(dialog).getAllByText("29 000,00 Kč")).toHaveLength(2);
+    await user.click(within(dialog).getByRole("button", { name: "Přidat srážku" }));
+    await user.type(within(dialog).getByLabelText("Částka srážky 1"), "500");
+    await user.type(within(dialog).getByLabelText("Důvod srážky 1"), "Poškozený zámek");
+    expect(within(dialog).getByText("28 500,00 Kč")).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Potvrdit uzavření" }));
+
+    await waitFor(() => expect(capturedBody).toMatchObject({
+      deductions: [{ amountMinor: 50_000, reason: "Poškozený zámek" }],
+    }));
+  });
+
   it("creates a deposit receipt from the Czech entry dialog", async () => {
     let capturedBody: Record<string, unknown> | undefined;
     fetchSpy = mockFetchRoutesByMethod({
