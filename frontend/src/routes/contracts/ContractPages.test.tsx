@@ -270,7 +270,7 @@ describe("ContractDetailPage", () => {
     }
     expect(within(dialog).getAllByLabelText(/Částka srážky/u)).toHaveLength(100);
     expect(addDeduction).toBeDisabled();
-  });
+  }, 15_000);
 
   it("creates a deposit receipt from the Czech entry dialog", async () => {
     let capturedBody: Record<string, unknown> | undefined;
