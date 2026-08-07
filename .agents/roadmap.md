@@ -283,7 +283,7 @@ was split into smaller implementation units.
 
 ## Phase 4 — Security deposits
 
-### PR 4.1 — Deposit ledger backend
+### PR 4.1 — Deposit ledger backend (done)
 
 - Add deposit transactions linked to a rental contract.
 - Support receipt, increase, partial return, final return, deduction, reversal,
@@ -291,7 +291,7 @@ was split into smaller implementation units.
 - Keep required contractual deposit separate from actual money held.
 - Out of scope: deposit UI and generated confirmations.
 
-### PR 4.2 — Deposit balance UI
+### PR 4.2 — Deposit balance UI (done)
 
 - Add contract deposit summary and transaction history.
 - Show required, received, deducted, returned, and currently held amounts.

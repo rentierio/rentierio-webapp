@@ -92,6 +92,9 @@ pub enum ApiError {
     /// cancelling an already-terminated contract, or terminating a
     /// cancelled one).
     InvalidContractTransition,
+    /// A future contract cannot be cancelled while its immutable deposit
+    /// ledger still holds money, because cancellation closes that ledger.
+    ContractHasHeldDeposit,
     /// The rental contract's party list is structurally invalid: no
     /// parties, no primary contact, more than one primary contact, or the
     /// same person referenced more than once. Carries field-level detail
@@ -116,6 +119,15 @@ pub enum ApiError {
     /// `cancelled` — a tenancy that never started, and so can never owe
     /// (or receive) a charge.
     ContractCancelled,
+    /// No deposit transaction exists on the requested contract in this
+    /// workspace. This also covers a transaction from another contract or
+    /// workspace, which must remain indistinguishable from a missing row.
+    DepositTransactionNotFound,
+    /// A reversal already exists for the requested original transaction.
+    DepositTransactionAlreadyReversed,
+    /// A reversal was requested for a reversal row, which would make the
+    /// accounting history ambiguous.
+    InvalidDepositReversal,
 }
 
 impl ApiError {
@@ -127,7 +139,8 @@ impl ApiError {
             | ApiError::UnitNotFound
             | ApiError::PersonNotFound
             | ApiError::ContractNotFound
-            | ApiError::RecurringChargeNotFound => StatusCode::NOT_FOUND,
+            | ApiError::RecurringChargeNotFound
+            | ApiError::DepositTransactionNotFound => StatusCode::NOT_FOUND,
             ApiError::InvalidCredentials
             | ApiError::AuthenticationRequired
             | ApiError::SessionExpired => StatusCode::UNAUTHORIZED,
@@ -144,9 +157,12 @@ impl ApiError {
             | ApiError::PropertyHasCurrentOrFutureContract
             | ApiError::PersonHasCurrentOrFutureContract
             | ApiError::InvalidContractTransition
+            | ApiError::ContractHasHeldDeposit
             | ApiError::RecurringChargePeriodConflict
             | ApiError::InvalidRecurringChargeTransition
-            | ApiError::ContractCancelled => StatusCode::CONFLICT,
+            | ApiError::ContractCancelled
+            | ApiError::DepositTransactionAlreadyReversed
+            | ApiError::InvalidDepositReversal => StatusCode::CONFLICT,
         }
     }
 
@@ -175,11 +191,15 @@ impl ApiError {
             }
             ApiError::PersonHasCurrentOrFutureContract => "person_has_current_or_future_contract",
             ApiError::InvalidContractTransition => "invalid_contract_transition",
+            ApiError::ContractHasHeldDeposit => "contract_has_held_deposit",
             ApiError::InvalidContractParties(_) => "invalid_contract_parties",
             ApiError::RecurringChargeNotFound => "recurring_charge_not_found",
             ApiError::RecurringChargePeriodConflict => "recurring_charge_period_conflict",
             ApiError::InvalidRecurringChargeTransition => "invalid_recurring_charge_transition",
             ApiError::ContractCancelled => "contract_cancelled",
+            ApiError::DepositTransactionNotFound => "deposit_transaction_not_found",
+            ApiError::DepositTransactionAlreadyReversed => "deposit_transaction_already_reversed",
+            ApiError::InvalidDepositReversal => "invalid_deposit_reversal",
         }
     }
 
@@ -222,6 +242,9 @@ impl ApiError {
             ApiError::InvalidContractTransition => {
                 "This action is not valid for the contract's current status."
             }
+            ApiError::ContractHasHeldDeposit => {
+                "The contract has money held as a deposit and cannot be cancelled."
+            }
             ApiError::InvalidContractParties(_) => "The contract's tenant list is invalid.",
             ApiError::RecurringChargeNotFound => "The requested recurring charge was not found.",
             ApiError::RecurringChargePeriodConflict => {
@@ -231,7 +254,14 @@ impl ApiError {
                 "This action is only valid for a recurring charge's currently open version."
             }
             ApiError::ContractCancelled => {
-                "This contract is cancelled and cannot receive new recurring charges."
+                "This contract is cancelled and cannot receive new financial records."
+            }
+            ApiError::DepositTransactionNotFound => "The requested deposit transaction was not found.",
+            ApiError::DepositTransactionAlreadyReversed => {
+                "The requested deposit transaction has already been reversed."
+            }
+            ApiError::InvalidDepositReversal => {
+                "A reversal cannot reverse another reversal."
             }
         }
     }

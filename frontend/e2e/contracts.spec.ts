@@ -140,9 +140,11 @@ async function fillFinancialStepAndReview(
   page: Page,
   monthlyRent: string,
   paymentDueDay = "15",
+  requiredDeposit = "0",
 ): Promise<void> {
   await page.getByRole("heading", { name: "Finanční podmínky" }).waitFor();
   await page.getByLabel("Měsíční nájemné (Kč)").fill(monthlyRent);
+  await page.getByLabel("Vratná kauce (Kč)").fill(requiredDeposit);
   await page.getByLabel("Den splatnosti nájemného").fill(paymentDueDay);
   await page.getByRole("button", { name: "Pokračovat" }).click();
   await page.getByRole("heading", { name: "Kontrola a uložení" }).waitFor();
@@ -224,6 +226,42 @@ test.describe("rental contracts", () => {
     await page.getByRole("button", { name: "Uložit smlouvu" }).click();
     await page.getByRole("heading", { name: "Dům Neurčito · Byt 1" }).waitFor({ timeout: 10_000 });
     await expect(page.getByText("1. 1. 2027 – neurčito")).toBeVisible();
+  });
+
+  test("records and reverses a deposit movement through the real ledger API", async ({ page }) => {
+    const email = uniqueTestEmail("contracts-deposit-ledger");
+    await provisionUser(email, "E2E Deposit Ledger Workspace");
+    await loginViaMagicLink(page, email);
+
+    await createPropertyWithUnit(page, "Dům Kauce", "Byt 1");
+    await openUnitDetail(page, "Byt 1");
+    await page.getByRole("link", { name: "Sjednat smlouvu" }).click();
+    await fillNewTenantStep(page, "Karel", "Kauční");
+    await fillPeriodStep(page, todayIso(), { indefinite: true });
+    await fillFinancialStepAndReview(page, "12000", "15", "29000");
+    await page.getByRole("button", { name: "Uložit smlouvu" }).click();
+    await page.getByRole("heading", { name: "Dům Kauce · Byt 1" }).waitFor({ timeout: 10_000 });
+
+    await page.getByRole("heading", { name: "Kauce" }).waitFor();
+    await page.getByRole("button", { name: "Zapsat pohyb" }).click();
+    const entryDialog = page.getByRole("dialog", { name: "Zapsat pohyb kauce" });
+    await entryDialog.getByLabel("Částka").fill("29000");
+    await entryDialog.getByRole("button", { name: "Uložit pohyb" }).click();
+    await entryDialog.waitFor({ state: "hidden" });
+
+    const heldAmount = page
+      .getByText("Aktuálně drženo", { exact: true })
+      .locator("xpath=following-sibling::p[1]");
+    await expect(heldAmount).toHaveText("29 000,00 Kč");
+
+    await page.getByRole("button", { name: /Stornovat přijetí/u }).click();
+    const reversalDialog = page.getByRole("dialog", { name: "Stornovat pohyb kauce?" });
+    await reversalDialog.getByLabel("Důvod storna (povinný)").fill("Duplicitní platba");
+    await reversalDialog.getByRole("button", { name: "Potvrdit storno" }).click();
+    await reversalDialog.waitFor({ state: "hidden" });
+
+    await expect(heldAmount).toHaveText("0,00 Kč");
+    await expect(page.getByText("(stornováno)")).toBeVisible();
   });
 
   test("rejects an overlapping contract on the same unit but accepts an adjacent one", async ({
