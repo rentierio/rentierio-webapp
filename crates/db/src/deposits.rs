@@ -228,7 +228,6 @@ pub async fn summary_for_contract(
     .await
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -335,11 +334,7 @@ mod tests {
             &pool,
             contract_id,
             workspace_id,
-            &movement(
-                DepositTransactionKind::Correction,
-                10_000,
-                Some(receipt.id),
-            ),
+            &movement(DepositTransactionKind::Correction, 10_000, Some(receipt.id)),
         )
         .await
         .unwrap();

@@ -5,8 +5,8 @@
 //! binding a real TCP listener.
 
 pub mod auth;
-pub mod deposits;
 pub mod config;
+pub mod deposits;
 pub mod error;
 pub mod people;
 pub mod properties;
