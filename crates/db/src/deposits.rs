@@ -4,6 +4,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use domain::deposit::{
     DepositTransactionKind, ValidatedDepositClosing, ValidatedDepositTransaction,
 };
+use domain::rental_contract::MAX_AMOUNT_MINOR;
 use sqlx::{FromRow, Postgres, Transaction};
 use uuid::Uuid;
 
@@ -266,9 +267,11 @@ pub async fn create(
     Ok(row)
 }
 
-/// Atomically records all deductions and the final return needed to settle a
-/// positive held balance to zero. Every generated row carries the same
-/// closing ID, preserving their relationship for future document features.
+/// Atomically records all deductions and final-return movements needed to
+/// settle a positive held balance to zero. A return is split when necessary
+/// to stay within the per-movement amount limit. Every generated row carries
+/// the same closing ID, preserving their relationship for future document
+/// features.
 pub async fn close(
     pool: &PgPool,
     contract_id: Uuid,
@@ -343,7 +346,9 @@ pub async fn close(
         );
     }
     let returned_amount_minor = held_amount_before_minor - deducted_amount_minor;
-    if returned_amount_minor > 0 {
+    let mut remaining_return_minor = returned_amount_minor;
+    while remaining_return_minor > 0 {
+        let amount_minor = remaining_return_minor.min(MAX_AMOUNT_MINOR);
         transactions.push(
             insert_transaction(
                 &mut tx,
@@ -351,7 +356,7 @@ pub async fn close(
                     workspace_id,
                     contract_id,
                     kind: DepositTransactionKind::FinalReturn,
-                    amount_minor: -returned_amount_minor,
+                    amount_minor: -amount_minor,
                     currency_code: &currency_code,
                     occurred_on: input.occurred_on,
                     reverses_transaction_id: None,
@@ -361,6 +366,7 @@ pub async fn close(
             )
             .await?,
         );
+        remaining_return_minor -= amount_minor;
     }
 
     tx.commit().await?;

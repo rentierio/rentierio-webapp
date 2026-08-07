@@ -10,6 +10,7 @@ use api::state::AppState;
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
 use chrono::Utc;
+use domain::rental_contract::MAX_AMOUNT_MINOR;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -369,6 +370,67 @@ async fn closing_an_ended_contract_records_reasoned_deductions_and_returns_exact
         json_body(repeated_close).await["error"]["code"],
         "deposit_closing_not_available"
     );
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn closing_splits_a_return_larger_than_the_per_movement_limit() {
+    let (app, state) = app().await;
+    let (workspace_id, token) = workspace_and_token(&state).await;
+    let contract_id = contract(&state, workspace_id).await;
+    sqlx::query("UPDATE rental_contracts SET ends_on = '2026-01-31' WHERE id = $1")
+        .bind(contract_id)
+        .execute(&state.db_pool)
+        .await
+        .unwrap();
+    let transactions_uri = format!("/rental-contracts/{contract_id}/deposit-transactions");
+    let close_uri = format!("/rental-contracts/{contract_id}/deposit-close");
+
+    for amount_minor in [MAX_AMOUNT_MINOR, 1] {
+        let receipt = app
+            .clone()
+            .oneshot(request(
+                "POST",
+                transactions_uri.clone(),
+                &token,
+                Some(json!({
+                    "kind": "receipt", "amountMinor": amount_minor, "occurredOn": "2026-01-02",
+                    "reason": null, "reversesTransactionId": null,
+                })),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(receipt.status(), StatusCode::CREATED);
+    }
+
+    let closing = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            close_uri,
+            &token,
+            Some(json!({ "occurredOn": "2026-02-01", "deductions": [] })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(closing.status(), StatusCode::CREATED);
+    let closing = json_body(closing).await;
+    assert_eq!(closing["returnedAmountMinor"], MAX_AMOUNT_MINOR + 1);
+    let transactions = closing["transactions"].as_array().unwrap();
+    assert_eq!(transactions.len(), 2);
+    assert_eq!(transactions[0]["kind"], "final_return");
+    assert_eq!(transactions[0]["balanceEffectMinor"], -MAX_AMOUNT_MINOR);
+    assert_eq!(transactions[1]["kind"], "final_return");
+    assert_eq!(transactions[1]["balanceEffectMinor"], -1);
+    assert!(transactions
+        .iter()
+        .all(|transaction| transaction["closingId"] == closing["id"]));
+
+    let ledger = app
+        .oneshot(request("GET", transactions_uri, &token, None))
+        .await
+        .unwrap();
+    assert_eq!(json_body(ledger).await["heldAmountMinor"], 0);
 }
 
 #[tokio::test]
