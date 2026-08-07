@@ -216,12 +216,33 @@ was split into smaller implementation units.
 - Out of scope, as planned: obligation UI, payment allocation, and
   settlements — all later, focused PRs.
 
-### PR 2.5 — Obligation timeline and adjustments
+### PR 2.5 — Obligation timeline and adjustments (done)
 
-- Add contract obligation timeline and monthly breakdown UI.
-- Add one-off debit/credit adjustments with reason and immutable history.
-- Show expected totals by month and as of a selected date.
-- Out of scope: recording incoming payments.
+- Added `domain::adjustment` (`NewAdjustment`/`ValidatedAdjustment`,
+  `AdjustmentKind::Debit`/`Credit`) and the `adjustments` migration/
+  `db::adjustments` repository, plus the HTTP API nested under a contract
+  (`/rental-contracts/:contract_id/adjustments`) — deliberately simpler than
+  the security-deposit ledger: append-only, no reversal/correction kind, a
+  mistake is corrected by recording a new, opposite adjustment with a reason
+  instead.
+- Reused the same cross-cutting rules PR 2.1-2.4 already established:
+  workspace-isolated queries, a cancelled contract rejected outright
+  (a tenancy that never started can't owe an adjustment either), the
+  adjustment's currency must match its contract's, and `effectiveOn` cannot
+  be before the contract's own `startsOn` (deliberately unbounded above,
+  unlike a charge's `validFrom` window, since a late fee for the tenancy's
+  final days is still meaningful to record shortly after it ends).
+- Added the contract obligation timeline UI (`ObligationTimelineSection`: a
+  month picker plus the existing PR 2.4 generate/list API, a breakdown of
+  the selected month's rows) and the adjustments UI (`AdjustmentsSection`:
+  list plus an add-adjustment dialog), both wired into `ContractDetailPage`.
+- "Expected totals by month" and "as of a selected date" (`lib/
+  obligationTotals.ts`) are computed entirely client-side from the two lists
+  already fetched for the page, not a new backend aggregation endpoint — the
+  same "small system" rationale `.agents/architecture.md` already applies
+  elsewhere.
+- Out of scope, as planned: recording incoming payments — a later, focused
+  PR.
 
 ## Phase 3 — Payments, allocation, and arrears
 
@@ -681,10 +702,11 @@ cannot execute raw HTML or raw Typst.
 
 ## Immediate execution order
 
-1. Continue Phase 2 with PR 2.5 — the obligation timeline and adjustments UI
-   (PR 2.1 — charge category and recurring-charge domain, PR 2.2 —
-   recurring-charge CRUD, PR 2.3 — contract charge management UI, and PR 2.4
-   — the monthly obligation engine — are done).
+1. Continue with Phase 3, PR 3.1 — manual payment records (Phase 2 in full —
+   PR 2.1 charge category and recurring-charge domain, PR 2.2
+   recurring-charge CRUD, PR 2.3 contract charge management UI, PR 2.4 the
+   monthly obligation engine, and PR 2.5 the obligation timeline and
+   adjustments UI — is done).
 2. Continue through the numbered PRs in order unless priorities or domain
    assumptions change.
 3. Update this roadmap whenever an item is completed, combined with a tightly

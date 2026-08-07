@@ -71,6 +71,39 @@ function recurringChargeSummary(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function monthlyObligationSummary(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "dddddddd-1111-4111-8111-111111111111",
+    contractId: CONTRACT_ID,
+    recurringChargeId: null,
+    category: "rent",
+    customLabel: null,
+    periodStart: "2027-08-01",
+    amountMinor: 1_450_000,
+    currencyCode: "CZK",
+    dueOn: "2027-08-15",
+    participatesInSettlement: false,
+    isProrated: false,
+    createdAt: "2027-08-01T00:00:00Z",
+    updatedAt: "2027-08-01T00:00:00Z",
+    ...overrides,
+  };
+}
+
+function adjustmentSummary(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "eeeeeeee-1111-4111-8111-111111111111",
+    contractId: CONTRACT_ID,
+    kind: "debit",
+    amountMinor: 50_000,
+    currencyCode: "CZK",
+    effectiveOn: "2027-08-20",
+    reason: "Pokuta za pozdní platbu",
+    createdAt: "2027-08-20T00:00:00Z",
+    ...overrides,
+  };
+}
+
 // The totals card renders each label immediately followed by its own
 // amount in the same `<div>` — scoping this way (rather than an unscoped
 // `getByText(amount)`) means a fixed/settleable swap bug actually fails
@@ -834,6 +867,192 @@ describe("ContractDetailPage", () => {
     // No open version remains, so there is nothing left to act on.
     expect(within(chargeCard).queryByRole("button", { name: "Upravit" })).not.toBeInTheDocument();
     expect(within(chargeCard).queryByRole("button", { name: "Ukončit" })).not.toBeInTheDocument();
+  });
+
+  it("shows empty states for the obligation timeline and adjustments before anything exists", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: { GET: () => jsonResponse(contractSummary()) },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/obligations`]: {
+        GET: () => jsonResponse({ obligations: [] }),
+      },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/adjustments`]: {
+        GET: () => jsonResponse({ adjustments: [] }),
+      },
+    });
+
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+    await screen.findByRole("heading", { name: "Časová osa poplatků" });
+
+    expect(screen.getByText("Zatím žádné úpravy")).toBeInTheDocument();
+    expect(screen.getByText("Zatím bez dat", { exact: false })).toBeInTheDocument();
+  });
+
+  it("generates monthly obligations for the chosen month and shows the breakdown", async () => {
+    let capturedBody: Record<string, unknown> | undefined;
+    let generated: Record<string, unknown>[] = [];
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: { GET: () => jsonResponse(contractSummary()) },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/adjustments`]: {
+        GET: () => jsonResponse({ adjustments: [] }),
+      },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/obligations`]: {
+        GET: () => jsonResponse({ obligations: generated }),
+      },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/obligations/generate`]: {
+        POST: (init) => {
+          capturedBody = JSON.parse(init?.body as string) as Record<string, unknown>;
+          generated = [monthlyObligationSummary()];
+          return jsonResponse({ obligations: generated });
+        },
+      },
+    });
+    const user = userEvent.setup();
+
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+    await screen.findByRole("heading", { name: "Časová osa poplatků" });
+
+    fireEvent.change(screen.getByLabelText("Měsíc"), { target: { value: "2027-08" } });
+    await user.click(screen.getByRole("button", { name: "Vygenerovat" }));
+
+    await waitFor(() => expect(capturedBody).toEqual({ period: "2027-08-01" }));
+    expect(await screen.findByText("Nájemné")).toBeInTheDocument();
+    expect(screen.getByText("Smluvní nájemné")).toBeInTheDocument();
+    expect(screen.getAllByText("14 500,00 Kč").length).toBeGreaterThan(0);
+  });
+
+  it("creates a one-off debit adjustment through the dialog", async () => {
+    let capturedBody: Record<string, unknown> | undefined;
+    let adjustments: Record<string, unknown>[] = [];
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: { GET: () => jsonResponse(contractSummary()) },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/obligations`]: {
+        GET: () => jsonResponse({ obligations: [] }),
+      },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/adjustments`]: {
+        GET: () => jsonResponse({ adjustments }),
+        POST: (init) => {
+          capturedBody = JSON.parse(init?.body as string) as Record<string, unknown>;
+          const created = adjustmentSummary({ id: "new-adjustment", ...capturedBody });
+          adjustments = [created];
+          return jsonResponse(created, 201);
+        },
+      },
+    });
+    const user = userEvent.setup();
+
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+    await screen.findByRole("heading", { name: "Jednorázové úpravy" });
+    await screen.findByText("Zatím žádné úpravy");
+
+    await user.click(screen.getByRole("button", { name: "Přidat úpravu" }));
+    const dialog = await screen.findByRole("dialog", { name: "Přidat jednorázovou úpravu" });
+    await user.type(within(dialog).getByLabelText("Částka"), "500");
+    fireEvent.change(within(dialog).getByLabelText("Datum účinnosti"), {
+      target: { value: "2027-08-20" },
+    });
+    await user.type(within(dialog).getByLabelText("Důvod (povinný)"), "Pokuta za pozdní platbu");
+    await user.click(within(dialog).getByRole("button", { name: "Uložit úpravu" }));
+
+    await waitFor(() =>
+      expect(capturedBody).toMatchObject({
+        kind: "debit",
+        amountMinor: 50_000,
+        currencyCode: "CZK",
+        effectiveOn: "2027-08-20",
+        reason: "Pokuta za pozdní platbu",
+      }),
+    );
+    // Scoped to a <p>: the "Přidat úpravu" dialog stays mounted (just
+    // closed) with its textarea still holding the typed reason, which an
+    // unscoped query would ambiguously also match.
+    expect(await screen.findByText("Pokuta za pozdní platbu", { selector: "p" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Přidat jednorázovou úpravu" })).not.toBeInTheDocument();
+  });
+
+  it("surfaces a Czech message when a new adjustment's effectiveOn precedes the contract's start", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: { GET: () => jsonResponse(contractSummary()) },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/obligations`]: {
+        GET: () => jsonResponse({ obligations: [] }),
+      },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/adjustments`]: {
+        GET: () => jsonResponse({ adjustments: [] }),
+        POST: () =>
+          jsonResponse(
+            {
+              error: {
+                code: "validation_failed",
+                message: "invalid",
+                details: {
+                  fields: [
+                    {
+                      field: "effectiveOn",
+                      code: "before_contract_start",
+                      message: "effectiveOn must not be before the contract's startsOn.",
+                    },
+                  ],
+                },
+              },
+            },
+            400,
+          ),
+      },
+    });
+    const user = userEvent.setup();
+
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+    await screen.findByRole("heading", { name: "Jednorázové úpravy" });
+
+    await user.click(screen.getByRole("button", { name: "Přidat úpravu" }));
+    const dialog = await screen.findByRole("dialog", { name: "Přidat jednorázovou úpravu" });
+    await user.type(within(dialog).getByLabelText("Částka"), "500");
+    fireEvent.change(within(dialog).getByLabelText("Datum účinnosti"), {
+      target: { value: "2026-12-31" },
+    });
+    await user.type(within(dialog).getByLabelText("Důvod (povinný)"), "Test");
+    await user.click(within(dialog).getByRole("button", { name: "Uložit úpravu" }));
+
+    expect(
+      await within(dialog).findByText("Datum účinnosti nesmí předcházet datu zahájení nájmu."),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("effectiveOn must not be before the contract's startsOn."),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows expected totals by month combining generated obligations and adjustments", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: { GET: () => jsonResponse(contractSummary()) },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/obligations`]: {
+        GET: () => jsonResponse({ obligations: [monthlyObligationSummary()] }),
+      },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/adjustments`]: {
+        GET: () =>
+          jsonResponse({
+            adjustments: [
+              adjustmentSummary({ kind: "debit", amountMinor: 50_000, effectiveOn: "2027-08-10" }),
+              adjustmentSummary({
+                id: "eeeeeeee-2222-4222-8222-222222222222",
+                kind: "credit",
+                amountMinor: 20_000,
+                effectiveOn: "2027-08-20",
+              }),
+            ],
+          }),
+      },
+    });
+
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+    await screen.findByRole("heading", { name: "Očekávané celkové částky" });
+
+    // 1 450 000 minor (rent fallback) + 50 000 (debit) - 20 000 (credit)
+    // = 1 480 000 minor = 14 800,00 Kč.
+    expect(await screen.findByText("14 800,00 Kč")).toBeInTheDocument();
   });
 });
 

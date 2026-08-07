@@ -10,7 +10,7 @@
 //! `properties` and `units` are the first business repositories; `people`
 //! and `rental_contracts` are the second (Phase 1b); `recurring_charges`
 //! is the third (Phase 2, PR 2.2); `monthly_obligations` is the fourth
-//! (Phase 2, PR 2.4).
+//! (Phase 2, PR 2.4); `adjustments` is the fifth (Phase 2, PR 2.5).
 
 use std::time::Duration;
 
@@ -18,6 +18,7 @@ use sqlx::postgres::PgPoolOptions;
 
 pub use sqlx::{Error, PgPool};
 
+pub mod adjustments;
 pub mod deposits;
 pub mod magic_links;
 pub mod memberships;

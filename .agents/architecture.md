@@ -39,19 +39,21 @@ concerns:
   `chrono`, `uuid`, `thiserror`) — no `axum`, no `sqlx`. `Property` and
   `Unit` (`property.rs`, `unit.rs`), `Person`/`RentalContract`/
   `ContractParty` (`person.rs`, `rental_contract.rs`),
-  `RecurringCharge` (`recurring_charge.rs`), and the monthly obligation
-  engine (`monthly_obligation.rs`) are implemented
+  `RecurringCharge` (`recurring_charge.rs`), the monthly obligation
+  engine (`monthly_obligation.rs`), and one-off contract adjustments
+  (`adjustment.rs`) are implemented
   (status/type enums, address/floor/area validation, contract
   lifecycle-vs-temporal-state derivation, party-list validation,
   charge-category validation and effective-date derivation, obligation
-  generation from a contract's charges);
+  generation from a contract's charges, adjustment currency/effective-date
+  validation against its contract);
   `Payment`, `MeterReading`, `Settlement`, and `Document` are still just
   the planned vocabulary in `.agents/domain-overview.md`.
 - **`db`** implements persistence for `domain` types: the connection
   pool, a readiness check, and repository implementations as they're
   added (`properties.rs`, `units.rs`, `people.rs`, `rental_contracts.rs`,
-  `recurring_charges.rs`, `monthly_obligations.rs`, alongside the
-  auth-related repositories). Schema changes are SQL
+  `recurring_charges.rs`, `monthly_obligations.rs`, `adjustments.rs`,
+  alongside the auth-related repositories). Schema changes are SQL
   migration files applied via `sqlx-cli` (see `task db:migrate`/
   `db:revert`/`db:new`), not code in this crate. It depends on `domain`
   and `sqlx`, and is the only crate that knows SQL exists.
@@ -395,10 +397,10 @@ The fourth tenant-management domain slice — `domain`/schema/repository/
 API all landed together (`.agents/roadmap.md`'s PR 2.4) — see
 `crates/domain/src/monthly_obligation.rs`, the `monthly_obligations`
 migration, `crates/db/src/monthly_obligations.rs`, and
-`crates/api/src/monthly_obligations/`. Calculation-only for this slice:
-there is still no obligation timeline UI, payment allocation, or
-settlements — all later, focused PRs. Points worth knowing when touching
-this code:
+`crates/api/src/monthly_obligations/`. The obligation timeline UI landed
+in PR 2.5 (see "Adjustments" below) — payment allocation and settlements
+are still later, focused PRs. Points worth knowing when touching this
+code:
 
 - **Generation is on-demand, never automatic.** `POST .../obligations/
   generate` with a `period` (must be the first of a calendar month —
@@ -477,6 +479,46 @@ this code:
   own range is roughly ±262,000 years; a `period` near either extreme
   would otherwise reach an internal `.expect()` while computing that
   month's end — a real, HTTP-reachable panic, not just a theoretical one.
+
+## Adjustments
+
+The fifth tenant-management domain slice (`.agents/roadmap.md`'s PR
+2.5), landed together with the monthly-obligation timeline UI —
+`crates/domain/src/adjustment.rs`, the `adjustments` migration,
+`crates/db/src/adjustments.rs`, and `crates/api/src/adjustments/`. A
+manual, one-time debit or credit against a contract's expected totals,
+entirely outside the recurring-charge/obligation machinery. Points
+worth knowing when touching this code:
+
+- **Deliberately simpler than the security-deposit ledger**: no
+  reversal/correction kind. An adjustment is immutable and append-only —
+  there is no `PATCH`/`DELETE` route — and a mistake is corrected by
+  recording a new, opposite adjustment with a reason explaining the
+  correction, not a dedicated reversal action tied back to the original
+  row.
+- **The same cross-cutting rules PRs 2.1-2.4 already established apply
+  unchanged**: workspace-isolated queries (`db::adjustments::create`
+  locks the parent contract row `FOR SHARE`, the same pattern
+  `recurring_charges::lock_and_check_contract` uses, before checking its
+  existence/status), a `cancelled` contract rejected outright (a tenancy
+  that never started can't owe an adjustment either), and the
+  adjustment's `currencyCode` must match its contract's.
+- **`effectiveOn` has a lower bound but deliberately no upper one.**
+  Cannot be before the contract's own `startsOn`
+  (`domain::adjustment::validate_effective_on_not_before_contract_start`,
+  mirroring `domain::recurring_charge::validate_new_charge_starts_on_or_
+  after_contract`'s reasoning), but is left unbounded above — a late fee
+  or goodwill credit for the tenancy's final days is still meaningful to
+  record shortly after it ends, and (unlike a monthly obligation's charge
+  period) an adjustment isn't priced against a coverage window that could
+  double-count or omit days from bounding it.
+- **"Expected totals by month" and "as of a selected date" are computed
+  entirely client-side** (`frontend/src/lib/obligationTotals.ts`), from
+  the monthly-obligations list (PR 2.4) and the adjustments list (PR 2.5)
+  the contract detail page already fetches — there is no backend
+  aggregation endpoint for this. Consistent with this codebase's "small
+  system, boring architecture" principle: a sum over two already-small,
+  already-fetched lists doesn't earn a new API surface.
 
 ## What not to build yet
 
