@@ -56,7 +56,12 @@ export function CreateRecurringChargeDialog({
       <form onSubmit={(event) => void handleSubmit(onSubmit)(event)} noValidate className="flex flex-col gap-4">
         {submitError ? <Alert tone="warning">{submitError}</Alert> : null}
 
-        <SelectInput label="Kategorie poplatku" hint={errors.category?.message} {...register("category")}>
+        <SelectInput
+          label="Kategorie poplatku"
+          hint={errors.category?.message}
+          aria-invalid={errors.category ? true : undefined}
+          {...register("category")}
+        >
           {CHARGE_CATEGORY_OPTIONS.map((option) => (
             <option key={option.value} value={option.value}>
               {option.label}

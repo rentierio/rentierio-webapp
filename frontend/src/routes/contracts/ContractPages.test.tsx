@@ -71,6 +71,15 @@ function recurringChargeSummary(overrides: Record<string, unknown> = {}) {
   };
 }
 
+// The totals card renders each label immediately followed by its own
+// amount in the same `<div>` — scoping this way (rather than an unscoped
+// `getByText(amount)`) means a fixed/settleable swap bug actually fails
+// the assertion instead of just relocating a string that's still present
+// somewhere else on the page.
+function amountFollowing(labelText: string): string | null {
+  return screen.getByText(labelText, { exact: true }).nextElementSibling?.textContent ?? null;
+}
+
 function baseAuthHandlers() {
   const auth = authenticatedSessionHandlers();
   return {
@@ -345,9 +354,10 @@ describe("ContractDetailPage", () => {
     renderApp(`/app/contracts/${CONTRACT_ID}`);
     await screen.findByRole("heading", { name: "Poplatky" });
 
-    expect(await screen.findByText("15 000,00 Kč")).toBeInTheDocument();
-    expect(screen.getByText("650,00 Kč")).toBeInTheDocument();
-    expect(screen.getByText("15 650,00 Kč")).toBeInTheDocument();
+    await screen.findByText("15 650,00 Kč");
+    expect(amountFollowing("Pevné poplatky")).toBe("15 000,00 Kč");
+    expect(amountFollowing("Zálohy k vyúčtování")).toBe("650,00 Kč");
+    expect(amountFollowing("Aktuálně celkem měsíčně")).toBe("15 650,00 Kč");
     // Both the rent and waste groups are fixed.
     expect(screen.getAllByText("Pevná platba")).toHaveLength(2);
     expect(screen.getByText("Zálohová platba")).toBeInTheDocument();
@@ -376,6 +386,58 @@ describe("ContractDetailPage", () => {
     expect(screen.getAllByText("14 500,00 Kč")).toHaveLength(3);
     expect(
       screen.getByText(/Zahrnuje smluvní nájemné 14 500,00 Kč ze smlouvy/),
+    ).toBeInTheDocument();
+  });
+
+  it("hides create/supersede actions on a cancelled contract, but still allows ending an open charge", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: {
+        GET: () => jsonResponse(contractSummary({ status: "cancelled", temporalState: "cancelled" })),
+      },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
+        GET: () => jsonResponse({ charges: [recurringChargeSummary()] }),
+      },
+    });
+
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+    await screen.findByText("Vodné a stočné", { selector: "span" });
+
+    // A cancelled contract can never receive a new charge — `create` and
+    // `supersede` both reject it outright — but `end` stays allowed
+    // (closing out a charge that predates a since-cancelled contract).
+    expect(screen.queryByRole("button", { name: "Přidat poplatek" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Upravit" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Ukončit" })).toBeInTheDocument();
+  });
+
+  it("shows a zero total for a contract that already ended, even with an open-ended charge", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: {
+        GET: () =>
+          jsonResponse(
+            contractSummary({
+              status: "terminated",
+              temporalState: "terminated",
+              startsOn: "2020-01-01",
+              terminatedOn: "2020-06-30",
+            }),
+          ),
+      },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
+        // validFrom "2020-01-01", validTo null — "effective by date" forever
+        // if the contract's own temporal state weren't consulted too.
+        GET: () => jsonResponse({ charges: [recurringChargeSummary()] }),
+      },
+    });
+
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+    await screen.findByRole("heading", { name: "Poplatky" });
+
+    expect(amountFollowing("Aktuálně celkem měsíčně")).toBe("0,00 Kč");
+    expect(
+      screen.getByText("Smlouva aktuálně neprobíhá, poplatky se momentálně neúčtují."),
     ).toBeInTheDocument();
   });
 

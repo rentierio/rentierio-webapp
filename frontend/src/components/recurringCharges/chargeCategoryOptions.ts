@@ -22,6 +22,17 @@ export const CHARGE_CATEGORY_LABELS: Record<ChargeCategory, string> = Object.fro
 
 export const DEFAULT_CHARGE_CATEGORY: ChargeCategory = "rent";
 
+// The backend orders a contract's flat charge list by its raw English
+// category identifier (`ORDER BY category, custom_label, valid_from, id`
+// in db::recurring_charges::list_for_contract), which happens to bury
+// "Nájemné" (rent) 8th alphabetically among the Czech labels. Charge
+// cards are sorted by this rank instead — the same order the create
+// dialog's dropdown already uses — so rent leads the list rather than
+// following raw English alphabetization the Czech UI never shows.
+const CATEGORY_ORDER: Record<ChargeCategory, number> = Object.fromEntries(
+  CHARGE_CATEGORY_OPTIONS.map((option, index) => [option.value, index]),
+) as Record<ChargeCategory, number>;
+
 /** A custom charge's own free-text label is the more specific, useful name
  * ("Parking") — showing "Vlastní poplatek" next to it would be redundant.
  * Every other category already has a stable name of its own. */
@@ -62,5 +73,10 @@ export function groupChargesByDefinition(
     }
   }
 
-  return Array.from(groups.values());
+  // A stable sort preserves the backend's existing custom_label
+  // ordering among multiple `custom` groups (already alphabetical from
+  // its own ORDER BY) — only the category-level position changes.
+  return Array.from(groups.values()).sort(
+    (a, b) => CATEGORY_ORDER[a.category] - CATEGORY_ORDER[b.category],
+  );
 }

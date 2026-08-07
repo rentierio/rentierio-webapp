@@ -177,7 +177,12 @@ test.describe("rental contracts", () => {
 
     // Redirected to the new contract's own detail page.
     await page.getByRole("heading", { name: "Dům Testovací · Byt 1" }).waitFor({ timeout: 10_000 });
-    await expect(page.getByText("15 000,00 Kč")).toBeVisible();
+    // Scoped to the "Měsíční nájemné" field specifically: with no
+    // recurring charges yet, the Poplatky section's own totals now show
+    // this same 15 000,00 Kč too, as the contractual-rent fallback.
+    await expect(
+      page.getByText("Měsíční nájemné", { exact: true }).locator("xpath=following-sibling::p[1]"),
+    ).toHaveText("15 000,00 Kč");
     await expect(page.getByRole("link", { name: "Jan Novák" })).toBeVisible();
     await expect(page.getByText("Hlavní kontakt")).toBeVisible();
 
@@ -447,12 +452,27 @@ test.describe("rental contracts", () => {
     await createWasteDialog.getByRole("button", { name: "Přidat poplatek" }).click();
     await createWasteDialog.waitFor({ state: "hidden" });
 
-    // The combined total (unique text on the page, unlike each subtotal
-    // amount, which also appears in its own charge's row below) proves the
-    // fixed/settleable split was summed correctly.
-    await expect(page.getByText("Pevné poplatky")).toBeVisible();
-    await expect(page.getByText("Zálohy k vyúčtování")).toBeVisible();
-    await expect(page.getByText("950,00 Kč")).toBeVisible();
+    // Each label is immediately followed by its own amount in the same
+    // <div> — scoping this way (with an exact match, since Playwright's
+    // text matcher is substring by default) means a fixed/settleable
+    // swap actually fails the assertion instead of just relocating a
+    // string that would still be present, just under the other label.
+    // The contract has no `rent`-category charge, so its own 10 000 Kč
+    // monthly rent (see fillFinancialStepAndReview below) is the fixed
+    // total's contractual-rent fallback, alongside the 300 Kč waste
+    // charge: fixed 10 300 Kč, settleable 650 Kč, total 10 950 Kč.
+    const fixedAmount = page
+      .getByText("Pevné poplatky", { exact: true })
+      .locator("xpath=following-sibling::p[1]");
+    const settleableAmount = page
+      .getByText("Zálohy k vyúčtování", { exact: true })
+      .locator("xpath=following-sibling::p[1]");
+    const totalAmount = page
+      .getByText("Aktuálně celkem měsíčně", { exact: true })
+      .locator("xpath=following-sibling::p[1]");
+    await expect(fixedAmount).toHaveText("10 300,00 Kč");
+    await expect(settleableAmount).toHaveText("650,00 Kč");
+    await expect(totalAmount).toHaveText("10 950,00 Kč");
 
     // Edit (supersede) the water charge going forward.
     const waterCard = page.locator("li", { hasText: "Vodné a stočné" });

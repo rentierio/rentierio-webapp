@@ -12,6 +12,7 @@ import { buttonClasses } from "@/components/ui/buttonVariants";
 import { Card } from "@/components/ui/Card";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { StatusBadge } from "@/components/ui/StatusBadge";
+import { isCurrentlyOccupying } from "@/components/contracts/contractOptions";
 import { CreateRecurringChargeDialog } from "@/components/recurringCharges/CreateRecurringChargeDialog";
 import { EndRecurringChargeDialog } from "@/components/recurringCharges/EndRecurringChargeDialog";
 import { SupersedeRecurringChargeDialog } from "@/components/recurringCharges/SupersedeRecurringChargeDialog";
@@ -79,6 +80,15 @@ function extractChargeFieldErrors(error: unknown): Record<string, string> | null
   return mapped;
 }
 
+// `end` has only one field a user can get wrong (`validTo` before the
+// version's own `validFrom` — its dialog has no `min` on the date input,
+// matching TerminateContractDialog's own lack of one), so its error
+// mapping folds the field-error lookup in rather than needing a second
+// `fieldErrors` prop on EndRecurringChargeDialog just for one field.
+function describeEndChargeError(error: unknown, fallback: string): string {
+  return extractChargeFieldErrors(error)?.validTo ?? describeChargeActionError(error, fallback);
+}
+
 /** The single row in a definition's version list eligible for `/supersede`
  * or `/end` — the backend defines "currently open" purely as
  * `validTo IS NULL`, regardless of whether `validFrom` has arrived yet. */
@@ -141,52 +151,71 @@ export function RecurringChargesSection({ contract }: { contract: ContractSummar
   }
 
   const groups = groupChargesByDefinition(chargesQuery.data.charges);
+  // Cancelling never touches charges, so `create`/`supersede` still exist
+  // as API actions on a cancelled contract, but both reject it outright
+  // (ContractCancelled) — the tenancy never started, so it can never owe a
+  // charge. Offering these buttons there would only ever produce a 409.
+  // `end` has no such restriction (closing out a charge that predates a
+  // since-cancelled contract is exactly the cleanup it should still
+  // allow), so it stays available regardless of status.
+  const canCreateOrSupersedeCharges = contract.status !== "cancelled";
+  // A charge version with no validTo stays "effective by date" forever,
+  // so date-only effectiveness alone would keep reporting a positive
+  // current total for a tenancy that hasn't started yet, already ended,
+  // or was cancelled — mirroring the same "is this contract actually in
+  // effect today" question `isCurrentlyOccupying` already answers
+  // elsewhere in this codebase (unit occupancy, the people list).
+  const isContractCurrentlyActive = isCurrentlyOccupying(contract, today);
   let fixedTotal = 0;
   let settleableTotal = 0;
   let rentEffectiveToday = false;
-  for (const group of groups) {
-    const effective = group.versions.find((version) =>
-      isEffectiveOnDate(version.validFrom, version.validTo, today),
-    );
-    if (!effective) {
-      continue;
+  if (isContractCurrentlyActive) {
+    for (const group of groups) {
+      const effective = group.versions.find((version) =>
+        isEffectiveOnDate(version.validFrom, version.validTo, today),
+      );
+      if (!effective) {
+        continue;
+      }
+      if (group.category === "rent") {
+        rentEffectiveToday = true;
+      }
+      if (effective.participatesInSettlement) {
+        settleableTotal += effective.amountMinor;
+      } else {
+        fixedTotal += effective.amountMinor;
+      }
     }
-    if (group.category === "rent") {
-      rentEffectiveToday = true;
+    // `rent`-category charges are the source of truth for what rent is
+    // due once one exists (domain::recurring_charge's module doc
+    // comment), but the contract's own monthlyRentAmountMinor remains the
+    // fallback whenever none is effective today — no rent charge was
+    // ever added, its first version starts later, or a gap exists
+    // between two versions. Rent is never a settled zálohová platba, so
+    // the fallback always counts as fixed.
+    if (!rentEffectiveToday) {
+      fixedTotal += contract.monthlyRentAmountMinor;
     }
-    if (effective.participatesInSettlement) {
-      settleableTotal += effective.amountMinor;
-    } else {
-      fixedTotal += effective.amountMinor;
-    }
-  }
-  // `rent`-category charges are the source of truth for what rent is due
-  // once one exists (domain::recurring_charge's module doc comment), but
-  // the contract's own monthlyRentAmountMinor remains the fallback
-  // whenever none is effective today — no rent charge was ever added, its
-  // first version starts later, or a gap exists between two versions. Rent
-  // is never a settled zálohová platba, so the fallback always counts as
-  // fixed.
-  if (!rentEffectiveToday) {
-    fixedTotal += contract.monthlyRentAmountMinor;
   }
 
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-lg font-semibold text-slate-900">Poplatky</h2>
-        <button
-          type="button"
-          className={buttonClasses("secondary")}
-          onClick={() => {
-            setCreateDialogKey((key) => key + 1);
-            setCreateError(null);
-            setCreateFieldErrors(null);
-            setShowCreateDialog(true);
-          }}
-        >
-          Přidat poplatek
-        </button>
+        {canCreateOrSupersedeCharges ? (
+          <button
+            type="button"
+            className={buttonClasses("secondary")}
+            onClick={() => {
+              setCreateDialogKey((key) => key + 1);
+              setCreateError(null);
+              setCreateFieldErrors(null);
+              setShowCreateDialog(true);
+            }}
+          >
+            Přidat poplatek
+          </button>
+        ) : null}
       </div>
 
       <Card className="grid gap-4 sm:grid-cols-3">
@@ -204,7 +233,11 @@ export function RecurringChargesSection({ contract }: { contract: ContractSummar
             {formatMoney(fixedTotal + settleableTotal, contract.currencyCode)}
           </p>
         </div>
-        {!rentEffectiveToday ? (
+        {!isContractCurrentlyActive ? (
+          <p className="text-xs text-slate-500 sm:col-span-3">
+            Smlouva aktuálně neprobíhá, poplatky se momentálně neúčtují.
+          </p>
+        ) : !rentEffectiveToday ? (
           <p className="text-xs text-slate-500 sm:col-span-3">
             Zahrnuje smluvní nájemné {formatMoney(contract.monthlyRentAmountMinor, contract.currencyCode)}{" "}
             ze smlouvy, protože poplatek „Nájemné“ nemá pro dnešní den žádnou platnou verzi.
@@ -243,18 +276,20 @@ export function RecurringChargesSection({ contract }: { contract: ContractSummar
                     </div>
                     {openVersion ? (
                       <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          className={buttonClasses("ghost")}
-                          onClick={() => {
-                            setSupersedeTarget(openVersion);
-                            setSupersedeDialogKey((key) => key + 1);
-                            setSupersedeError(null);
-                            setSupersedeFieldErrors(null);
-                          }}
-                        >
-                          Upravit
-                        </button>
+                        {canCreateOrSupersedeCharges ? (
+                          <button
+                            type="button"
+                            className={buttonClasses("ghost")}
+                            onClick={() => {
+                              setSupersedeTarget(openVersion);
+                              setSupersedeDialogKey((key) => key + 1);
+                              setSupersedeError(null);
+                              setSupersedeFieldErrors(null);
+                            }}
+                          >
+                            Upravit
+                          </button>
+                        ) : null}
                         <button
                           type="button"
                           className={buttonClasses("ghost")}
@@ -378,7 +413,7 @@ export function RecurringChargesSection({ contract }: { contract: ContractSummar
               {
                 onSuccess: () => setEndTarget(null),
                 onError: (error) =>
-                  setEndError(describeChargeActionError(error, "Poplatek se nepodařilo ukončit.")),
+                  setEndError(describeEndChargeError(error, "Poplatek se nepodařilo ukončit.")),
               },
             );
           }}
