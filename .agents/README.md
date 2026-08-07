@@ -17,8 +17,9 @@ As of this commit, the repository has an **application runtime and local
 development foundation**, a **React frontend foundation**,
 **passwordless magic-link authentication**, **property and rentable-unit
 management** (Phase 1a), **people and rental contracts** (Phase 1b), and
-**recurring charges** (Phase 2, PRs 2.1-2.2 — domain/schema and the
-repository/API): a Rust Cargo workspace that builds, lints, and runs a
+**recurring charges** (Phase 2, PRs 2.1-2.3 — domain/schema, the
+repository/API, and the contract-level management UI): a Rust Cargo
+workspace that builds, lints, and runs a
 real HTTP server with `/health` and `/ready`, structured logging, typed
 configuration for three environments, a PostgreSQL connection pool, and a
 schema covering `users`/`workspaces`/`workspace_memberships`/
@@ -31,15 +32,18 @@ frontend (under `frontend/`) has a public landing page, a real login flow
 requiring an authenticated session, with property/unit management (a
 creation wizard, list/detail/edit, archive) and people/rental-contract
 management (a person CRUD, a unit-occupancy detail page, a 5-step
-rental-contract wizard, cancel/terminate) all wired in. See the root
+rental-contract wizard, cancel/terminate) and recurring-charge management
+(a contract-level charge list, create/edit/end-date flows, and a
+currently-effective fixed/settleable total) all wired in. See the root
 [`README.md`](../README.md) for the environment model, frontend stack,
 authentication flow, and local development workflow, and
 [`CLAUDE.md`](../CLAUDE.md) for repository-wide rules — this document set
-doesn't repeat either. Recurring charges have a repository and HTTP API
+doesn't repeat either. Recurring charges have a repository, HTTP API
 (create/list/supersede/end, nested under `/rental-contracts/:contract_id`
-— see `CLAUDE.md`'s "Recurring charges" section) but no React UI yet, and
-no `Payment`, utility meter, settlement, or document business logic/
-tables either, and no public self-registration — users are only ever
+— see `CLAUDE.md`'s "Recurring charges" section), and a React UI, but
+there is still no monthly-obligation engine, no `Payment`, utility
+meter, settlement, or document business logic/tables either, and no
+public self-registration — users are only ever
 created via the `provision_user` administrative binary. There is
 deliberately no `Tenant` entity — a person becomes a tenant only through a
 `ContractParty` linking it to a `RentalContract`, never a direct

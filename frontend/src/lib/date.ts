@@ -26,3 +26,29 @@ export function todayIsoDate(): string {
   const day = String(now.getDate()).padStart(2, "0");
   return `${year}-${month}-${day}`;
 }
+
+/**
+ * Adds `days` (possibly negative) to a `YYYY-MM-DD` string and returns the
+ * result in the same format — built entirely on `Date.UTC`/`toISOString`
+ * (never the local-time `Date` constructor) so the calculation can't shift
+ * by a day under a negative UTC offset, the same risk `formatIsoDate`'s
+ * doc comment describes for parsing.
+ */
+export function addDaysToIsoDate(isoDate: string, days: number): string {
+  const [year, month, day] = isoDate.split("-");
+  const shifted = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day) + days));
+  return shifted.toISOString().slice(0, 10);
+}
+
+/** Whether `today` falls within `validFrom..=validTo` (inclusive on both
+ * ends, `validTo === null` meaning open-ended) — the frontend mirror of
+ * `domain::recurring_charge::is_effective_on`. Compares the `YYYY-MM-DD`
+ * strings directly, which is safe and simpler than parsing into `Date`
+ * objects since ISO date strings already sort lexicographically. */
+export function isEffectiveOnDate(
+  validFrom: string,
+  validTo: string | null,
+  today: string,
+): boolean {
+  return validFrom <= today && (validTo === null || today <= validTo);
+}

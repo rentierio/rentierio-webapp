@@ -89,12 +89,16 @@ pub fn validate_new_deposit_transaction(
         errors.push(FieldError::new(
             "amountMinor",
             "out_of_range",
-            format!("amountMinor must be non-zero and its absolute value at most {MAX_AMOUNT_MINOR}."),
+            format!(
+                "amountMinor must be non-zero and its absolute value at most {MAX_AMOUNT_MINOR}."
+            ),
         ));
     }
 
     let sign_is_valid = match input.kind {
-        DepositTransactionKind::Receipt | DepositTransactionKind::Increase => input.amount_minor > 0,
+        DepositTransactionKind::Receipt | DepositTransactionKind::Increase => {
+            input.amount_minor > 0
+        }
         DepositTransactionKind::PartialReturn
         | DepositTransactionKind::FinalReturn
         | DepositTransactionKind::Deduction => input.amount_minor < 0,
@@ -127,7 +131,10 @@ pub fn validate_new_deposit_transaction(
         errors.push(FieldError::new(
             "currencyCode",
             "invalid_choice",
-            format!("currencyCode must be one of: {}.", SUPPORTED_CURRENCY_CODES.join(", ")),
+            format!(
+                "currencyCode must be one of: {}.",
+                SUPPORTED_CURRENCY_CODES.join(", ")
+            ),
         ));
     }
 
@@ -164,8 +171,9 @@ mod tests {
 
     #[test]
     fn accepts_and_normalizes_a_receipt() {
-        let value = validate_new_deposit_transaction(input(DepositTransactionKind::Receipt, 50_000))
-            .unwrap();
+        let value =
+            validate_new_deposit_transaction(input(DepositTransactionKind::Receipt, 50_000))
+                .unwrap();
         assert_eq!(value.currency_code, "CZK");
         assert_eq!(value.note.as_deref(), Some("Bank transfer"));
     }
@@ -177,11 +185,10 @@ mod tests {
             10_000
         ))
         .is_err());
-        assert!(validate_new_deposit_transaction(input(
-            DepositTransactionKind::Increase,
-            -10_000
-        ))
-        .is_err());
+        assert!(
+            validate_new_deposit_transaction(input(DepositTransactionKind::Increase, -10_000))
+                .is_err()
+        );
     }
 
     #[test]

@@ -71,7 +71,7 @@ pub struct DepositLedgerResponse {
     pub transactions: Vec<DepositTransactionResponse>,
 }
 
-fn field_error(field: &str, code: &str, message: &str) -> ApiError {
+fn field_error(field: &str, code: &'static str, message: &str) -> ApiError {
     ApiError::ValidationFailed(vec![FieldError::new(field, code, message)])
 }
 
@@ -129,14 +129,9 @@ pub async fn create_transaction(
     })
     .map_err(ApiError::ValidationFailed)?;
 
-    let row = db::deposits::create(
-        &state.db_pool,
-        contract_id,
-        ctx.workspace_id,
-        &validated,
-    )
-    .await
-    .map_err(map_create_error)?;
+    let row = db::deposits::create(&state.db_pool, contract_id, ctx.workspace_id, &validated)
+        .await
+        .map_err(map_create_error)?;
 
     Ok((StatusCode::CREATED, Json(row.into())))
 }
@@ -146,26 +141,19 @@ pub async fn get_ledger(
     ctx: AuthContext,
     AppPath(contract_id): AppPath<Uuid>,
 ) -> Result<Json<DepositLedgerResponse>, ApiError> {
-    let summary = db::deposits::summary_for_contract(
-        &state.db_pool,
-        contract_id,
-        ctx.workspace_id,
-    )
-    .await
-    .map_err(|error| db_failure("loading deposit summary", error))?
-    .ok_or(ApiError::ContractNotFound)?;
+    let summary = db::deposits::summary_for_contract(&state.db_pool, contract_id, ctx.workspace_id)
+        .await
+        .map_err(|error| db_failure("loading deposit summary", error))?
+        .ok_or(ApiError::ContractNotFound)?;
 
-    let transactions = db::deposits::list_for_contract(
-        &state.db_pool,
-        contract_id,
-        ctx.workspace_id,
-    )
-    .await
-    .map_err(|error| db_failure("listing deposit transactions", error))?
-    .expect("contract existence was established by the workspace-scoped summary query")
-    .into_iter()
-    .map(DepositTransactionResponse::from)
-    .collect();
+    let transactions =
+        db::deposits::list_for_contract(&state.db_pool, contract_id, ctx.workspace_id)
+            .await
+            .map_err(|error| db_failure("listing deposit transactions", error))?
+            .expect("contract existence was established by the workspace-scoped summary query")
+            .into_iter()
+            .map(DepositTransactionResponse::from)
+            .collect();
 
     Ok(Json(DepositLedgerResponse {
         required_deposit_amount_minor: summary.required_deposit_amount_minor,

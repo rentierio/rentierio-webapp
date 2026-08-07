@@ -299,11 +299,13 @@ Points worth knowing when touching this code:
 ## Recurring charges
 
 The third tenant-management domain slice — `domain`/schema
-(`.agents/roadmap.md`'s PR 2.1) plus repository/API (PR 2.2) — see
+(`.agents/roadmap.md`'s PR 2.1), repository/API (PR 2.2), and the
+contract-level management UI (PR 2.3) — see
 `crates/domain/src/recurring_charge.rs`, the `recurring_charges`
-migrations, `crates/db/src/recurring_charges.rs`, and
-`crates/api/src/recurring_charges/`. There is still no React UI or
-monthly-obligation engine; those are later, focused PRs. Points worth
+migrations, `crates/db/src/recurring_charges.rs`,
+`crates/api/src/recurring_charges/`, and
+`frontend/src/components/recurringCharges/`. There is still no
+monthly-obligation engine; that is a later, focused PR. Points worth
 knowing when touching this code:
 
 - **Linked to a contract, not a unit or a person.** A `RecurringCharge`
@@ -367,6 +369,17 @@ knowing when touching this code:
   any of this — it only closes an existing version, never creates one.
   A `confirmed` or `terminated` contract can still receive charges via
   `create`/`supersede`.
+- **The frontend groups a contract's flat charge list into one card per
+  definition** (`components/recurringCharges/chargeCategoryOptions.ts`'s
+  `groupChargesByDefinition`, keyed by category + lower-cased custom
+  label, mirroring the exclusion constraint's own normalization). Each
+  group shows every version (open or closed) so "keep inactive
+  historical versions visible" (`.agents/roadmap.md`'s PR 2.3) holds
+  without a toggle; only the one version with `validTo === null` (if
+  any) gets "Upravit"/"Ukončit" actions, since that is the only target
+  `supersede`/`end` ever accept. There is deliberately no currency
+  field on the create/edit forms — a charge's currency is always its
+  contract's own, so the frontend fills it in rather than asking.
 
 ## What not to build yet
 
