@@ -605,6 +605,11 @@ pub enum UpdateContractError {
     UnitMismatch,
     #[error("contract period conflicts with another contract on this unit")]
     PeriodConflict,
+    /// Ledger rows carry the contract currency as an immutable accounting
+    /// fact, so changing the contract's display currency would mix monies in
+    /// the same balance.
+    #[error("contract currency cannot change after deposit movements exist")]
+    CurrencyLockedByDepositLedger,
     #[error(transparent)]
     Database(#[from] sqlx::Error),
 }
@@ -639,15 +644,15 @@ pub async fn update(
 ) -> Result<Option<RentalContract>, UpdateContractError> {
     let mut tx = pool.begin().await?;
 
-    let current: Option<(String, Uuid)> = sqlx::query_as(
-        "SELECT status, unit_id FROM rental_contracts WHERE id = $1 AND workspace_id = $2 FOR UPDATE",
+    let current: Option<(String, Uuid, String)> = sqlx::query_as(
+        "SELECT status, unit_id, currency_code FROM rental_contracts WHERE id = $1 AND workspace_id = $2 FOR UPDATE",
     )
     .bind(id)
     .bind(workspace_id)
     .fetch_optional(&mut *tx)
     .await?;
 
-    let Some((current_status, unit_id)) = current else {
+    let Some((current_status, unit_id, currency_code)) = current else {
         return Ok(None);
     };
     if current_status != "confirmed" {
@@ -655,6 +660,18 @@ pub async fn update(
     }
     if contract.unit_id != unit_id {
         return Err(UpdateContractError::UnitMismatch);
+    }
+    if contract.currency_code != currency_code {
+        let has_deposit_transactions: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM deposit_transactions\n             WHERE contract_id = $1 AND workspace_id = $2)",
+        )
+        .bind(id)
+        .bind(workspace_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if has_deposit_transactions {
+            return Err(UpdateContractError::CurrencyLockedByDepositLedger);
+        }
     }
 
     let unit_row = lock_and_check_unit_and_property(&mut tx, unit_id, workspace_id).await?;
@@ -714,6 +731,10 @@ pub enum CancelContractError {
     /// period that, in reality, was occupied.
     #[error("a terminated or already-started contract cannot be cancelled")]
     InvalidTransition,
+    /// Cancellation makes the ledger read-only, so it cannot leave money
+    /// held with no permitted way to return or reverse it.
+    #[error("a contract with a non-zero held deposit cannot be cancelled")]
+    DepositBalanceNotCleared,
     #[error(transparent)]
     Database(#[from] sqlx::Error),
 }
@@ -751,6 +772,16 @@ pub async fn cancel(
     }
     if existing.starts_on <= Utc::now().date_naive() {
         return Err(CancelContractError::InvalidTransition);
+    }
+    let held_amount_minor: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(amount_minor), 0)::BIGINT\n         FROM deposit_transactions\n         WHERE contract_id = $1 AND workspace_id = $2",
+    )
+    .bind(id)
+    .bind(workspace_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if held_amount_minor != 0 {
+        return Err(CancelContractError::DepositBalanceNotCleared);
     }
 
     let cancelled = sqlx::query_as::<_, RentalContract>(&format!(

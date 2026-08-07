@@ -990,6 +990,63 @@ async fn updates_a_confirmed_contracts_terms() {
     assert_eq!(body["parties"].as_array().unwrap().len(), 1);
 }
 
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn update_cannot_change_currency_after_a_deposit_movement() {
+    let (app, state) = test_app().await;
+    let (_workspace_id, token) =
+        provision_workspace(&state, "contract-update-deposit-currency").await;
+    let (_property_id, unit_id) = create_unit_via_http(&app, &token).await;
+    let created = create_contract(
+        &app,
+        &token,
+        &unit_id,
+        "2027-01-01",
+        Some("2027-12-31"),
+        json!([new_tenant_party("Jan", true)]),
+    )
+    .await;
+    let contract_id = json_body(created).await["id"].as_str().unwrap().to_string();
+
+    let deposit_response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            &format!("/rental-contracts/{contract_id}/deposit-transactions"),
+            &token,
+            Some(json!({
+                "kind": "receipt", "amountMinor": 500_000, "occurredOn": "2027-01-02",
+                "reason": null, "reversesTransactionId": null,
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(deposit_response.status(), StatusCode::CREATED);
+
+    let mut update = sample_contract_request(&unit_id, "2027-01-01", Some("2027-12-31"), json!([]));
+    update["currencyCode"] = json!("EUR");
+    let response = app
+        .clone()
+        .oneshot(request(
+            "PATCH",
+            &format!("/rental-contracts/{contract_id}"),
+            &token,
+            Some(update),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = json_body(response).await;
+    assert_eq!(body["error"]["code"], "validation_failed");
+    assert!(body["error"]["details"]["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(
+            |field| field["field"] == "currencyCode" && field["code"] == "immutable_after_deposit"
+        ));
+}
+
 /// Regression test for a review finding: `ContractInput` requires `unitId`
 /// on the wire for symmetry with contract creation, but `PATCH` used to
 /// silently ignore it rather than rejecting a mismatch — which would have
@@ -1239,6 +1296,55 @@ async fn cancels_a_future_contract_and_frees_the_period() {
     )
     .await;
     assert_eq!(overlapping.status(), StatusCode::CREATED);
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn cancel_rejects_a_future_contract_with_money_held_as_deposit() {
+    let (app, state) = test_app().await;
+    let (_workspace_id, token) = provision_workspace(&state, "contract-cancel-held-deposit").await;
+    let (_property_id, unit_id) = create_unit_via_http(&app, &token).await;
+    let created = create_contract(
+        &app,
+        &token,
+        &unit_id,
+        "2027-01-01",
+        Some("2027-12-31"),
+        json!([new_tenant_party("Jan", true)]),
+    )
+    .await;
+    let contract_id = json_body(created).await["id"].as_str().unwrap().to_string();
+
+    let deposit_response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            &format!("/rental-contracts/{contract_id}/deposit-transactions"),
+            &token,
+            Some(json!({
+                "kind": "receipt", "amountMinor": 500_000, "occurredOn": "2027-01-02",
+                "reason": null, "reversesTransactionId": null,
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(deposit_response.status(), StatusCode::CREATED);
+
+    let cancel_response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            &format!("/rental-contracts/{contract_id}/cancel"),
+            &token,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(cancel_response.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        json_body(cancel_response).await["error"]["code"],
+        "contract_has_held_deposit"
+    );
 }
 
 #[tokio::test]

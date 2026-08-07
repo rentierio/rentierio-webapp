@@ -140,7 +140,7 @@ pub fn build_router(state: AppState, auth_governor_config: Arc<AuthGovernorConfi
             post(rental_contracts_routes::terminate_contract),
         )
         .route(
-            "/rental-contracts/:contract_id/deposit",
+            "/rental-contracts/:contract_id/deposit-transactions",
             get(deposit_routes::get_ledger).post(deposit_routes::create_transaction),
         );
 

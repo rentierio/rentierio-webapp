@@ -13,11 +13,12 @@ pub struct DepositTransactionRecord {
     pub workspace_id: Uuid,
     pub contract_id: Uuid,
     pub kind: String,
+    /// Signed effect on the money actually held.
     pub amount_minor: i64,
     pub currency_code: String,
     pub occurred_on: NaiveDate,
-    pub related_transaction_id: Option<Uuid>,
-    pub note: Option<String>,
+    pub reverses_transaction_id: Option<Uuid>,
+    pub reason: Option<String>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -28,36 +29,37 @@ pub struct DepositSummary {
     pub held_amount_minor: i64,
 }
 
+/// The ledger is read from one repeatable-read snapshot so its list and
+/// balance can never describe different points in time.
+#[derive(Debug, Clone)]
+pub struct DepositLedger {
+    pub summary: DepositSummary,
+    pub transactions: Vec<DepositTransactionRecord>,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum CreateDepositTransactionError {
     #[error("rental contract not found")]
     ContractNotFound,
-    #[error("related deposit transaction not found")]
-    RelatedTransactionNotFound,
-    #[error("transaction currency differs from the contract currency")]
-    CurrencyMismatch,
-    #[error("reversal must exactly negate the related transaction")]
+    #[error("cancelled contracts cannot receive deposit movements")]
+    ContractCancelled,
+    #[error("deposit transaction not found on this contract")]
+    DepositTransactionNotFound,
+    #[error("a reversal cannot reverse this transaction")]
     InvalidReversal,
-    #[error("the related transaction was already reversed")]
+    #[error("the transaction was already reversed")]
     AlreadyReversed,
-    #[error("transaction would make the held deposit negative")]
-    InsufficientHeldAmount,
-    #[error("final return must reduce the held deposit to zero")]
-    InvalidFinalReturn,
     #[error(transparent)]
     Database(#[from] sqlx::Error),
 }
 
-async fn lock_contract_currency(
+async fn lock_contract(
     tx: &mut Transaction<'_, Postgres>,
     contract_id: Uuid,
     workspace_id: Uuid,
-) -> Result<Option<String>, sqlx::Error> {
-    sqlx::query_scalar(
-        r#"SELECT currency_code
-           FROM rental_contracts
-           WHERE id = $1 AND workspace_id = $2
-           FOR UPDATE"#,
+) -> Result<Option<(String, String)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT status, currency_code FROM rental_contracts\n         WHERE id = $1 AND workspace_id = $2 FOR UPDATE",
     )
     .bind(contract_id)
     .bind(workspace_id)
@@ -72,138 +74,96 @@ pub async fn create(
     input: &ValidatedDepositTransaction,
 ) -> Result<DepositTransactionRecord, CreateDepositTransactionError> {
     let mut tx = pool.begin().await?;
-    let contract_currency = lock_contract_currency(&mut tx, contract_id, workspace_id)
-        .await?
-        .ok_or(CreateDepositTransactionError::ContractNotFound)?;
-
-    if input.currency_code != contract_currency {
-        return Err(CreateDepositTransactionError::CurrencyMismatch);
+    let Some((status, currency_code)) = lock_contract(&mut tx, contract_id, workspace_id).await?
+    else {
+        return Err(CreateDepositTransactionError::ContractNotFound);
+    };
+    if status == "cancelled" {
+        return Err(CreateDepositTransactionError::ContractCancelled);
     }
 
-    if let Some(related_id) = input.related_transaction_id {
-        let related: Option<(String, i64, String)> = sqlx::query_as(
-            r#"SELECT kind, amount_minor, currency_code
-               FROM deposit_transactions
-               WHERE id = $1 AND contract_id = $2 AND workspace_id = $3"#,
-        )
-        .bind(related_id)
-        .bind(contract_id)
-        .bind(workspace_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-
-        let (related_kind, related_amount, related_currency) =
-            related.ok_or(CreateDepositTransactionError::RelatedTransactionNotFound)?;
-        if related_currency != input.currency_code {
-            return Err(CreateDepositTransactionError::CurrencyMismatch);
-        }
-
-        if input.kind == DepositTransactionKind::Reversal {
-            if related_kind == DepositTransactionKind::Reversal.as_str()
-                || input.amount_minor.checked_add(related_amount) != Some(0)
-            {
+    let amount_minor = match input.kind {
+        DepositTransactionKind::Receipt | DepositTransactionKind::Increase => input
+            .amount_minor
+            .expect("domain validation requires an amount"),
+        DepositTransactionKind::PartialReturn
+        | DepositTransactionKind::FinalReturn
+        | DepositTransactionKind::Deduction => -input
+            .amount_minor
+            .expect("domain validation requires an amount"),
+        DepositTransactionKind::Correction => input
+            .amount_minor
+            .expect("domain validation requires an amount"),
+        DepositTransactionKind::Reversal => {
+            let target_id = input
+                .reverses_transaction_id
+                .expect("domain validation requires a target");
+            let target: Option<(String, i64)> = sqlx::query_as(
+                "SELECT kind, amount_minor FROM deposit_transactions\n                 WHERE id = $1 AND contract_id = $2 AND workspace_id = $3 FOR UPDATE",
+            )
+            .bind(target_id)
+            .bind(contract_id)
+            .bind(workspace_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let Some((target_kind, target_amount)) = target else {
+                return Err(CreateDepositTransactionError::DepositTransactionNotFound);
+            };
+            if target_kind == DepositTransactionKind::Reversal.as_str() {
                 return Err(CreateDepositTransactionError::InvalidReversal);
             }
             let already_reversed: bool = sqlx::query_scalar(
-                r#"SELECT EXISTS(
-                    SELECT 1 FROM deposit_transactions
-                    WHERE workspace_id = $1 AND contract_id = $2
-                      AND kind = 'reversal' AND related_transaction_id = $3
-                )"#,
+                "SELECT EXISTS(SELECT 1 FROM deposit_transactions\n                 WHERE workspace_id = $1 AND contract_id = $2\n                   AND kind = 'reversal' AND reverses_transaction_id = $3)",
             )
             .bind(workspace_id)
             .bind(contract_id)
-            .bind(related_id)
+            .bind(target_id)
             .fetch_one(&mut *tx)
             .await?;
             if already_reversed {
                 return Err(CreateDepositTransactionError::AlreadyReversed);
             }
+            -target_amount
         }
-    }
+    };
 
-    let held_before: i64 = sqlx::query_scalar(
-        r#"SELECT COALESCE(SUM(amount_minor), 0)::BIGINT
-           FROM deposit_transactions
-           WHERE contract_id = $1 AND workspace_id = $2"#,
-    )
-    .bind(contract_id)
-    .bind(workspace_id)
-    .fetch_one(&mut *tx)
-    .await?;
-
-    let held_after = held_before
-        .checked_add(input.amount_minor)
-        .ok_or(CreateDepositTransactionError::InsufficientHeldAmount)?;
-    if held_after < 0 {
-        return Err(CreateDepositTransactionError::InsufficientHeldAmount);
-    }
-    if input.kind == DepositTransactionKind::FinalReturn && held_after != 0 {
-        return Err(CreateDepositTransactionError::InvalidFinalReturn);
-    }
-
-    let record = sqlx::query_as::<_, DepositTransactionRecord>(
-        r#"INSERT INTO deposit_transactions (
-                workspace_id, contract_id, kind, amount_minor, currency_code,
-                occurred_on, related_transaction_id, note
-            )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-            RETURNING id, workspace_id, contract_id, kind, amount_minor,
-                      currency_code, occurred_on, related_transaction_id, note, created_at"#,
+    let row = sqlx::query_as::<_, DepositTransactionRecord>(
+        "INSERT INTO deposit_transactions\n         (workspace_id, contract_id, kind, amount_minor, currency_code, occurred_on, reverses_transaction_id, reason)\n         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)\n         RETURNING id, workspace_id, contract_id, kind, amount_minor, currency_code,\n                   occurred_on, reverses_transaction_id, reason, created_at",
     )
     .bind(workspace_id)
     .bind(contract_id)
     .bind(input.kind.as_str())
-    .bind(input.amount_minor)
-    .bind(&input.currency_code)
+    .bind(amount_minor)
+    .bind(currency_code)
     .bind(input.occurred_on)
-    .bind(input.related_transaction_id)
-    .bind(&input.note)
+    .bind(input.reverses_transaction_id)
+    .bind(&input.reason)
     .fetch_one(&mut *tx)
     .await
-    .map_err(|err| {
-        if matches!(
-            err.as_database_error().and_then(|e| e.constraint()),
-            Some("deposit_transactions_one_reversal_per_transaction")
-        ) {
+    .map_err(|error| {
+        if matches!(error.as_database_error().and_then(|db| db.constraint()), Some("deposit_transactions_one_reversal_per_transaction")) {
             CreateDepositTransactionError::AlreadyReversed
         } else {
-            CreateDepositTransactionError::Database(err)
+            CreateDepositTransactionError::Database(error)
         }
     })?;
 
     tx.commit().await?;
-    Ok(record)
+    Ok(row)
 }
 
 pub async fn list_for_contract(
     pool: &PgPool,
     contract_id: Uuid,
     workspace_id: Uuid,
-) -> Result<Option<Vec<DepositTransactionRecord>>, sqlx::Error> {
-    let contract_exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM rental_contracts WHERE id = $1 AND workspace_id = $2)",
-    )
-    .bind(contract_id)
-    .bind(workspace_id)
-    .fetch_one(pool)
-    .await?;
-    if !contract_exists {
-        return Ok(None);
-    }
-
+) -> Result<Vec<DepositTransactionRecord>, sqlx::Error> {
     sqlx::query_as(
-        r#"SELECT id, workspace_id, contract_id, kind, amount_minor,
-                  currency_code, occurred_on, related_transaction_id, note, created_at
-           FROM deposit_transactions
-           WHERE contract_id = $1 AND workspace_id = $2
-           ORDER BY occurred_on ASC, created_at ASC, id ASC"#,
+        "SELECT id, workspace_id, contract_id, kind, amount_minor, currency_code,\n                occurred_on, reverses_transaction_id, reason, created_at\n         FROM deposit_transactions\n         WHERE contract_id = $1 AND workspace_id = $2\n         ORDER BY occurred_on ASC, created_at ASC, id ASC",
     )
     .bind(contract_id)
     .bind(workspace_id)
     .fetch_all(pool)
     .await
-    .map(Some)
 }
 
 pub async fn summary_for_contract(
@@ -212,15 +172,7 @@ pub async fn summary_for_contract(
     workspace_id: Uuid,
 ) -> Result<Option<DepositSummary>, sqlx::Error> {
     sqlx::query_as(
-        r#"SELECT currency_code,
-                  required_deposit_amount_minor,
-                  COALESCE((
-                    SELECT SUM(dt.amount_minor)
-                    FROM deposit_transactions dt
-                    WHERE dt.contract_id = rc.id AND dt.workspace_id = rc.workspace_id
-                  ), 0)::BIGINT AS held_amount_minor
-           FROM rental_contracts rc
-           WHERE rc.id = $1 AND rc.workspace_id = $2"#,
+        "SELECT rc.currency_code, rc.required_deposit_amount_minor,\n                COALESCE((SELECT SUM(dt.amount_minor) FROM deposit_transactions dt\n                          WHERE dt.contract_id = rc.id AND dt.workspace_id = rc.workspace_id), 0)::BIGINT\n                    AS held_amount_minor\n         FROM rental_contracts rc WHERE rc.id = $1 AND rc.workspace_id = $2",
     )
     .bind(contract_id)
     .bind(workspace_id)
@@ -228,194 +180,57 @@ pub async fn summary_for_contract(
     .await
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::test_support::test_pool;
-    use domain::deposit::{validate_new_deposit_transaction, NewDepositTransaction};
+/// Loads the complete ledger from a single read-only snapshot. Writers lock
+/// the parent contract before adding a movement, but a plain pair of SELECTs
+/// can still otherwise observe a movement in only one half of the response.
+pub async fn ledger_for_contract(
+    pool: &PgPool,
+    contract_id: Uuid,
+    workspace_id: Uuid,
+) -> Result<Option<DepositLedger>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await?;
 
-    async fn create_contract(pool: &PgPool) -> (Uuid, Uuid) {
-        let workspace_id: Uuid =
-            sqlx::query_scalar("INSERT INTO workspaces (name) VALUES ($1) RETURNING id")
-                .bind(format!("Deposit test {}", Uuid::new_v4()))
-                .fetch_one(pool)
-                .await
-                .unwrap();
-        let property_id: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO properties
-               (workspace_id, name, street, house_number, city, postal_code, country_code)
-               VALUES ($1, 'Test property', 'Test street', '1', 'Prague', '11000', 'CZ')
-               RETURNING id"#,
-        )
-        .bind(workspace_id)
-        .fetch_one(pool)
-        .await
-        .unwrap();
-        let unit_id: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO units (workspace_id, property_id, name, unit_type)
-               VALUES ($1, $2, $3, 'apartment') RETURNING id"#,
-        )
-        .bind(workspace_id)
-        .bind(property_id)
-        .bind(format!("Unit {}", Uuid::new_v4()))
-        .fetch_one(pool)
-        .await
-        .unwrap();
-        let contract_id: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO rental_contracts
-               (workspace_id, unit_id, starts_on, monthly_rent_amount_minor,
-                currency_code, payment_due_day, required_deposit_amount_minor)
-               VALUES ($1, $2, '2026-01-01', 100000, 'CZK', 15, 200000)
-               RETURNING id"#,
-        )
-        .bind(workspace_id)
-        .bind(unit_id)
-        .fetch_one(pool)
-        .await
-        .unwrap();
-        (workspace_id, contract_id)
-    }
+    let summary = summary_for_contract_in_transaction(&mut tx, contract_id, workspace_id).await?;
+    let Some(summary) = summary else {
+        tx.commit().await?;
+        return Ok(None);
+    };
+    let transactions = list_for_contract_in_transaction(&mut tx, contract_id, workspace_id).await?;
 
-    fn movement(
-        kind: DepositTransactionKind,
-        amount_minor: i64,
-        related_transaction_id: Option<Uuid>,
-    ) -> ValidatedDepositTransaction {
-        validate_new_deposit_transaction(NewDepositTransaction {
-            kind,
-            amount_minor,
-            currency_code: "CZK".into(),
-            occurred_on: NaiveDate::from_ymd_opt(2026, 8, 6).unwrap(),
-            related_transaction_id,
-            note: None,
-        })
-        .unwrap()
-    }
+    tx.commit().await?;
+    Ok(Some(DepositLedger {
+        summary,
+        transactions,
+    }))
+}
 
-    #[tokio::test]
-    #[ignore = "requires migrated PostgreSQL; run via task test:integration"]
-    async fn records_all_movements_and_keeps_required_amount_separate() {
-        let pool = test_pool().await;
-        let (workspace_id, contract_id) = create_contract(&pool).await;
+async fn list_for_contract_in_transaction(
+    tx: &mut Transaction<'_, Postgres>,
+    contract_id: Uuid,
+    workspace_id: Uuid,
+) -> Result<Vec<DepositTransactionRecord>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT id, workspace_id, contract_id, kind, amount_minor, currency_code,\n                occurred_on, reverses_transaction_id, reason, created_at\n         FROM deposit_transactions\n         WHERE contract_id = $1 AND workspace_id = $2\n         ORDER BY occurred_on ASC, created_at ASC, id ASC",
+    )
+    .bind(contract_id)
+    .bind(workspace_id)
+    .fetch_all(&mut **tx)
+    .await
+}
 
-        let receipt = create(
-            &pool,
-            contract_id,
-            workspace_id,
-            &movement(DepositTransactionKind::Receipt, 200_000, None),
-        )
-        .await
-        .unwrap();
-        create(
-            &pool,
-            contract_id,
-            workspace_id,
-            &movement(DepositTransactionKind::Increase, 50_000, None),
-        )
-        .await
-        .unwrap();
-        create(
-            &pool,
-            contract_id,
-            workspace_id,
-            &movement(DepositTransactionKind::Deduction, -20_000, None),
-        )
-        .await
-        .unwrap();
-        create(
-            &pool,
-            contract_id,
-            workspace_id,
-            &movement(DepositTransactionKind::PartialReturn, -30_000, None),
-        )
-        .await
-        .unwrap();
-        create(
-            &pool,
-            contract_id,
-            workspace_id,
-            &movement(DepositTransactionKind::Correction, 10_000, Some(receipt.id)),
-        )
-        .await
-        .unwrap();
-        let increase = list_for_contract(&pool, contract_id, workspace_id)
-            .await
-            .unwrap()
-            .unwrap()
-            .into_iter()
-            .find(|row| row.kind == "increase")
-            .unwrap();
-        create(
-            &pool,
-            contract_id,
-            workspace_id,
-            &movement(
-                DepositTransactionKind::Reversal,
-                -increase.amount_minor,
-                Some(increase.id),
-            ),
-        )
-        .await
-        .unwrap();
-        create(
-            &pool,
-            contract_id,
-            workspace_id,
-            &movement(DepositTransactionKind::FinalReturn, -160_000, None),
-        )
-        .await
-        .unwrap();
-
-        let summary = summary_for_contract(&pool, contract_id, workspace_id)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(summary.required_deposit_amount_minor, 200_000);
-        assert_eq!(summary.held_amount_minor, 0);
-        assert_eq!(
-            list_for_contract(&pool, contract_id, workspace_id)
-                .await
-                .unwrap()
-                .unwrap()
-                .len(),
-            7
-        );
-    }
-
-    #[tokio::test]
-    #[ignore = "requires migrated PostgreSQL; run via task test:integration"]
-    async fn rejects_over_return_and_hides_cross_workspace_contracts() {
-        let pool = test_pool().await;
-        let (workspace_id, contract_id) = create_contract(&pool).await;
-        let (other_workspace_id, _) = create_contract(&pool).await;
-
-        create(
-            &pool,
-            contract_id,
-            workspace_id,
-            &movement(DepositTransactionKind::Receipt, 100_000, None),
-        )
-        .await
-        .unwrap();
-        let result = create(
-            &pool,
-            contract_id,
-            workspace_id,
-            &movement(DepositTransactionKind::PartialReturn, -100_001, None),
-        )
-        .await;
-        assert!(matches!(
-            result,
-            Err(CreateDepositTransactionError::InsufficientHeldAmount)
-        ));
-
-        assert!(summary_for_contract(&pool, contract_id, other_workspace_id)
-            .await
-            .unwrap()
-            .is_none());
-        assert!(list_for_contract(&pool, contract_id, other_workspace_id)
-            .await
-            .unwrap()
-            .is_none());
-    }
+async fn summary_for_contract_in_transaction(
+    tx: &mut Transaction<'_, Postgres>,
+    contract_id: Uuid,
+    workspace_id: Uuid,
+) -> Result<Option<DepositSummary>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT rc.currency_code, rc.required_deposit_amount_minor,\n                COALESCE((SELECT SUM(dt.amount_minor) FROM deposit_transactions dt\n                          WHERE dt.contract_id = rc.id AND dt.workspace_id = rc.workspace_id), 0)::BIGINT\n                    AS held_amount_minor\n         FROM rental_contracts rc WHERE rc.id = $1 AND rc.workspace_id = $2",
+    )
+    .bind(contract_id)
+    .bind(workspace_id)
+    .fetch_optional(&mut **tx)
+    .await
 }

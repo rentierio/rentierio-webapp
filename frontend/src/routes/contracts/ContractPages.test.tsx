@@ -161,9 +161,179 @@ describe("ContractDetailPage", () => {
     expect(await screen.findByRole("heading", { name: "Dům Křižíkova · Byt 1" })).toBeInTheDocument();
     expect(screen.getByText("Číslo smlouvy: 2027-001")).toBeInTheDocument();
     expect(screen.getByText("14 500,00 Kč")).toBeInTheDocument();
-    expect(screen.getByText("29 000,00 Kč")).toBeInTheDocument();
+    expect(screen.getAllByText("29 000,00 Kč").length).toBeGreaterThan(0);
     expect(screen.getByRole("link", { name: "Jan Novák" })).toBeInTheDocument();
     expect(screen.getByText("Hlavní kontakt")).toBeInTheDocument();
+  });
+
+  it("shows the deposit summary and immutable transaction history", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: { GET: () => jsonResponse(contractSummary()) },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/deposit-transactions`]: {
+        GET: () => jsonResponse({
+          requiredAmountMinor: 2_900_000, heldAmountMinor: 2_400_000, currencyCode: "CZK",
+          transactions: [
+            { id: "d1", contractId: CONTRACT_ID, kind: "receipt", amountMinor: 2_900_000, balanceEffectMinor: 2_900_000, currencyCode: "CZK", occurredOn: "2027-01-02", reason: null, reversesTransactionId: null, createdAt: "2027-01-02T10:00:00Z" },
+            { id: "d2", contractId: CONTRACT_ID, kind: "deduction", amountMinor: 500_000, balanceEffectMinor: -500_000, currencyCode: "CZK", occurredOn: "2027-12-31", reason: "Poškozené dveře", reversesTransactionId: null, createdAt: "2027-12-31T10:00:00Z" },
+          ],
+        }),
+      },
+    });
+
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+    expect(await screen.findByRole("heading", { name: "Kauce" })).toBeInTheDocument();
+    expect(screen.getByText("24 000,00 Kč")).toBeInTheDocument();
+    expect(screen.getByText("Poškozené dveře")).toBeInTheDocument();
+    expect(screen.getByText("Srážka")).toBeInTheDocument();
+  });
+
+  it("creates a deposit receipt from the Czech entry dialog", async () => {
+    let capturedBody: Record<string, unknown> | undefined;
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: { GET: () => jsonResponse(contractSummary()) },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/deposit-transactions`]: {
+        GET: () => jsonResponse({ requiredAmountMinor: 2_900_000, heldAmountMinor: 0, currencyCode: "CZK", transactions: [] }),
+        POST: (init) => {
+          capturedBody = JSON.parse(init?.body as string) as Record<string, unknown>;
+          return jsonResponse({ id: "d1", ...capturedBody }, 201);
+        },
+      },
+    });
+    const user = userEvent.setup();
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+    await screen.findByRole("heading", { name: "Kauce" });
+    await user.click(screen.getByRole("button", { name: "Zapsat pohyb" }));
+    const dialog = await screen.findByRole("dialog", { name: "Zapsat pohyb kauce" });
+    await user.type(within(dialog).getByLabelText("Částka"), "29000");
+    fireEvent.change(within(dialog).getByLabelText("Datum pohybu"), { target: { value: "2027-01-02" } });
+    await user.click(within(dialog).getByRole("button", { name: "Uložit pohyb" }));
+    await waitFor(() => expect(capturedBody).toMatchObject({ kind: "receipt", amountMinor: 2_900_000, occurredOn: "2027-01-02" }));
+  });
+
+  it("dismisses a valid deposit entry without submitting it", async () => {
+    let postCalls = 0;
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: { GET: () => jsonResponse(contractSummary()) },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/deposit-transactions`]: {
+        GET: () => jsonResponse({ requiredAmountMinor: 2_900_000, heldAmountMinor: 0, currencyCode: "CZK", transactions: [] }),
+        POST: () => { postCalls += 1; return jsonResponse({}, 201); },
+      },
+    });
+    const user = userEvent.setup();
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+    await screen.findByRole("heading", { name: "Kauce" });
+    await user.click(screen.getByRole("button", { name: "Zapsat pohyb" }));
+    const dialog = await screen.findByRole("dialog", { name: "Zapsat pohyb kauce" });
+    await user.type(within(dialog).getByLabelText("Částka"), "29000");
+    await user.click(within(dialog).getByRole("button", { name: "Zrušit" }));
+
+    expect(screen.queryByRole("dialog", { name: "Zapsat pohyb kauce" })).not.toBeInTheDocument();
+    expect(postCalls).toBe(0);
+  });
+
+  it("excludes reversed transactions from category totals and explains the audit link", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: { GET: () => jsonResponse(contractSummary()) },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/deposit-transactions`]: { GET: () => jsonResponse({
+        requiredAmountMinor: 2_900_000, heldAmountMinor: 0, currencyCode: "CZK", transactions: [
+          { id: "d1", contractId: CONTRACT_ID, kind: "receipt", amountMinor: 2_900_000, balanceEffectMinor: 2_900_000, currencyCode: "CZK", occurredOn: "2027-01-02", reason: null, reversesTransactionId: null, createdAt: "2027-01-02T10:00:00Z" },
+          { id: "d2", contractId: CONTRACT_ID, kind: "reversal", amountMinor: 2_900_000, balanceEffectMinor: -2_900_000, currencyCode: "CZK", occurredOn: "2027-01-03", reason: "Chybná platba", reversesTransactionId: "d1", createdAt: "2027-01-03T10:00:00Z" },
+        ],
+      }) },
+    });
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+    await screen.findByRole("heading", { name: "Kauce" });
+    expect(screen.getAllByText("0,00 Kč").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText("(stornováno)")).toBeInTheDocument();
+    expect(screen.getByText("Storno: Přijetí z 2. 1. 2027")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Stornovat přijetí/u })).not.toBeInTheDocument();
+  });
+
+  it("rejects a negative ordinary amount but accepts a signed correction", async () => {
+    let capturedBody: Record<string, unknown> | undefined;
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: { GET: () => jsonResponse(contractSummary()) },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/deposit-transactions`]: {
+        GET: () => jsonResponse({ requiredAmountMinor: 2_900_000, heldAmountMinor: 0, currencyCode: "CZK", transactions: [] }),
+        POST: (init) => { capturedBody = JSON.parse(init?.body as string) as Record<string, unknown>; return jsonResponse({ id: "d1", ...capturedBody }, 201); },
+      },
+    });
+    const user = userEvent.setup();
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+    await screen.findByRole("heading", { name: "Kauce" });
+    await user.click(screen.getByRole("button", { name: "Zapsat pohyb" }));
+    const dialog = await screen.findByRole("dialog", { name: "Zapsat pohyb kauce" });
+    await user.type(within(dialog).getByLabelText("Částka"), "-100");
+    expect(within(dialog).getByRole("button", { name: "Uložit pohyb" })).toBeDisabled();
+    await user.selectOptions(within(dialog).getByLabelText("Typ pohybu"), "correction");
+    await user.type(within(dialog).getByLabelText("Důvod (povinný)"), "Oprava párování");
+    await user.click(within(dialog).getByRole("button", { name: "Uložit pohyb" }));
+    await waitFor(() => expect(capturedBody).toMatchObject({ kind: "correction", amountMinor: -10_000, reason: "Oprava párování" }));
+  });
+
+  it("submits an auditable reversal with no client-supplied amount", async () => {
+    let capturedBody: Record<string, unknown> | undefined;
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: { GET: () => jsonResponse(contractSummary()) },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/deposit-transactions`]: {
+        GET: () => jsonResponse({ requiredAmountMinor: 2_900_000, heldAmountMinor: 2_900_000, currencyCode: "CZK", transactions: [
+          { id: "d1", contractId: CONTRACT_ID, kind: "receipt", amountMinor: 2_900_000, balanceEffectMinor: 2_900_000, currencyCode: "CZK", occurredOn: "2027-01-02", reason: null, reversesTransactionId: null, createdAt: "2027-01-02T10:00:00Z" },
+        ] }),
+        POST: (init) => { capturedBody = JSON.parse(init?.body as string) as Record<string, unknown>; return jsonResponse({ id: "d2", ...capturedBody }, 201); },
+      },
+    });
+    const user = userEvent.setup();
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+    await screen.findByRole("heading", { name: "Kauce" });
+    await user.click(screen.getByRole("button", { name: /Stornovat přijetí/u }));
+    const dialog = await screen.findByRole("dialog", { name: "Stornovat pohyb kauce?" });
+    await user.type(within(dialog).getByLabelText("Důvod storna (povinný)"), "Duplicitní platba");
+    await user.click(within(dialog).getByRole("button", { name: "Potvrdit storno" }));
+    await waitFor(() => expect(capturedBody).toMatchObject({ kind: "reversal", amountMinor: null, reason: "Duplicitní platba", reversesTransactionId: "d1" }));
+  });
+
+  it("explains why correction activity can make held money differ from category cards", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: { GET: () => jsonResponse(contractSummary()) },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/deposit-transactions`]: { GET: () => jsonResponse({
+        requiredAmountMinor: 2_900_000, heldAmountMinor: 100_000, currencyCode: "CZK", transactions: [
+          { id: "d1", contractId: CONTRACT_ID, kind: "correction", amountMinor: 100_000, balanceEffectMinor: 100_000, currencyCode: "CZK", occurredOn: "2027-01-02", reason: "Počáteční oprava", reversesTransactionId: null, createdAt: "2027-01-02T10:00:00Z" },
+        ],
+      }) },
+    });
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+    expect(await screen.findByText(/Aktuálně držená částka zahrnuje také jednu evidovanou opravu/u)).toBeInTheDocument();
+  });
+
+  it("keeps cancelled-contract deposit history read-only", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: {
+        GET: () => jsonResponse(contractSummary({ status: "cancelled", temporalState: "cancelled" })),
+      },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/deposit-transactions`]: {
+        GET: () => jsonResponse({
+          requiredAmountMinor: 2_900_000, heldAmountMinor: 2_900_000, currencyCode: "CZK",
+          transactions: [
+            { id: "d1", contractId: CONTRACT_ID, kind: "receipt", amountMinor: 2_900_000, balanceEffectMinor: 2_900_000, currencyCode: "CZK", occurredOn: "2027-01-02", reason: null, reversesTransactionId: null, createdAt: "2027-01-02T10:00:00Z" },
+          ],
+        }),
+      },
+    });
+
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+
+    await screen.findByRole("heading", { name: "Kauce" });
+    expect(screen.queryByRole("button", { name: "Zapsat pohyb" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Stornovat přijetí/u })).not.toBeInTheDocument();
+    expect(screen.getAllByText("29 000,00 Kč").length).toBeGreaterThan(0);
   });
 
   it("shows a not-found message for a contract outside this workspace", async () => {

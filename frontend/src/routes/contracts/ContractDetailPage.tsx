@@ -20,6 +20,7 @@ import {
 } from "@/components/contracts/contractOptions";
 import { TerminateContractDialog } from "@/components/contracts/TerminateContractDialog";
 import { RecurringChargesSection } from "@/components/recurringCharges/RecurringChargesSection";
+import { DepositLedgerSection } from "@/components/contracts/DepositLedgerSection";
 import { formatIsoDate, todayIsoDate } from "@/lib/date";
 import { formatMoney } from "@/lib/money";
 
@@ -38,6 +39,9 @@ function describeActionError(error: unknown, fallback: string): string {
   }
   if (error.code === "invalid_contract_transition") {
     return "Tuto akci nelze na aktuální stav smlouvy provést.";
+  }
+  if (error.code === "contract_has_held_deposit") {
+    return "Smlouvu nelze zrušit, dokud je na ní držená kauce.";
   }
   if (error.code === "validation_failed" && error.fields && error.fields.length > 0) {
     const terminatedOnError = error.fields.find((field) => field.field === "terminatedOn");
@@ -178,6 +182,8 @@ export function ContractDetailPage() {
       </Card>
 
       <RecurringChargesSection contract={contract} />
+
+      <DepositLedgerSection contractId={contractId} canRecord={contract.status !== "cancelled"} />
 
       <div>
         <h2 className="text-lg font-semibold text-slate-900">Nájemníci</h2>
