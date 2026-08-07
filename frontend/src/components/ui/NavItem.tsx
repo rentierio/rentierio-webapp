@@ -26,7 +26,7 @@ export function NavItem(props: ActiveNavItemProps | PlannedNavItemProps) {
       <span className="flex items-center gap-3 rounded-md px-3 py-2 text-sm text-slate-400">
         {icon}
         <span className="flex-1">{label}</span>
-        <span className="text-xs text-slate-400">Připravujeme</span>
+        <span className="text-xs text-slate-400">Brzy</span>
       </span>
     );
   }

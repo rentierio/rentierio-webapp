@@ -2,11 +2,10 @@ import { useState } from "react";
 
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 
-import { APP_NAV_ITEMS } from "@/components/app/navItems";
+import { AppNavGroups } from "@/components/app/AppNavGroups";
 import { Button } from "@/components/ui/Button";
 import { CloseIcon, MenuIcon } from "@/components/ui/icons";
 import { LogoMark } from "@/components/ui/LogoMark";
-import { NavItem } from "@/components/ui/NavItem";
 import { useAuth } from "@/auth/useAuth";
 
 const ROLE_LABELS: Record<string, string> = {
@@ -91,13 +90,11 @@ export function AppHeader() {
         id="app-mobile-navigation"
         aria-label="Navigace aplikace"
         hidden={!isMenuOpen}
-        className="flex flex-col gap-1 border-t border-slate-200 px-4 py-3 md:hidden"
+        className="flex flex-col border-t border-slate-200 py-1 md:hidden"
       >
-        {APP_NAV_ITEMS.map((item) => (
-          <NavItem key={item.label} {...item} />
-        ))}
+        <AppNavGroups />
         {user && workspace ? (
-          <div className="mt-2 border-t border-slate-200 pt-3">
+          <div className="mx-4 mt-2 border-t border-slate-200 pt-3">
             <p className="px-2 text-sm font-medium text-slate-900">{user.email}</p>
             <p className="px-2 text-xs text-slate-500">
               {workspace.name} · {roleLabel(workspace.role)}

@@ -1,8 +1,7 @@
 import { Link } from "@tanstack/react-router";
 
-import { APP_NAV_ITEMS } from "@/components/app/navItems";
+import { AppNavGroups } from "@/components/app/AppNavGroups";
 import { LogoMark } from "@/components/ui/LogoMark";
-import { NavItem } from "@/components/ui/NavItem";
 
 export function AppSidebar() {
   return (
@@ -13,10 +12,8 @@ export function AppSidebar() {
           Rentierio
         </Link>
       </div>
-      <nav aria-label="Navigace aplikace" className="flex flex-1 flex-col gap-1 p-4">
-        {APP_NAV_ITEMS.map((item) => (
-          <NavItem key={item.label} {...item} />
-        ))}
+      <nav aria-label="Navigace aplikace" className="flex flex-1 flex-col">
+        <AppNavGroups />
       </nav>
     </aside>
   );
