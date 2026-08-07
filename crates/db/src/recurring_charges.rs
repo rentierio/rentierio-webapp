@@ -377,11 +377,22 @@ pub enum EndChargeError {
 /// already-ended) version returns [`EndChargeError::InvalidTransition`].
 /// Returns `Ok(None)` if no such charge exists for this contract in this
 /// workspace. Unlike [`create`]/[`supersede`], this never checks the
-/// parent contract's status: ending a version never inserts a new row,
+/// parent contract's *status*: ending a version never inserts a new row,
 /// so there is no new financial obligation for a cancelled contract to
 /// improperly acquire — closing out a charge that predates a
 /// since-cancelled contract is exactly the kind of cleanup this action
 /// should still allow.
+///
+/// It still locks the contract `FOR SHARE` first ([`lock_and_check_contract`],
+/// result discarded — a charge row existing already guarantees its
+/// contract does too, via the composite foreign key). Without this,
+/// `end` could commit between `db::monthly_obligations::generate_for_period`
+/// reading this charge's still-open `valid_to` and that same transaction
+/// completing, letting a freshly generated obligation price a charge that
+/// closed moments earlier. The `FOR SHARE` lock blocks behind
+/// `generate_for_period`'s exclusive `FOR UPDATE` lock on the same
+/// contract, so the two can never interleave — the same contract-first
+/// lock ordering [`create`]/[`supersede`] already use.
 pub async fn end(
     pool: &PgPool,
     id: Uuid,
@@ -390,6 +401,8 @@ pub async fn end(
     ending_valid_to: NaiveDate,
 ) -> Result<Option<RecurringCharge>, EndChargeError> {
     let mut tx = pool.begin().await?;
+
+    lock_and_check_contract(&mut tx, contract_id, workspace_id).await?;
 
     let existing = sqlx::query_as::<_, RecurringCharge>(&format!(
         "SELECT {CHARGE_COLUMNS} FROM recurring_charges

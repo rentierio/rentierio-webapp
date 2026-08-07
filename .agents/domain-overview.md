@@ -223,6 +223,17 @@ used to show — see "Resolved questions" below.
   ever allowed before a contract's `startsOn`) would survive its
   cancellation with no way to clear them again — a cancelled tenancy
   never started, so it must never still appear to owe one.
+- **What happens to obligations already generated when a contract is
+  terminated or edited instead?** Resolved the same way: since
+  generation never refreshes a row on its own, the write path that makes
+  the row's terms wrong is what clears it. `terminate` deletes every
+  obligation from the termination month onward (that month needs
+  re-proration to the now-shorter window; every later month no longer
+  exists at all). `update` deletes every obligation for the contract
+  whenever a field the calculation reads (`startsOn`, `endsOn`,
+  `monthlyRentAmountMinor`, `currencyCode`, `paymentDueDay`) actually
+  changes — never on a metadata-only edit, which would defeat the point
+  of on-demand generation being sticky until something relevant changes.
 
 ## Deliberately open questions
 

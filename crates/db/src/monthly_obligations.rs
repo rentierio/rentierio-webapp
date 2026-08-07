@@ -154,7 +154,8 @@ pub async fn generate_for_period(
         "SELECT id, category, custom_label, amount_minor, currency_code, valid_from, valid_to, \
          due_day, participates_in_settlement
          FROM recurring_charges
-         WHERE contract_id = $1 AND workspace_id = $2",
+         WHERE contract_id = $1 AND workspace_id = $2
+         ORDER BY valid_from, id",
     )
     .bind(contract_id)
     .bind(workspace_id)

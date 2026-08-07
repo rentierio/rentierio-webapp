@@ -340,6 +340,20 @@ async fn generate_rejects_a_period_not_on_the_first_of_a_month_with_field_detail
 
 #[tokio::test]
 #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn generate_rejects_a_period_far_outside_the_supported_year_range() {
+    let (app, state) = test_app().await;
+    let (_workspace, token) = provision_workspace(&state, "obligations-period-range").await;
+    let contract_id = create_contract_via_http(&app, &token).await;
+
+    let response = generate_obligations(&app, &token, &contract_id, "9999-01-01").await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = json_body(response).await;
+    assert_eq!(body["error"]["code"], "validation_failed");
+    assert_eq!(body["error"]["details"]["fields"][0]["field"], "period");
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
 async fn generate_rejects_a_cancelled_contract() {
     let (app, state) = test_app().await;
     let (_workspace, token) = provision_workspace(&state, "obligations-cancelled").await;

@@ -256,6 +256,18 @@ its initial implementation:
   those rows again — `db::rental_contracts::cancel` deletes them in the
   same transaction as the status change, so a cancelled contract's
   tenancy (which never started) can never still appear to owe one.
+- **Terminating or editing a contract clears the obligations its old
+  terms computed** — generation is on-demand only (no scheduled job
+  refreshes a row when the terms it was computed from change), so
+  something has to invalidate a now-wrong row instead. `terminate`
+  deletes every obligation from the termination month onward (the
+  termination month itself needs re-proration to the shorter window;
+  every later month is now entirely outside it); `update` deletes all of
+  a contract's obligations whenever it changes a field
+  `domain::monthly_obligation` actually reads (`startsOn`, `endsOn`,
+  `monthlyRentAmountMinor`, `currencyCode`, `paymentDueDay`) — a
+  metadata-only edit (note, contract number, deposit) leaves them alone.
+  Both run in the same transaction as the status/field change.
 - **Partial months are prorated by calendar days relative to the full
   month**, in integer minor units, round-half-up on ties
   (`domain::monthly_obligation::prorate`) — never a float. A charge
@@ -292,6 +304,18 @@ its initial implementation:
   generation are always a consistent snapshot. Keep this lock ordering
   (contract before any dependent row) when touching either module, so no
   combination of operations can deadlock on opposite lock orders.
+  `recurring_charges::end` locks the contract `FOR SHARE` for exactly
+  this reason too, even though (unlike `create`/`supersede`) it never
+  checks the contract's status — without that lock, `end` could commit a
+  charge closure in the middle of a concurrent `generate_for_period`
+  call, letting a freshly generated row price a charge from after it
+  closed.
+- A `period` is validated to fall within a fixed, generous year range
+  (`domain::monthly_obligation::MIN_PERIOD_YEAR`/`MAX_PERIOD_YEAR`, 1900
+  to 2200) in addition to being the first of a month — wide enough for
+  any real contract, but finite, unlike `chrono::NaiveDate`'s own range
+  (roughly ±262,000 years), whose extremes would otherwise reach an
+  internal `.expect()` while computing a month's end.
 - Out of scope for this slice, do not build speculatively: an obligation
   timeline/breakdown UI, one-off debit/credit adjustments, payment
   allocation, and settlements. These land in later, focused PRs — see

@@ -631,6 +631,31 @@ pub enum UpdateContractError {
 /// contract on an already-archived unit could be edited to extend its
 /// dates into the present/future, silently resurrecting occupancy on a
 /// unit the rest of the system believes has none.
+///
+/// Also deletes every `monthly_obligations` row already generated for
+/// this contract, in the same transaction as the update, whenever any
+/// field the obligation calculation actually reads (`starts_on`,
+/// `ends_on`, `monthly_rent_amount_minor`, `currency_code`,
+/// `payment_due_day`) changes — those rows were computed from the terms
+/// being replaced and generation has no way to refresh them on its own
+/// (same reasoning as [`terminate`]'s doc comment). `contract_number`/
+/// `note`/`required_deposit_amount_minor` changes never touch obligations.
+/// The subset of a contract's current row [`update`] needs before
+/// applying its new terms: its status/unit for the usual transition
+/// checks, plus every field [`domain::monthly_obligation`] reads, so
+/// `update` can tell whether an edit actually invalidates already
+/// generated obligations.
+#[derive(Debug, FromRow)]
+struct CurrentContractForUpdate {
+    status: String,
+    unit_id: Uuid,
+    starts_on: NaiveDate,
+    ends_on: Option<NaiveDate>,
+    monthly_rent_amount_minor: i64,
+    currency_code: String,
+    payment_due_day: i32,
+}
+
 pub async fn update(
     pool: &PgPool,
     id: Uuid,
@@ -639,25 +664,32 @@ pub async fn update(
 ) -> Result<Option<RentalContract>, UpdateContractError> {
     let mut tx = pool.begin().await?;
 
-    let current: Option<(String, Uuid)> = sqlx::query_as(
-        "SELECT status, unit_id FROM rental_contracts WHERE id = $1 AND workspace_id = $2 FOR UPDATE",
+    let current = sqlx::query_as::<_, CurrentContractForUpdate>(
+        "SELECT status, unit_id, starts_on, ends_on, monthly_rent_amount_minor, currency_code, payment_due_day
+         FROM rental_contracts WHERE id = $1 AND workspace_id = $2 FOR UPDATE",
     )
     .bind(id)
     .bind(workspace_id)
     .fetch_optional(&mut *tx)
     .await?;
 
-    let Some((current_status, unit_id)) = current else {
+    let Some(current) = current else {
         return Ok(None);
     };
-    if current_status != "confirmed" {
+    if current.status != "confirmed" {
         return Err(UpdateContractError::InvalidTransition);
     }
-    if contract.unit_id != unit_id {
+    if contract.unit_id != current.unit_id {
         return Err(UpdateContractError::UnitMismatch);
     }
 
-    let unit_row = lock_and_check_unit_and_property(&mut tx, unit_id, workspace_id).await?;
+    let obligation_terms_changed = current.starts_on != contract.starts_on
+        || current.ends_on != contract.ends_on
+        || current.monthly_rent_amount_minor != contract.monthly_rent_amount_minor
+        || current.currency_code != contract.currency_code
+        || current.payment_due_day != contract.payment_due_day;
+
+    let unit_row = lock_and_check_unit_and_property(&mut tx, current.unit_id, workspace_id).await?;
     let (unit_active, property_active) =
         unit_row.expect("a confirmed contract's unit always exists");
     if !property_active {
@@ -694,6 +726,14 @@ pub async fn update(
             UpdateContractError::Database(err)
         }
     })?;
+
+    if obligation_terms_changed {
+        sqlx::query("DELETE FROM monthly_obligations WHERE contract_id = $1 AND workspace_id = $2")
+            .bind(id)
+            .bind(workspace_id)
+            .execute(&mut *tx)
+            .await?;
+    }
 
     tx.commit().await?;
     Ok(Some(updated))
@@ -802,6 +842,17 @@ pub enum TerminateContractError {
 /// `domain::rental_contract::validate_termination`) using the row locked
 /// inside this same transaction, so a concurrent update cannot race this
 /// check.
+///
+/// Also deletes every `monthly_obligations` row from the termination
+/// month onward, in the same transaction as the status change. Any such
+/// row was generated against the contract's *previous* effective end
+/// (unbounded or a later `ends_on`); the termination month itself needs
+/// re-proration to the shorter occupied window, and every later month is
+/// now entirely outside it — see `domain::monthly_obligation`'s module
+/// doc comment for that window. Earlier months are unaffected by
+/// termination and are left untouched. This mirrors why `cancel` clears
+/// a contract's obligations outright: on-demand generation has no way to
+/// refresh a row on its own once the terms it was computed from change.
 pub async fn terminate(
     pool: &PgPool,
     id: Uuid,
@@ -841,6 +892,17 @@ pub async fn terminate(
     .bind(id)
     .bind(workspace_id)
     .fetch_one(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "DELETE FROM monthly_obligations
+         WHERE contract_id = $1 AND workspace_id = $2
+           AND period_start >= date_trunc('month', $3::date)::date",
+    )
+    .bind(id)
+    .bind(workspace_id)
+    .bind(terminated_on)
+    .execute(&mut *tx)
     .await?;
 
     tx.commit().await?;
@@ -1550,6 +1612,74 @@ mod tests {
         assert!(matches!(result, Err(TerminateContractError::Validation(_))));
     }
 
+    /// Obligations generated before termination for the termination month
+    /// (which needs re-proration to the shortened window) and for months
+    /// entirely after it (which the contract no longer occupies at all)
+    /// must not survive — see `terminate`'s doc comment. An earlier
+    /// month, unaffected by the termination, is left untouched.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn terminate_clears_obligations_from_the_termination_month_onward() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let unit_id = create_unit(&pool, workspace_id).await;
+        let contract = sample_contract(unit_id, NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(), None);
+        let (created, _) =
+            create_with_parties(&pool, workspace_id, &contract, &one_new_tenant_party())
+                .await
+                .unwrap();
+
+        for period in [
+            NaiveDate::from_ymd_opt(2027, 3, 1).unwrap(),
+            NaiveDate::from_ymd_opt(2027, 6, 1).unwrap(),
+            NaiveDate::from_ymd_opt(2027, 9, 1).unwrap(),
+        ] {
+            crate::monthly_obligations::generate_for_period(
+                &pool,
+                created.id,
+                workspace_id,
+                period,
+            )
+            .await
+            .unwrap();
+        }
+
+        terminate(
+            &pool,
+            created.id,
+            workspace_id,
+            NaiveDate::from_ymd_opt(2027, 6, 10).unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let remaining =
+            crate::monthly_obligations::list_for_contract(&pool, created.id, workspace_id)
+                .await
+                .unwrap();
+        assert_eq!(
+            remaining.len(),
+            1,
+            "only March (before the termination month) should survive"
+        );
+        assert_eq!(
+            remaining[0].period_start,
+            NaiveDate::from_ymd_opt(2027, 3, 1).unwrap()
+        );
+
+        // Regenerating June now correctly prorates to the shortened window.
+        let regenerated = crate::monthly_obligations::generate_for_period(
+            &pool,
+            created.id,
+            workspace_id,
+            NaiveDate::from_ymd_opt(2027, 6, 1).unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(regenerated.len(), 1);
+        assert!(regenerated[0].is_prorated);
+    }
+
     #[tokio::test]
     #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
     async fn terminate_and_cancel_are_isolated_by_workspace() {
@@ -1630,6 +1760,91 @@ mod tests {
             cancelled_update,
             Err(UpdateContractError::InvalidTransition)
         ));
+    }
+
+    /// Changing a field the obligation calculation actually reads
+    /// (`monthlyRentAmountMinor` here) must clear already-generated
+    /// obligations — they were computed from the terms being replaced,
+    /// and nothing else would ever refresh them. See `update`'s doc
+    /// comment.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn update_clears_obligations_when_rent_changes() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let unit_id = create_unit(&pool, workspace_id).await;
+        let contract = sample_contract(unit_id, NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(), None);
+        let (created, _) =
+            create_with_parties(&pool, workspace_id, &contract, &one_new_tenant_party())
+                .await
+                .unwrap();
+
+        crate::monthly_obligations::generate_for_period(
+            &pool,
+            created.id,
+            workspace_id,
+            NaiveDate::from_ymd_opt(2027, 3, 1).unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let mut raised_rent = contract.clone();
+        raised_rent.monthly_rent_amount_minor = 1_600_000;
+        update(&pool, created.id, workspace_id, &raised_rent)
+            .await
+            .unwrap();
+
+        let remaining =
+            crate::monthly_obligations::list_for_contract(&pool, created.id, workspace_id)
+                .await
+                .unwrap();
+        assert!(
+            remaining.is_empty(),
+            "a stale obligation must not keep billing the old rent"
+        );
+    }
+
+    /// A metadata-only update (here, `note`) never touches obligation
+    /// inputs and must leave already-generated rows alone — clearing
+    /// them unconditionally on every edit would defeat the point of
+    /// on-demand generation being sticky until something relevant
+    /// actually changes.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn update_leaves_obligations_alone_when_no_obligation_input_changes() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let unit_id = create_unit(&pool, workspace_id).await;
+        let contract = sample_contract(unit_id, NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(), None);
+        let (created, _) =
+            create_with_parties(&pool, workspace_id, &contract, &one_new_tenant_party())
+                .await
+                .unwrap();
+
+        crate::monthly_obligations::generate_for_period(
+            &pool,
+            created.id,
+            workspace_id,
+            NaiveDate::from_ymd_opt(2027, 3, 1).unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let mut noted = contract.clone();
+        noted.note = Some("Updated contact info".to_string());
+        update(&pool, created.id, workspace_id, &noted)
+            .await
+            .unwrap();
+
+        let remaining =
+            crate::monthly_obligations::list_for_contract(&pool, created.id, workspace_id)
+                .await
+                .unwrap();
+        assert_eq!(
+            remaining.len(),
+            1,
+            "a metadata-only edit must not clear obligations"
+        );
     }
 
     #[tokio::test]

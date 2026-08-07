@@ -372,7 +372,11 @@ when touching this code:
   `validate_new_charge_starts_on_or_after_contract`. `end` never needs
   any of this — it only closes an existing version, never creates one.
   A `confirmed` or `terminated` contract can still receive charges via
-  `create`/`supersede`.
+  `create`/`supersede`. `end` still locks the contract `FOR SHARE` first,
+  same as `create`/`supersede` — not for a status/currency check, but so
+  it can never commit a charge closure in the middle of a concurrent
+  `db::monthly_obligations::generate_for_period` call on the same
+  contract (see "Monthly obligations" below).
 - **The frontend groups a contract's flat charge list into one card per
   definition** (`components/recurringCharges/chargeCategoryOptions.ts`'s
   `groupChargesByDefinition`, keyed by category + lower-cased custom
@@ -440,13 +444,27 @@ this code:
   new" replace-not-mutate shape `recurring_charges::supersede` uses. This
   is what makes calling `generate_for_period` twice for the same period
   idempotent (same computed rows, not doubled) rather than accumulating.
-- **`rental_contracts::cancel` deletes a contract's obligations too**, in
-  the same transaction as the status change. `generate_for_period`
-  already refuses a cancelled contract outright, so without this a
-  future contract's pre-generated obligations (cancellation is only ever
-  allowed before a contract's `startsOn`) would survive cancellation with
-  no path left to clear them — a cancelled tenancy never started, so it
-  must never still appear to owe one.
+- **`rental_contracts::cancel`, `terminate`, and `update` all clear
+  obligations their change invalidates**, in the same transaction as the
+  contract change. Generation never refreshes a row on its own, so
+  something has to when a row's terms stop being true: `cancel` deletes
+  everything (a cancelled tenancy never started, so it can never still
+  appear to owe one; `generate_for_period` already refuses a cancelled
+  contract outright, so without this, a future contract's pre-generated
+  obligations — cancellation is only ever allowed before a contract's
+  `startsOn` — would have no path left to be cleared); `terminate`
+  deletes from the termination month onward (that month needs
+  re-proration to the shorter window, later months no longer exist at
+  all); `update` deletes everything whenever it changes a field the
+  calculation reads (`starts_on`, `ends_on`,
+  `monthly_rent_amount_minor`, `currency_code`, `payment_due_day`) —
+  never on a metadata-only edit.
+- **A `period` is bounded to a fixed year range**
+  (`domain::monthly_obligation::MIN_PERIOD_YEAR`/`MAX_PERIOD_YEAR`, 1900
+  to 2200), on top of the "first of a month" check. `chrono::NaiveDate`'s
+  own range is roughly ±262,000 years; a `period` near either extreme
+  would otherwise reach an internal `.expect()` while computing that
+  month's end — a real, HTTP-reachable panic, not just a theoretical one.
 
 ## What not to build yet
 

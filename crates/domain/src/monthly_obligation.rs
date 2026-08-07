@@ -135,16 +135,35 @@ pub struct GeneratedObligation {
     pub is_prorated: bool,
 }
 
+/// A generous but finite band around any realistic business date this
+/// application will ever see — far wider than any real contract's dates,
+/// but bounded, unlike `chrono`'s own range (`NaiveDate::MIN`/`MAX` span
+/// roughly ±262,000 years). Without this bound, a `period` near
+/// `NaiveDate::MAX` reaches [`end_of_month`]'s `.expect()` (adding a
+/// month would overflow the representable range) — a real, HTTP-reachable
+/// panic, not just a theoretical one, since the only other check here is
+/// "is this the first of a month".
+const MIN_PERIOD_YEAR: i32 = 1900;
+const MAX_PERIOD_YEAR: i32 = 2200;
+
 /// Validates that `period_start` is actually the first day of a calendar
-/// month — the only shape [`generate_obligations_for_period`] accepts, so
-/// this is checked once at the API boundary rather than defensively
-/// inside the (otherwise infallible) calculation itself.
+/// month within [`MIN_PERIOD_YEAR`]/[`MAX_PERIOD_YEAR`] — the only shape
+/// [`generate_obligations_for_period`] accepts, so this is checked once
+/// at the API boundary rather than defensively inside the (otherwise
+/// infallible) calculation itself.
 pub fn validate_period_start(period_start: NaiveDate) -> Result<(), Vec<FieldError>> {
     if period_start.day() != 1 {
         return Err(vec![FieldError::new(
             "period",
             "not_first_of_month",
             "period must be the first day of a calendar month.",
+        )]);
+    }
+    if !(MIN_PERIOD_YEAR..=MAX_PERIOD_YEAR).contains(&period_start.year()) {
+        return Err(vec![FieldError::new(
+            "period",
+            "out_of_range",
+            "period is outside the supported date range.",
         )]);
     }
     Ok(())
@@ -174,12 +193,17 @@ fn days_in_month(period_start: NaiveDate) -> i64 {
 /// `due_day` exceeds it — the "due-day behavior for short months" the
 /// `recurring_charges` migration explicitly deferred to this module. A
 /// `due_day` of 31 in April therefore resolves to April 30th, not May 1st
-/// or a skipped charge.
+/// or a skipped charge. `due_day` is always already validated to
+/// `1..=31` before it reaches here (`recurring_charges.due_day`/
+/// `rental_contracts.payment_due_day`'s own CHECK constraints) — clamped
+/// to `1` on the low end anyway, since `ContractObligationContext`/
+/// `ChargeVersionForObligation` are public with public fields and a
+/// day of `0` would otherwise ask for a date that doesn't exist.
 fn clamp_due_day(due_day: i32, period_start: NaiveDate) -> NaiveDate {
     let last_day = days_in_month(period_start) as u32;
-    let day = (due_day as u32).min(last_day);
+    let day = due_day.clamp(1, last_day as i32) as u32;
     NaiveDate::from_ymd_opt(period_start.year(), period_start.month(), day)
-        .expect("day is clamped to this month's own last day")
+        .expect("day is clamped within this month's own range")
 }
 
 /// Rounds `amount_minor * numerator_days / denominator_days` to the
@@ -194,20 +218,19 @@ fn prorate(amount_minor: i64, numerator_days: i64, denominator_days: i64) -> i64
 }
 
 /// The inclusive overlap of two inclusive day ranges, or `None` if they
-/// don't overlap at all. `end_a`/`end_b` of `None` means unbounded above.
+/// don't overlap at all. `end_a` of `None` means unbounded above; `end_b`
+/// is always a concrete date at both call sites below (a period's own
+/// end, always known), so it takes no such `Option` — two unbounded-above
+/// ranges would always overlap, a case this function would otherwise have
+/// no way to express a finite result for.
 fn overlap(
     start_a: NaiveDate,
     end_a: Option<NaiveDate>,
     start_b: NaiveDate,
-    end_b: Option<NaiveDate>,
+    end_b: NaiveDate,
 ) -> Option<(NaiveDate, NaiveDate)> {
     let start = start_a.max(start_b);
-    let end = match (end_a, end_b) {
-        (Some(a), Some(b)) => a.min(b),
-        (Some(a), None) => a,
-        (None, Some(b)) => b,
-        (None, None) => return None, // an unbounded-above range can't produce a finite overlap end
-    };
+    let end = end_a.map_or(end_b, |a| a.min(end_b));
     if start > end {
         None
     } else {
@@ -280,7 +303,7 @@ pub fn generate_obligations_for_period(
         contract.starts_on,
         contract.effective_end,
         period_start,
-        Some(period_end),
+        period_end,
     ) else {
         return Vec::new();
     };
@@ -293,12 +316,9 @@ pub fn generate_obligations_for_period(
     sorted_charges.sort_by_key(|charge| charge.valid_from);
 
     for charge in sorted_charges {
-        let Some((overlap_start, overlap_end)) = overlap(
-            charge.valid_from,
-            charge.valid_to,
-            window_start,
-            Some(window_end),
-        ) else {
+        let Some((overlap_start, overlap_end)) =
+            overlap(charge.valid_from, charge.valid_to, window_start, window_end)
+        else {
             continue;
         };
 
@@ -651,5 +671,157 @@ mod tests {
         assert_eq!(obligations.len(), 3);
         let total: i64 = obligations.iter().map(|o| o.amount_minor).sum();
         assert_eq!(total, 1_500_000 + 65_000 + 50_000);
+    }
+
+    #[test]
+    fn rejects_a_period_far_outside_the_supported_year_range() {
+        let errors = validate_period_start(date(262_142, 12, 1)).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "period" && e.code == "out_of_range"));
+        let errors = validate_period_start(date(1800, 1, 1)).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "period" && e.code == "out_of_range"));
+        assert!(validate_period_start(date(MIN_PERIOD_YEAR, 1, 1)).is_ok());
+        assert!(validate_period_start(date(MAX_PERIOD_YEAR, 12, 1)).is_ok());
+    }
+
+    #[test]
+    fn clamp_due_day_floors_a_non_positive_day_to_the_first() {
+        assert_eq!(clamp_due_day(0, date(2027, 4, 1)), date(2027, 4, 1));
+        assert_eq!(clamp_due_day(-5, date(2027, 4, 1)), date(2027, 4, 1));
+    }
+
+    #[test]
+    fn prorate_rounds_an_exact_tie_up() {
+        // 15/30 is an exact half; ties round up per CLAUDE.md's rule.
+        assert_eq!(prorate(100_001, 15, 30), 50_001);
+        assert_eq!(prorate(1, 1, 2), 1);
+    }
+
+    /// Two separate gaps in the same month (a rent charge covers only the
+    /// middle of it) must produce two independent fallback rows, not one
+    /// merged row and not a dropped one — the exact reason
+    /// `monthly_obligations` has no `(contract_id, period_start)`
+    /// uniqueness constraint for fallback rows.
+    #[test]
+    fn falls_back_for_two_separate_gaps_in_the_same_month() {
+        let c = contract(date(2027, 1, 1), None);
+        let charges = [rent_charge(
+            date(2027, 3, 11),
+            Some(date(2027, 3, 21)),
+            1_600_000,
+        )];
+
+        let obligations = generate_obligations_for_period(&c, &charges, date(2027, 3, 1));
+        assert_eq!(
+            obligations.len(),
+            3,
+            "one charge row plus two gap fallbacks"
+        );
+
+        let fallbacks: Vec<_> = obligations
+            .iter()
+            .filter(|o| o.recurring_charge_id.is_none())
+            .collect();
+        assert_eq!(fallbacks.len(), 2);
+        // Mar 1-10 and Mar 22-31 are both 10 days.
+        for fallback in &fallbacks {
+            assert_eq!(fallback.amount_minor, prorate(1_500_000, 10, 31));
+        }
+    }
+
+    #[test]
+    fn rent_coverage_gaps_with_no_covered_ranges_returns_the_whole_window() {
+        let window = (date(2027, 3, 1), date(2027, 3, 31));
+        assert_eq!(rent_coverage_gaps(window, &[]), vec![window]);
+    }
+
+    #[test]
+    fn rent_coverage_gaps_with_covered_exactly_matching_window_returns_nothing() {
+        let window = (date(2027, 3, 1), date(2027, 3, 31));
+        assert!(rent_coverage_gaps(window, &[window]).is_empty());
+    }
+
+    #[test]
+    fn rent_coverage_gaps_stops_once_coverage_reaches_window_end() {
+        let window = (date(2027, 3, 1), date(2027, 3, 31));
+        // Covered through the very last day of the window: nothing left
+        // to report, and the function's early-return branch is exercised.
+        let covered = [(date(2027, 3, 1), date(2027, 3, 31))];
+        assert!(rent_coverage_gaps(window, &covered).is_empty());
+    }
+
+    #[test]
+    fn rent_coverage_gaps_reports_only_the_uncovered_tail_after_adjacent_coverage() {
+        let window = (date(2027, 3, 1), date(2027, 3, 31));
+        let covered = [(date(2027, 3, 1), date(2027, 3, 20))];
+        assert_eq!(
+            rent_coverage_gaps(window, &covered),
+            vec![(date(2027, 3, 21), date(2027, 3, 31))]
+        );
+    }
+
+    #[test]
+    fn prorates_correctly_across_a_leap_and_a_common_february() {
+        let c = contract(date(2028, 2, 15), None);
+        let charges = [rent_charge(date(2028, 2, 15), None, 1_500_000)];
+        let obligations = generate_obligations_for_period(&c, &charges, date(2028, 2, 1));
+        // 2028 is a leap year: Feb 15-29 is 15 of 29 days.
+        assert_eq!(obligations[0].amount_minor, prorate(1_500_000, 15, 29));
+
+        let c = contract(date(2027, 2, 15), None);
+        let charges = [rent_charge(date(2027, 2, 15), None, 1_500_000)];
+        let obligations = generate_obligations_for_period(&c, &charges, date(2027, 2, 1));
+        // 2027 is not a leap year: Feb 15-28 is 14 of 28 days.
+        assert_eq!(obligations[0].amount_minor, prorate(1_500_000, 14, 28));
+    }
+
+    /// The fallback row's due date follows the *contract's* own
+    /// `payment_due_day`, while a charge-based row follows that charge's
+    /// own `due_day` — the two must never be conflated, even when they
+    /// differ.
+    #[test]
+    fn fallback_and_charge_rows_use_their_own_distinct_due_day() {
+        let mut c = contract(date(2027, 1, 1), None);
+        c.payment_due_day = 10;
+        let charges = [ChargeVersionForObligation {
+            due_day: 20,
+            ..rent_charge(date(2027, 3, 16), None, 1_600_000)
+        }];
+
+        let obligations = generate_obligations_for_period(&c, &charges, date(2027, 3, 1));
+        let fallback = obligations
+            .iter()
+            .find(|o| o.recurring_charge_id.is_none())
+            .unwrap();
+        assert_eq!(fallback.due_on, date(2027, 3, 10));
+        let charge_based = obligations
+            .iter()
+            .find(|o| o.recurring_charge_id.is_some())
+            .unwrap();
+        assert_eq!(charge_based.due_on, date(2027, 3, 20));
+    }
+
+    /// A rent charge's own `validTo` is deliberately left unbounded past
+    /// a contract's end (see `domain::recurring_charge`'s module doc
+    /// comment) — generation must still bound it to the contract's
+    /// terminated window rather than billing a month the tenancy no
+    /// longer covers.
+    #[test]
+    fn a_charge_left_open_past_termination_is_still_bounded_by_it() {
+        let c = contract(date(2027, 1, 1), Some(date(2027, 6, 10)));
+        let charges = [rent_charge(date(2027, 1, 1), None, 1_500_000)];
+
+        let june = generate_obligations_for_period(&c, &charges, date(2027, 6, 1));
+        assert_eq!(june.len(), 1);
+        assert_eq!(june[0].amount_minor, prorate(1_500_000, 10, 30));
+
+        let july = generate_obligations_for_period(&c, &charges, date(2027, 7, 1));
+        assert!(
+            july.is_empty(),
+            "the tenancy ended before July even started"
+        );
     }
 }
