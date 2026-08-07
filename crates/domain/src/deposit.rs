@@ -1,16 +1,17 @@
 //! Security-deposit ledger domain types and validation.
 //!
-//! The contractual deposit remains a term on the rental contract. This module
-//! models only actual movements of money held for that contract. Transactions
-//! are immutable: mistakes are represented by reversals and corrections.
+//! A rental contract's required deposit is a contractual term. This module
+//! models the immutable movements of actual money held for that contract.
+//! Mistakes are represented by a new reversal or correction row, never by
+//! editing or deleting history.
 
 use chrono::NaiveDate;
 use uuid::Uuid;
 
-use crate::rental_contract::{MAX_AMOUNT_MINOR, SUPPORTED_CURRENCY_CODES};
+use crate::rental_contract::MAX_AMOUNT_MINOR;
 use crate::validation::{push_optional, FieldError};
 
-pub const NOTE_MAX_LEN: usize = 2000;
+pub const REASON_MAX_LEN: usize = 2000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -62,22 +63,21 @@ impl std::str::FromStr for DepositTransactionKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewDepositTransaction {
     pub kind: DepositTransactionKind,
-    /// Signed change to actual money held, in minor units.
-    pub amount_minor: i64,
-    pub currency_code: String,
+    /// Positive magnitude for ordinary movements, signed only for a
+    /// correction, and absent for a reversal (derived from its target).
+    pub amount_minor: Option<i64>,
     pub occurred_on: NaiveDate,
-    pub related_transaction_id: Option<Uuid>,
-    pub note: Option<String>,
+    pub reason: Option<String>,
+    pub reverses_transaction_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidatedDepositTransaction {
     pub kind: DepositTransactionKind,
-    pub amount_minor: i64,
-    pub currency_code: String,
+    pub amount_minor: Option<i64>,
     pub occurred_on: NaiveDate,
-    pub related_transaction_id: Option<Uuid>,
-    pub note: Option<String>,
+    pub reason: Option<String>,
+    pub reverses_transaction_id: Option<Uuid>,
 }
 
 pub fn validate_new_deposit_transaction(
@@ -85,60 +85,58 @@ pub fn validate_new_deposit_transaction(
 ) -> Result<ValidatedDepositTransaction, Vec<FieldError>> {
     let mut errors = Vec::new();
 
-    if input.amount_minor == 0 || input.amount_minor.unsigned_abs() > MAX_AMOUNT_MINOR as u64 {
-        errors.push(FieldError::new(
-            "amountMinor",
-            "out_of_range",
-            format!(
-                "amountMinor must be non-zero and its absolute value at most {MAX_AMOUNT_MINOR}."
-            ),
-        ));
-    }
-
-    let sign_is_valid = match input.kind {
-        DepositTransactionKind::Receipt | DepositTransactionKind::Increase => {
-            input.amount_minor > 0
-        }
-        DepositTransactionKind::PartialReturn
+    let amount_is_valid = match input.kind {
+        DepositTransactionKind::Receipt
+        | DepositTransactionKind::Increase
+        | DepositTransactionKind::PartialReturn
         | DepositTransactionKind::FinalReturn
-        | DepositTransactionKind::Deduction => input.amount_minor < 0,
-        DepositTransactionKind::Reversal | DepositTransactionKind::Correction => true,
+        | DepositTransactionKind::Deduction => {
+            matches!(input.amount_minor, Some(amount) if amount > 0 && amount <= MAX_AMOUNT_MINOR)
+        }
+        DepositTransactionKind::Correction => {
+            matches!(input.amount_minor, Some(amount) if amount != 0 && amount.unsigned_abs() <= MAX_AMOUNT_MINOR as u64)
+        }
+        DepositTransactionKind::Reversal => input.amount_minor.is_none(),
     };
-    if !sign_is_valid {
+    if !amount_is_valid {
         errors.push(FieldError::new(
             "amountMinor",
-            "invalid_sign",
-            "amountMinor has the wrong sign for this transaction kind.",
+            "invalid_amount",
+            "amountMinor is invalid for this transaction kind.",
         ));
     }
 
-    let relation_is_valid = match input.kind {
-        DepositTransactionKind::Reversal | DepositTransactionKind::Correction => {
-            input.related_transaction_id.is_some()
-        }
-        _ => input.related_transaction_id.is_none(),
+    let target_is_valid = match input.kind {
+        DepositTransactionKind::Reversal => input.reverses_transaction_id.is_some(),
+        _ => input.reverses_transaction_id.is_none(),
     };
-    if !relation_is_valid {
+    if !target_is_valid {
         errors.push(FieldError::new(
-            "relatedTransactionId",
+            "reversesTransactionId",
             "invalid_relation",
-            "relatedTransactionId is required only for reversals and corrections.",
+            "reversesTransactionId is required only for reversals.",
         ));
     }
 
-    let currency_code = input.currency_code.trim().to_ascii_uppercase();
-    if !SUPPORTED_CURRENCY_CODES.contains(&currency_code.as_str()) {
+    let reason = push_optional(
+        &mut errors,
+        "reason",
+        input.reason.as_deref(),
+        REASON_MAX_LEN,
+    );
+    if matches!(
+        input.kind,
+        DepositTransactionKind::Deduction
+            | DepositTransactionKind::Correction
+            | DepositTransactionKind::Reversal
+    ) && reason.as_ref().and_then(|value| value.as_ref()).is_none()
+    {
         errors.push(FieldError::new(
-            "currencyCode",
-            "invalid_choice",
-            format!(
-                "currencyCode must be one of: {}.",
-                SUPPORTED_CURRENCY_CODES.join(", ")
-            ),
+            "reason",
+            "required",
+            "reason is required for this transaction kind.",
         ));
     }
-
-    let note = push_optional(&mut errors, "note", input.note.as_deref(), NOTE_MAX_LEN);
 
     if !errors.is_empty() {
         return Err(errors);
@@ -147,10 +145,9 @@ pub fn validate_new_deposit_transaction(
     Ok(ValidatedDepositTransaction {
         kind: input.kind,
         amount_minor: input.amount_minor,
-        currency_code,
         occurred_on: input.occurred_on,
-        related_transaction_id: input.related_transaction_id,
-        note: note.expect("validated above: errors is empty"),
+        reason: reason.expect("validated above: errors is empty"),
+        reverses_transaction_id: input.reverses_transaction_id,
     })
 }
 
@@ -158,53 +155,56 @@ pub fn validate_new_deposit_transaction(
 mod tests {
     use super::*;
 
-    fn input(kind: DepositTransactionKind, amount_minor: i64) -> NewDepositTransaction {
+    fn input(kind: DepositTransactionKind, amount_minor: Option<i64>) -> NewDepositTransaction {
         NewDepositTransaction {
             kind,
             amount_minor,
-            currency_code: "czk".into(),
-            occurred_on: NaiveDate::from_ymd_opt(2026, 8, 6).unwrap(),
-            related_transaction_id: None,
-            note: Some("  Bank transfer  ".into()),
+            occurred_on: NaiveDate::from_ymd_opt(2026, 8, 7).unwrap(),
+            reason: None,
+            reverses_transaction_id: None,
         }
     }
 
     #[test]
-    fn accepts_and_normalizes_a_receipt() {
-        let value =
-            validate_new_deposit_transaction(input(DepositTransactionKind::Receipt, 50_000))
-                .unwrap();
-        assert_eq!(value.currency_code, "CZK");
-        assert_eq!(value.note.as_deref(), Some("Bank transfer"));
+    fn validates_regular_movements_as_positive_magnitudes() {
+        for kind in [
+            DepositTransactionKind::Receipt,
+            DepositTransactionKind::Increase,
+            DepositTransactionKind::PartialReturn,
+            DepositTransactionKind::FinalReturn,
+        ] {
+            assert!(validate_new_deposit_transaction(input(kind, Some(1))).is_ok());
+            assert!(validate_new_deposit_transaction(input(kind, Some(-1))).is_err());
+        }
     }
 
     #[test]
-    fn enforces_direction_for_regular_movements() {
-        assert!(validate_new_deposit_transaction(input(
-            DepositTransactionKind::PartialReturn,
-            10_000
-        ))
-        .is_err());
+    fn correction_is_signed_and_requires_a_reason() {
+        let mut correction = input(DepositTransactionKind::Correction, Some(-1));
+        correction.reason = Some("  Reconciliation correction  ".into());
+        let value = validate_new_deposit_transaction(correction).unwrap();
+        assert_eq!(value.amount_minor, Some(-1));
+        assert_eq!(value.reason.as_deref(), Some("Reconciliation correction"));
+    }
+
+    #[test]
+    fn reversal_derives_its_amount_from_a_required_target() {
+        let mut reversal = input(DepositTransactionKind::Reversal, None);
+        reversal.reverses_transaction_id = Some(Uuid::new_v4());
+        reversal.reason = Some("Duplicate entry".into());
+        assert!(validate_new_deposit_transaction(reversal).is_ok());
         assert!(
-            validate_new_deposit_transaction(input(DepositTransactionKind::Increase, -10_000))
+            validate_new_deposit_transaction(input(DepositTransactionKind::Reversal, Some(1)))
                 .is_err()
         );
     }
 
     #[test]
-    fn requires_a_relation_for_reversal_and_correction() {
-        for kind in [
-            DepositTransactionKind::Reversal,
-            DepositTransactionKind::Correction,
-        ] {
-            assert!(validate_new_deposit_transaction(input(kind, 10_000)).is_err());
-        }
-    }
-
-    #[test]
-    fn regular_movements_must_not_reference_another_transaction() {
-        let mut value = input(DepositTransactionKind::Receipt, 10_000);
-        value.related_transaction_id = Some(Uuid::new_v4());
-        assert!(validate_new_deposit_transaction(value).is_err());
+    fn deduction_requires_a_reason() {
+        assert!(validate_new_deposit_transaction(input(
+            DepositTransactionKind::Deduction,
+            Some(1)
+        ))
+        .is_err());
     }
 }
