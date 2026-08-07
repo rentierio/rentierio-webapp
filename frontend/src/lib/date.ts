@@ -28,6 +28,15 @@ export function todayIsoDate(): string {
 }
 
 /**
+ * Today's date according to the API's current UTC business clock. Use this
+ * only for controls whose server-side validation also uses UTC; ordinary UI
+ * date defaults should remain in the user's local timezone.
+ */
+export function utcTodayIsoDate(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+/**
  * Adds `days` (possibly negative) to a `YYYY-MM-DD` string and returns the
  * result in the same format — built entirely on `Date.UTC`/`toISOString`
  * (never the local-time `Date` constructor) so the calculation can't shift

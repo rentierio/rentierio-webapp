@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
 import { TextareaInput } from "@/components/ui/TextareaInput";
 import { TextInput } from "@/components/ui/TextInput";
-import { todayIsoDate } from "@/lib/date";
+import { utcTodayIsoDate } from "@/lib/date";
 import { formatMoney, parseMoneyToMinor } from "@/lib/money";
 
 interface DraftDeduction {
@@ -35,7 +35,7 @@ export function DepositClosingDialog({
   onClose: () => void;
   onSubmit: (input: DepositClosingInput) => void;
 }) {
-  const [occurredOn, setOccurredOn] = useState(todayIsoDate());
+  const [occurredOn, setOccurredOn] = useState(utcTodayIsoDate());
   const [deductions, setDeductions] = useState<DraftDeduction[]>([]);
   const parsedDeductions = deductions.map((deduction) => ({
     amountMinor: parseMoneyToMinor(deduction.amount.trim()),
@@ -96,7 +96,7 @@ export function DepositClosingDialog({
         </div>
 
         <div className="mt-4">
-          <TextInput label="Datum uzavření" type="date" min={earliestOccurredOn} max={todayIsoDate()} value={occurredOn} onChange={(event) => setOccurredOn(event.target.value)} />
+          <TextInput label="Datum uzavření" type="date" min={earliestOccurredOn} max={utcTodayIsoDate()} value={occurredOn} onChange={(event) => setOccurredOn(event.target.value)} />
         </div>
 
         <fieldset className="mt-5">
