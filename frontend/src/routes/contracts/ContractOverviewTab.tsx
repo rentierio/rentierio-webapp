@@ -1,0 +1,74 @@
+import { useParams } from "@tanstack/react-router";
+
+import { useContractDetail } from "@/api/useContractDetail";
+import { Alert } from "@/components/ui/Alert";
+import { Card } from "@/components/ui/Card";
+import { ContractPartiesList } from "@/components/contracts/ContractPartiesList";
+import { ContractTermsCard } from "@/components/contracts/ContractTermsCard";
+import { DepositSummaryCard } from "@/components/contracts/DepositSummaryCard";
+import { PlaceholderSummaryCard } from "@/components/contracts/PlaceholderSummaryCard";
+import { ChargesSummaryCard } from "@/components/recurringCharges/ChargesSummaryCard";
+
+// No "Změna oproti podepsané smlouvě" banner and no amendment actions here
+// — both depend on comparing against a signed document's stored snapshot
+// (roadmap Phase 8, PR 8.9), which doesn't exist yet. There is no signed
+// document to ever compare against, so this is omitted outright rather than
+// stubbed. See .agents/design/contract-detail/backend-spec.md.
+export function ContractOverviewTab() {
+  const { contractId } = useParams({ from: "/app/contracts/$contractId/" });
+  const contractQuery = useContractDetail(contractId);
+
+  if (contractQuery.isPending) {
+    return <p className="text-sm text-slate-500">Načítáme smlouvu…</p>;
+  }
+
+  if (contractQuery.isError) {
+    return (
+      <Alert tone="warning" title="Smlouvu se nepodařilo načíst.">
+        <button
+          type="button"
+          className="font-medium underline"
+          onClick={() => void contractQuery.refetch()}
+        >
+          Zkusit znovu
+        </button>
+      </Alert>
+    );
+  }
+
+  const contract = contractQuery.data;
+
+  return (
+    <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[1.35fr_1fr]">
+      <div className="flex flex-col gap-6">
+        <ContractTermsCard contract={contract} />
+        <ChargesSummaryCard contract={contract} />
+        <DepositSummaryCard contractId={contract.id} />
+      </div>
+      <div className="flex flex-col gap-6">
+        <PlaceholderSummaryCard
+          title="Dokumenty"
+          subtitle="Zatím nedostupné."
+          linkLabel="Otevřít záložku"
+          tab="dokumenty"
+          contractId={contract.id}
+        />
+        <Card className="flex flex-col gap-0 p-0">
+          <div className="px-6 py-4">
+            <h2 className="text-[15px] font-semibold text-slate-900">Nájemníci</h2>
+          </div>
+          <div className="px-6 pb-5">
+            <ContractPartiesList parties={contract.parties} />
+          </div>
+        </Card>
+        <PlaceholderSummaryCard
+          title="Předání a klíče"
+          subtitle="Zatím nedostupné."
+          linkLabel="Otevřít"
+          tab="predani-a-klice"
+          contractId={contract.id}
+        />
+      </div>
+    </div>
+  );
+}

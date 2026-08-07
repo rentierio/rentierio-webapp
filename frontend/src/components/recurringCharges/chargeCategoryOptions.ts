@@ -1,4 +1,5 @@
 import type { ChargeCategory, RecurringChargeSummary } from "@/api/recurringCharges";
+import { isEffectiveOnDate } from "@/lib/date";
 
 // Stable English identifiers on the wire (see
 // crates/domain/src/recurring_charge.rs); only the label shown to the user
@@ -79,4 +80,39 @@ export function groupChargesByDefinition(
   return Array.from(groups.values()).sort(
     (a, b) => CATEGORY_ORDER[a.category] - CATEGORY_ORDER[b.category],
   );
+}
+
+export interface ScheduledChargeChange {
+  oldAmountMinor: number;
+  newAmountMinor: number;
+  changeDate: string;
+}
+
+/** A charge definition already has a future-dated change queued up when its
+ * currently open version (`validTo === null`) has a `validFrom` that hasn't
+ * arrived yet — the version effective today (if any) is a different,
+ * earlier row. This is purely derived from already-fetched charge data (no
+ * document/snapshot backend involved) and powers the compressed Poplatky
+ * table's amber "změna od <date>" row treatment. Returns `null` when there
+ * is no such gap (the open version is already effective, or there is no
+ * open version at all). */
+export function findScheduledChange(
+  group: { versions: RecurringChargeSummary[] },
+  today: string,
+): ScheduledChargeChange | null {
+  const openVersion = group.versions.find((version) => version.validTo === null);
+  if (!openVersion || openVersion.validFrom <= today) {
+    return null;
+  }
+  const effectiveVersion = group.versions.find((version) =>
+    isEffectiveOnDate(version.validFrom, version.validTo, today),
+  );
+  if (!effectiveVersion) {
+    return null;
+  }
+  return {
+    oldAmountMinor: effectiveVersion.amountMinor,
+    newAmountMinor: openVersion.amountMinor,
+    changeDate: openVersion.validFrom,
+  };
 }

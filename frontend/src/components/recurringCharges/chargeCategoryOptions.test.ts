@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { RecurringChargeSummary } from "@/api/recurringCharges";
 import {
+  findScheduledChange,
   formatChargeCategory,
   groupChargesByDefinition,
 } from "@/components/recurringCharges/chargeCategoryOptions";
@@ -79,5 +80,44 @@ describe("groupChargesByDefinition", () => {
 
     expect(groups).toHaveLength(1);
     expect(groups[0]?.versions.map((v) => v.id)).toEqual(["1", "2"]);
+  });
+});
+
+describe("findScheduledChange", () => {
+  it("returns the pending change when the open version starts in the future", () => {
+    const change = findScheduledChange(
+      {
+        versions: [
+          charge({ id: "1", amountMinor: 200_000, validFrom: "2027-01-01", validTo: "2027-09-30" }),
+          charge({ id: "2", amountMinor: 230_000, validFrom: "2027-10-01", validTo: null }),
+        ],
+      },
+      "2027-06-15",
+    );
+    expect(change).toEqual({ oldAmountMinor: 200_000, newAmountMinor: 230_000, changeDate: "2027-10-01" });
+  });
+
+  it("returns null when the open version is already effective today", () => {
+    const change = findScheduledChange(
+      { versions: [charge({ id: "1", validFrom: "2027-01-01", validTo: null })] },
+      "2027-06-15",
+    );
+    expect(change).toBeNull();
+  });
+
+  it("returns null when there is no open version at all (charge has ended)", () => {
+    const change = findScheduledChange(
+      { versions: [charge({ id: "1", validFrom: "2027-01-01", validTo: "2027-06-30" })] },
+      "2027-08-01",
+    );
+    expect(change).toBeNull();
+  });
+
+  it("returns null when the open version starts in the future but nothing is effective today yet", () => {
+    const change = findScheduledChange(
+      { versions: [charge({ id: "1", validFrom: "2027-10-01", validTo: null })] },
+      "2027-06-15",
+    );
+    expect(change).toBeNull();
   });
 });

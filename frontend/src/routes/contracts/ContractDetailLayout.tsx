@@ -1,0 +1,115 @@
+import { Link, Outlet, useParams } from "@tanstack/react-router";
+
+import { useContractDetail } from "@/api/useContractDetail";
+import { useRecurringCharges } from "@/api/useRecurringCharges";
+import { Alert } from "@/components/ui/Alert";
+import { ContractDetailHeader } from "@/components/contracts/ContractDetailHeader";
+import type { ContractTab } from "@/components/contracts/ContractTabBar";
+import { ContractTabBar } from "@/components/contracts/ContractTabBar";
+import { groupChargesByDefinition } from "@/components/recurringCharges/chargeCategoryOptions";
+import { computeCurrentChargeTotals } from "@/lib/chargeTotals";
+import { utcTodayIsoDate } from "@/lib/date";
+
+// The parent layout route for `/app/contracts/$contractId` and its six tab
+// children — renders the breadcrumb, title row, and tab bar once, so every
+// tab shares the same page chrome via `<Outlet/>` instead of duplicating it.
+export function ContractDetailLayout() {
+  const { contractId } = useParams({ from: "/app/contracts/$contractId" });
+  const contractQuery = useContractDetail(contractId);
+  // Fetched at the shell level (not inside a tab) so the Poplatky tab's
+  // count badge and the header's monthly total never flash in after the
+  // tab bar has already rendered without them.
+  const chargesQuery = useRecurringCharges(contractId);
+
+  if (contractQuery.isPending) {
+    return <p className="p-6 text-sm text-slate-500">Načítáme smlouvu…</p>;
+  }
+
+  if (contractQuery.isError) {
+    const notFound = contractQuery.error.code === "contract_not_found";
+    return (
+      <div className="p-6">
+        <Alert tone="warning" title={notFound ? "Tato smlouva nebyla nalezena." : "Smlouvu se nepodařilo načíst."}>
+          <div className="flex items-center justify-between gap-4">
+            <Link to="/app/contracts" className="font-medium underline">
+              Zpět na seznam smluv
+            </Link>
+            {notFound ? null : (
+              <button
+                type="button"
+                className="font-medium underline"
+                onClick={() => void contractQuery.refetch()}
+              >
+                Zkusit znovu
+              </button>
+            )}
+          </div>
+        </Alert>
+      </div>
+    );
+  }
+
+  const contract = contractQuery.data;
+  const totals = chargesQuery.data
+    ? computeCurrentChargeTotals(contract, chargesQuery.data.charges, utcTodayIsoDate())
+    : undefined;
+  const chargeDefinitionCount = chargesQuery.data
+    ? groupChargesByDefinition(chargesQuery.data.charges).length
+    : undefined;
+
+  const tabs: ContractTab[] = [
+    { label: "Přehled", to: "/app/contracts/$contractId", params: { contractId } },
+    {
+      label: "Poplatky",
+      to: "/app/contracts/$contractId/poplatky",
+      params: { contractId },
+      count: chargeDefinitionCount,
+    },
+    { label: "Kauce", to: "/app/contracts/$contractId/kauce", params: { contractId } },
+    {
+      label: "Nájemníci",
+      to: "/app/contracts/$contractId/najemnici",
+      params: { contractId },
+      count: contract.parties.length,
+    },
+    { label: "Dokumenty", to: "/app/contracts/$contractId/dokumenty", params: { contractId } },
+    {
+      label: "Předání a klíče",
+      to: "/app/contracts/$contractId/predani-a-klice",
+      params: { contractId },
+    },
+    { label: "Předpisy a platby", planned: true },
+    { label: "Vyúčtování", planned: true },
+  ];
+
+  return (
+    <div className="flex flex-col gap-6">
+      <div className="rounded-lg border border-slate-200 bg-white shadow-sm">
+        <p className="px-6 pt-3.5 text-[13px] text-slate-500">
+          <Link to="/app/contracts" className="text-brand-600 hover:text-brand-700">
+            Smlouvy
+          </Link>{" "}
+          ·{" "}
+          <Link
+            to="/app/properties/$propertyId"
+            params={{ propertyId: contract.propertyId }}
+            className="text-brand-600 hover:text-brand-700"
+          >
+            {contract.propertyName}
+          </Link>{" "}
+          ·{" "}
+          <Link
+            to="/app/units/$unitId"
+            params={{ unitId: contract.unitId }}
+            className="text-brand-600 hover:text-brand-700"
+          >
+            {contract.unitName}
+          </Link>
+        </p>
+        <ContractDetailHeader contract={contract} totals={totals} />
+        <ContractTabBar tabs={tabs} />
+      </div>
+      <Outlet />
+    </div>
+  );
+}

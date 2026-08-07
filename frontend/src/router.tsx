@@ -11,8 +11,14 @@ import { LoginPage } from "@/routes/LoginPage";
 import { RegisterPage } from "@/routes/RegisterPage";
 import { RootNotFound } from "@/routes/NotFoundPage";
 import { VerifyPage } from "@/routes/VerifyPage";
-import { ContractDetailPage } from "@/routes/contracts/ContractDetailPage";
+import { ContractChargesTab } from "@/routes/contracts/ContractChargesTab";
+import { ContractDepositTab } from "@/routes/contracts/ContractDepositTab";
+import { ContractDetailLayout } from "@/routes/contracts/ContractDetailLayout";
+import { ContractDocumentsTab } from "@/routes/contracts/ContractDocumentsTab";
 import { ContractEditPage } from "@/routes/contracts/ContractEditPage";
+import { ContractHandoverTab } from "@/routes/contracts/ContractHandoverTab";
+import { ContractOverviewTab } from "@/routes/contracts/ContractOverviewTab";
+import { ContractTenantsTab } from "@/routes/contracts/ContractTenantsTab";
 import { ContractsListPage } from "@/routes/contracts/ContractsListPage";
 import { NewContractPage } from "@/routes/contracts/NewContractPage";
 import { NewUnitContractPage } from "@/routes/contracts/NewUnitContractPage";
@@ -203,12 +209,54 @@ const newContractRoute = createRoute({
   component: NewContractPage,
 });
 
+// A parent layout route: it renders the breadcrumb/title row/tab bar once
+// via `ContractDetailLayout`, and every tab below is a child rendered
+// through its `<Outlet/>` — the first genuinely nested (non-`appRoute`)
+// parent/child pair in this router.
 const contractDetailRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "/contracts/$contractId",
-  component: ContractDetailPage,
+  component: ContractDetailLayout,
 });
 
+const contractOverviewRoute = createRoute({
+  getParentRoute: () => contractDetailRoute,
+  path: "/",
+  component: ContractOverviewTab,
+});
+
+const contractChargesRoute = createRoute({
+  getParentRoute: () => contractDetailRoute,
+  path: "/poplatky",
+  component: ContractChargesTab,
+});
+
+const contractDepositRoute = createRoute({
+  getParentRoute: () => contractDetailRoute,
+  path: "/kauce",
+  component: ContractDepositTab,
+});
+
+const contractTenantsRoute = createRoute({
+  getParentRoute: () => contractDetailRoute,
+  path: "/najemnici",
+  component: ContractTenantsTab,
+});
+
+const contractDocumentsRoute = createRoute({
+  getParentRoute: () => contractDetailRoute,
+  path: "/dokumenty",
+  component: ContractDocumentsTab,
+});
+
+const contractHandoverRoute = createRoute({
+  getParentRoute: () => contractDetailRoute,
+  path: "/predani-a-klice",
+  component: ContractHandoverTab,
+});
+
+// "Upravit" is a full-page navigation away from the tab shell, not a tab —
+// stays a sibling of `contractDetailRoute` directly under `appRoute`.
 const contractEditRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "/contracts/$contractId/edit",
@@ -239,7 +287,14 @@ const routeTree = rootRoute.addChildren([
     editPersonRoute,
     contractsListRoute,
     newContractRoute,
-    contractDetailRoute,
+    contractDetailRoute.addChildren([
+      contractOverviewRoute,
+      contractChargesRoute,
+      contractDepositRoute,
+      contractTenantsRoute,
+      contractDocumentsRoute,
+      contractHandoverRoute,
+    ]),
     contractEditRoute,
   ]),
 ]);

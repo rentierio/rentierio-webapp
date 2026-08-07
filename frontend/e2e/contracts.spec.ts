@@ -41,20 +41,6 @@ function yesterdayIso(): string {
   return `${year}-${month}-${day}`;
 }
 
-/** `days` from today as `YYYY-MM-DD` — used by the obligations/adjustments
- * test to pick an "as of" date safely after both the rent obligation's due
- * day (the 15th of the current month) and the adjustments' own effective
- * date (today), regardless of what day of the month the suite happens to
- * run on. */
-function daysFromTodayIso(days: number): string {
-  const date = new Date();
-  date.setDate(date.getDate() + days);
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
 /** A recurring charge's supersession requires the new version's validFrom
  * to be strictly after the version it replaces (see
  * `domain::recurring_charge::validate_supersession`) — a test that creates
@@ -73,13 +59,27 @@ function tomorrowIso(): string {
  * disclosure toggle on a mobile viewport — clicking it first only when
  * it's actually present lets every helper below work unmodified in both
  * `properties.spec.ts`/`contracts.spec.ts` desktop tests and this file's
- * own mobile-viewport test. */
+ * own mobile-viewport test. Scoped to the "Navigace aplikace" landmark
+ * (not a bare page-wide link query): a contract detail page has its own
+ * same-named "Nájemníci" tab, which would otherwise make this ambiguous. */
 async function clickNavLink(page: Page, label: string): Promise<void> {
   const mobileToggle = page.getByRole("button", { name: "Otevřít navigaci" });
   if (await mobileToggle.isVisible().catch(() => false)) {
     await mobileToggle.click();
   }
-  await page.getByRole("link", { name: label }).click();
+  await page.getByRole("navigation", { name: "Navigace aplikace" }).getByRole("link", { name: label }).click();
+}
+
+/** Clicks a tab on the contract detail page's tab bar (Přehled, Poplatky,
+ * Kauce, Nájemníci, ...) — these sections used to all live on one page and
+ * are now separate routes reached only through the tab bar. Scoped to the
+ * tab bar's own "Záložky smlouvy" landmark: the main sidebar nav also has
+ * a "Nájemníci" entry, which would otherwise make that tab ambiguous. */
+async function openContractTab(page: Page, label: string): Promise<void> {
+  await page
+    .getByRole("navigation", { name: "Záložky smlouvy" })
+    .getByRole("link", { name: label, exact: true })
+    .click();
 }
 
 /** Creates a property with exactly one unit through the real wizard —
@@ -191,13 +191,13 @@ test.describe("rental contracts", () => {
 
     await page.getByRole("button", { name: "Uložit smlouvu" }).click();
 
-    // Redirected to the new contract's own detail page.
+    // Redirected to the new contract's own detail page (Přehled tab).
     await page.getByRole("heading", { name: "Dům Testovací · Byt 1" }).waitFor({ timeout: 10_000 });
-    // Scoped to the "Měsíční nájemné" field specifically: with no
-    // recurring charges yet, the Poplatky section's own totals now show
-    // this same 15 000,00 Kč too, as the contractual-rent fallback.
+    // Scoped to the "Smluvní měsíční nájemné" field specifically: with no
+    // recurring charges yet, the Poplatky summary card's own total also
+    // shows this same 15 000,00 Kč, as the contractual-rent fallback.
     await expect(
-      page.getByText("Měsíční nájemné", { exact: true }).locator("xpath=following-sibling::p[1]"),
+      page.getByText("Smluvní měsíční nájemné", { exact: true }).locator("xpath=following-sibling::p[1]"),
     ).toHaveText("15 000,00 Kč");
     await expect(page.getByRole("link", { name: "Jan Novák" })).toBeVisible();
     await expect(page.getByText("Hlavní kontakt")).toBeVisible();
@@ -256,6 +256,7 @@ test.describe("rental contracts", () => {
     await page.getByRole("button", { name: "Uložit smlouvu" }).click();
     await page.getByRole("heading", { name: "Dům Kauce · Byt 1" }).waitFor({ timeout: 10_000 });
 
+    await openContractTab(page, "Kauce");
     await page.getByRole("heading", { name: "Kauce", exact: true }).waitFor();
     await page.getByRole("button", { name: "Zapsat pohyb" }).click();
     const entryDialog = page.getByRole("dialog", { name: "Zapsat pohyb kauce" });
@@ -389,6 +390,7 @@ test.describe("rental contracts", () => {
     await page.getByRole("button", { name: "Uložit smlouvu" }).click();
     await page.getByRole("heading", { name: "Dům Uzavření kauce · Byt 1" }).waitFor({ timeout: 10_000 });
 
+    await openContractTab(page, "Kauce");
     await page.getByRole("button", { name: "Zapsat pohyb" }).click();
     const entryDialog = page.getByRole("dialog", { name: "Zapsat pohyb kauce" });
     await entryDialog.getByLabel("Částka").fill("29000");
@@ -522,6 +524,7 @@ test.describe("rental contracts", () => {
     await page.getByRole("button", { name: "Uložit smlouvu" }).click();
     await page.getByRole("heading", { name: "Dům Poplatky · Byt 1" }).waitFor({ timeout: 10_000 });
 
+    await openContractTab(page, "Poplatky");
     await page.getByRole("heading", { name: "Poplatky", exact: true }).waitFor();
     await expect(page.getByText("Zatím žádné poplatky")).toBeVisible();
 
@@ -569,8 +572,8 @@ test.describe("rental contracts", () => {
     await expect(totalAmount).toHaveText("10 950,00 Kč");
 
     // Edit (supersede) the water charge going forward.
-    const waterCard = page.locator("li", { hasText: "Vodné a stočné" });
-    await waterCard.getByRole("button", { name: "Upravit" }).click();
+    const waterRow = page.getByRole("row", { name: /Vodné a stočné/ });
+    await waterRow.getByRole("button", { name: "Upravit" }).click();
     const supersedeDialog = page.getByRole("dialog", { name: "Upravit poplatek: Vodné a stočné" });
     await supersedeDialog.waitFor();
     await supersedeDialog.getByLabel("Částka (Kč)").fill("700");
@@ -578,71 +581,52 @@ test.describe("rental contracts", () => {
     await supersedeDialog.getByRole("button", { name: "Uložit změny" }).click();
     await supersedeDialog.waitFor({ state: "hidden" });
 
-    // The old version stays visible in history; the new one is scheduled
-    // to start tomorrow, so it isn't "Aktuální" yet.
-    await expect(waterCard.getByText(/650,00 Kč ·/)).toBeVisible();
-    await expect(waterCard.getByText(/700,00 Kč ·/)).toBeVisible();
-    await expect(waterCard.getByText("Historie")).toBeVisible();
+    // A future-dated supersede shows as a scheduled change in the row
+    // itself (old amount struck through, new amount, "změna od" qualifier)
+    // rather than a separate history entry — it isn't "Aktuální" yet.
+    await expect(waterRow.getByText(/změna od/)).toBeVisible();
+    await expect(waterRow.getByText("650,00 Kč")).toBeVisible();
+    await expect(waterRow.getByText("700,00 Kč")).toBeVisible();
 
     // End the fixed (waste) charge with no replacement.
-    const wasteCard = page.locator("li", { hasText: "Odpad" });
-    await wasteCard.getByRole("button", { name: "Ukončit" }).click();
+    const wasteRow = page.getByRole("row", { name: /Odpad/ });
+    await wasteRow.getByRole("button", { name: "Ukončit" }).click();
     const endDialog = page.getByRole("dialog", { name: "Ukončit poplatek: Odpad?" });
     await endDialog.waitFor();
     await endDialog.getByLabel("Platí do").fill(todayIso());
     await endDialog.getByRole("button", { name: "Ukončit poplatek" }).click();
     await endDialog.waitFor({ state: "hidden" });
 
-    await expect(wasteCard.getByRole("button", { name: "Upravit" })).not.toBeVisible();
-    await expect(wasteCard.getByRole("button", { name: "Ukončit" })).not.toBeVisible();
+    await expect(wasteRow.getByRole("button", { name: "Upravit" })).not.toBeVisible();
+    await expect(wasteRow.getByRole("button", { name: "Ukončit" })).not.toBeVisible();
 
     // Reload and verify persistence.
     await page.reload();
     await page.getByRole("heading", { name: "Poplatky", exact: true }).waitFor();
-    await expect(waterCard.getByText("Historie")).toBeVisible();
-    await expect(wasteCard.getByRole("button", { name: "Upravit" })).not.toBeVisible();
+    await expect(waterRow.getByText(/změna od/)).toBeVisible();
+    await expect(wasteRow.getByRole("button", { name: "Upravit" })).not.toBeVisible();
   });
 
-  test("generates a monthly obligation breakdown and combines it with adjustments in expected totals", async ({
+  test("records one-off debit and credit adjustments, preserving them across reload", async ({
     page,
   }) => {
-    const email = uniqueTestEmail("contracts-obligations");
-    await provisionUser(email, "E2E Obligations Workspace");
+    const email = uniqueTestEmail("contracts-adjustments");
+    await provisionUser(email, "E2E Adjustments Workspace");
     await loginViaMagicLink(page, email);
 
-    await createPropertyWithUnit(page, "Dům Obligace", "Byt 1");
+    await createPropertyWithUnit(page, "Dům Úpravy", "Byt 1");
     await openUnitDetail(page, "Byt 1");
     await page.getByRole("link", { name: "Sjednat smlouvu" }).click();
     await fillNewTenantStep(page, "Tomáš", "Poplatkový");
-    // A fixed past start (not today) so the current month is always fully
-    // within the contract's occupied window — otherwise, whenever the
-    // suite happens to run on a day other than the 1st, the rent
-    // fallback would be prorated to a different amount each run.
     await fillPeriodStep(page, "2020-01-01", { indefinite: true });
     await fillFinancialStepAndReview(page, "10000");
     await page.getByRole("button", { name: "Uložit smlouvu" }).click();
-    await page.getByRole("heading", { name: "Dům Obligace · Byt 1" }).waitFor({ timeout: 10_000 });
+    await page.getByRole("heading", { name: "Dům Úpravy · Byt 1" }).waitFor({ timeout: 10_000 });
 
-    await page.getByRole("heading", { name: "Časová osa poplatků" }).waitFor();
+    await openContractTab(page, "Poplatky");
+    await page.getByRole("heading", { name: "Jednorázové úpravy" }).waitFor();
     await expect(page.getByText("Zatím žádné úpravy")).toBeVisible();
 
-    // No recurring charges exist yet, so generating the current month must
-    // produce exactly the contractual-rent fallback row, unprorated (the
-    // contract has occupied the whole month since 2020).
-    const currentMonth = todayIso().slice(0, 7);
-    await page.getByLabel("Měsíc").fill(currentMonth);
-    await page.getByRole("button", { name: "Vygenerovat" }).click();
-    const rentRow = page.locator("li", { hasText: "Smluvní nájemné" });
-    await expect(rentRow).toBeVisible({ timeout: 10_000 });
-    await expect(rentRow).toContainText("10 000,00 Kč");
-    await expect(rentRow.getByText("Poměrná část")).not.toBeVisible();
-
-    // Regenerating the same month must replace, not accumulate, rows.
-    await page.getByRole("button", { name: "Vygenerovat" }).click();
-    await expect(page.locator("li", { hasText: "Smluvní nájemné" })).toHaveCount(1);
-
-    // A debit and a credit adjustment, both effective today, combine with
-    // the rent fallback into this month's expected total.
     await page.getByRole("button", { name: "Přidat úpravu" }).click();
     const debitDialog = page.getByRole("dialog", { name: "Přidat jednorázovou úpravu" });
     await debitDialog.waitFor();
@@ -668,28 +652,10 @@ test.describe("rental contracts", () => {
     await creditDialog.waitFor({ state: "hidden" });
     await expect(page.locator("p", { hasText: "Dobropis za hluk" })).toBeVisible();
 
-    // The monthly-totals table always includes the rent fallback (grouped
-    // by its own period, independent of "as of" date):
-    // 10 000 (rent fallback) + 500 (debit) - 200 (credit) = 10 300 Kč.
-    await expect(page.getByRole("cell", { name: "10 300,00 Kč" })).toBeVisible();
-
-    // "As of" totals only count what's actually due/effective by that
-    // date — the rent fallback isn't due until the 15th, so an "as of"
-    // date safely past both that due day and the adjustments' own
-    // effective date (today) is needed to include all three.
-    const asOfTotal = page
-      .getByText("Očekáváno celkem ke zvolenému dni", { exact: true })
-      .locator("xpath=following-sibling::p[1]");
-    await page.getByLabel("Stav ke dni").fill(daysFromTodayIso(45));
-    await expect(asOfTotal).toHaveText("10 300,00 Kč");
-
-    // Reload and verify persistence. The "as of" date input resets to
-    // today on a fresh mount, so it's set again before re-checking.
+    // Reload and verify persistence.
     await page.reload();
-    await page.getByRole("heading", { name: "Časová osa poplatků" }).waitFor();
+    await page.getByRole("heading", { name: "Jednorázové úpravy" }).waitFor();
     await expect(page.locator("p", { hasText: "Pokuta za pozdní platbu" })).toBeVisible();
     await expect(page.locator("p", { hasText: "Dobropis za hluk" })).toBeVisible();
-    await page.getByLabel("Stav ke dni").fill(daysFromTodayIso(45));
-    await expect(asOfTotal).toHaveText("10 300,00 Kč");
   });
 });

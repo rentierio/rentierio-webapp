@@ -25,7 +25,9 @@ test("deposit ledger on contract detail — desktop", async ({ page }) => {
     ],
   } }));
 
-  await page.goto(`/app/contracts/${CONTRACT_ID}`);
+  // The deposit ledger now lives on its own Kauce tab, not the default
+  // Přehled tab the bare contract URL renders.
+  await page.goto(`/app/contracts/${CONTRACT_ID}/kauce`);
   await page.getByRole("heading", { name: "Kauce" }).waitFor();
   await page.evaluate(() => document.fonts.ready);
   await mkdir(SCREENSHOT_DIR, { recursive: true });
