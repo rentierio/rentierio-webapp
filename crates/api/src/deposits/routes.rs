@@ -148,6 +148,7 @@ fn map_create_error(error: db::deposits::CreateDepositTransactionError) -> ApiEr
         Error::ReturnExceedsHeld => ApiError::DepositReturnExceedsHeld,
         Error::WouldMakeHeldBalanceNegative => ApiError::DepositWouldBecomeNegative,
         Error::ClosingTransactionImmutable => ApiError::DepositClosingTransactionImmutable,
+        Error::DepositClosed => ApiError::DepositClosed,
         Error::Database(error) => db_failure("creating deposit transaction", error),
     }
 }
@@ -160,6 +161,7 @@ fn map_close_error(error: db::deposits::CloseDepositError) -> ApiError {
         Error::ContractNotEnded => ApiError::DepositClosingNotAvailable,
         Error::NoHeldDeposit => ApiError::DepositClosingNotAvailable,
         Error::DeductionsExceedHeld => ApiError::DepositDeductionsExceedHeld,
+        Error::ClosingDateBeforeTransaction => ApiError::DepositClosingDateBeforeTransaction,
         Error::Database(error) => db_failure("closing deposit", error),
     }
 }

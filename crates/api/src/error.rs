@@ -142,6 +142,10 @@ pub enum ApiError {
     /// Closing movements form a stable historical document target and cannot
     /// be reversed individually.
     DepositClosingTransactionImmutable,
+    /// A completed deposit closing is an immutable accounting boundary.
+    DepositClosed,
+    /// A historical closing date predates an already recorded deposit movement.
+    DepositClosingDateBeforeTransaction,
     /// No utility meter with the requested id exists in the authenticated
     /// workspace — including one that exists but belongs to a *different*
     /// workspace, which must be indistinguishable from "does not exist at
@@ -191,6 +195,8 @@ impl ApiError {
             | ApiError::DepositDeductionsExceedHeld
             | ApiError::DepositWouldBecomeNegative
             | ApiError::DepositClosingTransactionImmutable
+            | ApiError::DepositClosed
+            | ApiError::DepositClosingDateBeforeTransaction
             | ApiError::DuplicateMeterSerialNumber => StatusCode::CONFLICT,
         }
     }
@@ -234,6 +240,10 @@ impl ApiError {
             ApiError::DepositDeductionsExceedHeld => "deposit_deductions_exceed_held",
             ApiError::DepositWouldBecomeNegative => "deposit_would_become_negative",
             ApiError::DepositClosingTransactionImmutable => "deposit_closing_transaction_immutable",
+            ApiError::DepositClosed => "deposit_closed",
+            ApiError::DepositClosingDateBeforeTransaction => {
+                "deposit_closing_date_before_transaction"
+            }
             ApiError::UtilityMeterNotFound => "utility_meter_not_found",
             ApiError::DuplicateMeterSerialNumber => "duplicate_meter_serial_number",
         }
@@ -313,6 +323,12 @@ impl ApiError {
             }
             ApiError::DepositClosingTransactionImmutable => {
                 "A movement belonging to a deposit closing cannot be reversed."
+            }
+            ApiError::DepositClosed => {
+                "A closed deposit cannot receive additional movements."
+            }
+            ApiError::DepositClosingDateBeforeTransaction => {
+                "A deposit cannot be closed before an already recorded later movement."
             }
             ApiError::UtilityMeterNotFound => "The requested utility meter was not found.",
             ApiError::DuplicateMeterSerialNumber => {
