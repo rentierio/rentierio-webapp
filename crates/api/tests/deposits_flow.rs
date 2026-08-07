@@ -152,13 +152,14 @@ async fn ledger_is_immutable_and_keeps_contractual_and_held_amounts_separate() {
             uri.clone(),
             &token,
             Some(json!({
-                "kind": "partial_return", "amountMinor": 3_000_000, "occurredOn": "2026-01-03",
+                "kind": "partial_return", "amountMinor": 300_000, "occurredOn": "2026-01-03",
                 "reason": null, "reversesTransactionId": null,
             })),
         ))
         .await
         .unwrap();
     assert_eq!(return_response.status(), StatusCode::CREATED);
+    let return_response = json_body(return_response).await;
 
     let reversal = app
         .clone()
@@ -168,13 +169,13 @@ async fn ledger_is_immutable_and_keeps_contractual_and_held_amounts_separate() {
             &token,
             Some(json!({
                 "kind": "reversal", "amountMinor": null, "occurredOn": "2026-01-04",
-                "reason": "Duplicate receipt", "reversesTransactionId": receipt["id"],
+                "reason": "Duplicate return", "reversesTransactionId": return_response["id"],
             })),
         ))
         .await
         .unwrap();
     assert_eq!(reversal.status(), StatusCode::CREATED);
-    assert_eq!(json_body(reversal).await["balanceEffectMinor"], -2_900_000);
+    assert_eq!(json_body(reversal).await["balanceEffectMinor"], 300_000);
 
     let ledger = app
         .clone()
@@ -183,7 +184,7 @@ async fn ledger_is_immutable_and_keeps_contractual_and_held_amounts_separate() {
         .unwrap();
     let ledger = json_body(ledger).await;
     assert_eq!(ledger["requiredAmountMinor"], 2_900_000);
-    assert_eq!(ledger["heldAmountMinor"], -3_000_000);
+    assert_eq!(ledger["heldAmountMinor"], 2_900_000);
     assert_eq!(ledger["transactions"].as_array().unwrap().len(), 3);
 }
 
@@ -280,6 +281,25 @@ async fn closing_an_ended_contract_records_reasoned_deductions_and_returns_exact
         "deposit_return_exceeds_held"
     );
 
+    let excessive_deduction = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            transactions_uri.clone(),
+            &token,
+            Some(json!({
+                "kind": "deduction", "amountMinor": 2_900_001, "occurredOn": "2026-02-01",
+                "reason": "Too large", "reversesTransactionId": null,
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(excessive_deduction.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        json_body(excessive_deduction).await["error"]["code"],
+        "deposit_would_become_negative"
+    );
+
     let closing = app
         .clone()
         .oneshot(request(
@@ -308,6 +328,26 @@ async fn closing_an_ended_contract_records_reasoned_deductions_and_returns_exact
         .iter()
         .all(|row| row["closingId"] == closing["id"]));
 
+    let closing_reversal = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            transactions_uri.clone(),
+            &token,
+            Some(json!({
+                "kind": "reversal", "amountMinor": null, "occurredOn": "2026-02-02",
+                "reason": "Must use a future adjustment workflow",
+                "reversesTransactionId": closing["transactions"][0]["id"],
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(closing_reversal.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        json_body(closing_reversal).await["error"]["code"],
+        "deposit_closing_transaction_immutable"
+    );
+
     let ledger = app
         .clone()
         .oneshot(request("GET", transactions_uri, &token, None))
@@ -327,6 +367,51 @@ async fn closing_an_ended_contract_records_reasoned_deductions_and_returns_exact
     assert_eq!(repeated_close.status(), StatusCode::CONFLICT);
     assert_eq!(
         json_body(repeated_close).await["error"]["code"],
+        "deposit_closing_not_available"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn closing_rejects_a_future_contract_even_when_the_client_supplies_a_future_date() {
+    let (app, state) = app().await;
+    let (workspace_id, token) = workspace_and_token(&state).await;
+    let contract_id = contract(&state, workspace_id).await;
+    sqlx::query("UPDATE rental_contracts SET ends_on = '2099-01-31' WHERE id = $1")
+        .bind(contract_id)
+        .execute(&state.db_pool)
+        .await
+        .unwrap();
+    let transactions_uri = format!("/rental-contracts/{contract_id}/deposit-transactions");
+    let close_uri = format!("/rental-contracts/{contract_id}/deposit-close");
+
+    let receipt = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            transactions_uri,
+            &token,
+            Some(json!({
+                "kind": "receipt", "amountMinor": 500_000, "occurredOn": "2026-01-02",
+                "reason": null, "reversesTransactionId": null,
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(receipt.status(), StatusCode::CREATED);
+
+    let response = app
+        .oneshot(request(
+            "POST",
+            close_uri,
+            &token,
+            Some(json!({ "occurredOn": "2099-01-31", "deductions": [] })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        json_body(response).await["error"]["code"],
         "deposit_closing_not_available"
     );
 }

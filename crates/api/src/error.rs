@@ -136,6 +136,12 @@ pub enum ApiError {
     DepositClosingNotAvailable,
     /// The proposed closing deductions exceed the money currently held.
     DepositDeductionsExceedHeld,
+    /// Any outgoing movement, including a deduction, correction, or reversal,
+    /// must leave a non-negative held deposit balance.
+    DepositWouldBecomeNegative,
+    /// Closing movements form a stable historical document target and cannot
+    /// be reversed individually.
+    DepositClosingTransactionImmutable,
 }
 
 impl ApiError {
@@ -173,7 +179,9 @@ impl ApiError {
             | ApiError::InvalidDepositReversal
             | ApiError::DepositReturnExceedsHeld
             | ApiError::DepositClosingNotAvailable
-            | ApiError::DepositDeductionsExceedHeld => StatusCode::CONFLICT,
+            | ApiError::DepositDeductionsExceedHeld
+            | ApiError::DepositWouldBecomeNegative
+            | ApiError::DepositClosingTransactionImmutable => StatusCode::CONFLICT,
         }
     }
 
@@ -214,6 +222,8 @@ impl ApiError {
             ApiError::DepositReturnExceedsHeld => "deposit_return_exceeds_held",
             ApiError::DepositClosingNotAvailable => "deposit_closing_not_available",
             ApiError::DepositDeductionsExceedHeld => "deposit_deductions_exceed_held",
+            ApiError::DepositWouldBecomeNegative => "deposit_would_become_negative",
+            ApiError::DepositClosingTransactionImmutable => "deposit_closing_transaction_immutable",
         }
     }
 
@@ -285,6 +295,12 @@ impl ApiError {
             }
             ApiError::DepositDeductionsExceedHeld => {
                 "The closing deductions cannot exceed the deposit currently held."
+            }
+            ApiError::DepositWouldBecomeNegative => {
+                "This movement would make the deposit currently held negative."
+            }
+            ApiError::DepositClosingTransactionImmutable => {
+                "A movement belonging to a deposit closing cannot be reversed."
             }
         }
     }

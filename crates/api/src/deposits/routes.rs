@@ -146,6 +146,8 @@ fn map_create_error(error: db::deposits::CreateDepositTransactionError) -> ApiEr
         Error::InvalidReversal => ApiError::InvalidDepositReversal,
         Error::AlreadyReversed => ApiError::DepositTransactionAlreadyReversed,
         Error::ReturnExceedsHeld => ApiError::DepositReturnExceedsHeld,
+        Error::WouldMakeHeldBalanceNegative => ApiError::DepositWouldBecomeNegative,
+        Error::ClosingTransactionImmutable => ApiError::DepositClosingTransactionImmutable,
         Error::Database(error) => db_failure("creating deposit transaction", error),
     }
 }

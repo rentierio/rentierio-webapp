@@ -75,6 +75,10 @@ pub enum CreateDepositTransactionError {
     AlreadyReversed,
     #[error("a return cannot exceed the currently held deposit")]
     ReturnExceedsHeld,
+    #[error("this movement would make the held deposit negative")]
+    WouldMakeHeldBalanceNegative,
+    #[error("a movement belonging to a deposit closing cannot be reversed")]
+    ClosingTransactionImmutable,
     #[error(transparent)]
     Database(#[from] sqlx::Error),
 }
@@ -187,19 +191,22 @@ pub async fn create(
             let target_id = input
                 .reverses_transaction_id
                 .expect("domain validation requires a target");
-            let target: Option<(String, i64)> = sqlx::query_as(
-                "SELECT kind, amount_minor FROM deposit_transactions\n                 WHERE id = $1 AND contract_id = $2 AND workspace_id = $3 FOR UPDATE",
+            let target: Option<(String, i64, Option<Uuid>)> = sqlx::query_as(
+                "SELECT kind, amount_minor, closing_id FROM deposit_transactions\n                 WHERE id = $1 AND contract_id = $2 AND workspace_id = $3 FOR UPDATE",
             )
             .bind(target_id)
             .bind(contract_id)
             .bind(workspace_id)
             .fetch_optional(&mut *tx)
             .await?;
-            let Some((target_kind, target_amount)) = target else {
+            let Some((target_kind, target_amount, target_closing_id)) = target else {
                 return Err(CreateDepositTransactionError::DepositTransactionNotFound);
             };
             if target_kind == DepositTransactionKind::Reversal.as_str() {
                 return Err(CreateDepositTransactionError::InvalidReversal);
+            }
+            if target_closing_id.is_some() {
+                return Err(CreateDepositTransactionError::ClosingTransactionImmutable);
             }
             let already_reversed: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM deposit_transactions\n                 WHERE workspace_id = $1 AND contract_id = $2\n                   AND kind = 'reversal' AND reverses_transaction_id = $3)",
@@ -216,14 +223,16 @@ pub async fn create(
         }
     };
 
-    if matches!(
-        input.kind,
-        DepositTransactionKind::PartialReturn | DepositTransactionKind::FinalReturn
-    ) {
+    if amount_minor < 0 {
         let held_amount_minor =
             held_amount_for_contract(&mut tx, contract_id, workspace_id).await?;
         if held_amount_minor < -amount_minor {
-            return Err(CreateDepositTransactionError::ReturnExceedsHeld);
+            return Err(match input.kind {
+                DepositTransactionKind::PartialReturn | DepositTransactionKind::FinalReturn => {
+                    CreateDepositTransactionError::ReturnExceedsHeld
+                }
+                _ => CreateDepositTransactionError::WouldMakeHeldBalanceNegative,
+            });
         }
     }
 
@@ -280,7 +289,11 @@ pub async fn close(
     } else {
         ends_on
     };
-    if effective_end.is_none_or(|end| end > input.occurred_on) {
+    let Some(effective_end) = effective_end else {
+        return Err(CloseDepositError::ContractNotEnded);
+    };
+    let today = Utc::now().date_naive();
+    if effective_end >= today || input.occurred_on < effective_end || input.occurred_on > today {
         return Err(CloseDepositError::ContractNotEnded);
     }
 
