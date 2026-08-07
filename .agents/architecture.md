@@ -440,6 +440,13 @@ this code:
   new" replace-not-mutate shape `recurring_charges::supersede` uses. This
   is what makes calling `generate_for_period` twice for the same period
   idempotent (same computed rows, not doubled) rather than accumulating.
+- **`rental_contracts::cancel` deletes a contract's obligations too**, in
+  the same transaction as the status change. `generate_for_period`
+  already refuses a cancelled contract outright, so without this a
+  future contract's pre-generated obligations (cancellation is only ever
+  allowed before a contract's `startsOn`) would survive cancellation with
+  no path left to clear them — a cancelled tenancy never started, so it
+  must never still appear to owe one.
 
 ## What not to build yet
 

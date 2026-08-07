@@ -249,6 +249,13 @@ its initial implementation:
   contract occupies nothing, ever, so generation must reject one outright
   (`GenerateObligationsError::ContractCancelled`) rather than ever
   calling into the calculation for it.
+- **Cancelling a contract deletes every obligation already generated for
+  it.** A future contract can have obligations generated ahead of time
+  before it is ever cancelled; since generation refuses a cancelled
+  contract outright (previous bullet), nothing could otherwise clear
+  those rows again — `db::rental_contracts::cancel` deletes them in the
+  same transaction as the status change, so a cancelled contract's
+  tenancy (which never started) can never still appear to owe one.
 - **Partial months are prorated by calendar days relative to the full
   month**, in integer minor units, round-half-up on ties
   (`domain::monthly_obligation::prorate`) — never a float. A charge

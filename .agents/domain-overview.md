@@ -215,6 +215,14 @@ used to show — see "Resolved questions" below.
   charges read during generation are a consistent snapshot. Verified with
   a real-PostgreSQL test running two `generate_for_period` calls
   concurrently and asserting no duplicate rows.
+- **What happens to obligations already generated for a contract that is
+  then cancelled?** Resolved: `rental_contracts::cancel` deletes them, in
+  the same transaction as the status change. Generation itself already
+  refuses a cancelled contract outright, so without this, obligations
+  generated ahead of time for a future contract (cancellation is only
+  ever allowed before a contract's `startsOn`) would survive its
+  cancellation with no way to clear them again — a cancelled tenancy
+  never started, so it must never still appear to owe one.
 
 ## Deliberately open questions
 

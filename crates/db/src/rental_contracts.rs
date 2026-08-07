@@ -724,6 +724,15 @@ pub enum CancelContractError {
 /// Terminated contracts, and contracts whose `starts_on` has already
 /// passed, cannot be cancelled (see
 /// [`CancelContractError::InvalidTransition`]) — use [`terminate`] instead.
+///
+/// Also deletes every `monthly_obligations` row already generated for
+/// this contract, in the same transaction as the status change. A
+/// cancelled contract's tenancy never started, so it can never owe an
+/// obligation (see `domain::monthly_obligation`'s module doc comment) —
+/// without this, obligations generated ahead of time for a future
+/// contract would survive its cancellation: `generate_for_period` already
+/// refuses to touch a cancelled contract (so a later call can never clear
+/// them), and the list endpoint would keep exposing them as billable.
 pub async fn cancel(
     pool: &PgPool,
     id: Uuid,
@@ -762,6 +771,12 @@ pub async fn cancel(
     .bind(workspace_id)
     .fetch_one(&mut *tx)
     .await?;
+
+    sqlx::query("DELETE FROM monthly_obligations WHERE contract_id = $1 AND workspace_id = $2")
+        .bind(id)
+        .bind(workspace_id)
+        .execute(&mut *tx)
+        .await?;
 
     tx.commit().await?;
     Ok(Some(cancelled))
@@ -930,6 +945,7 @@ pub async fn person_has_current_or_future_contract<'e, E: sqlx::PgExecutor<'e>>(
 mod tests {
     use super::*;
     use crate::test_support::test_pool;
+    use chrono::Datelike;
     use domain::person::{validate_new_person, NewPerson};
     use domain::property::{validate_new_property, NewProperty};
     use domain::rental_contract::{validate_new_rental_contract, NewRentalContract};
@@ -1406,6 +1422,50 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(parties.len(), 1, "cancelling must preserve party rows");
+    }
+
+    /// A future contract can have obligations generated ahead of time
+    /// before it's ever cancelled — cancelling it must clear them, since
+    /// a cancelled tenancy never started and so can never owe one (see
+    /// `cancel`'s doc comment; this is the exact scenario a Codex review
+    /// on PR #74 flagged).
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn cancel_clears_obligations_generated_ahead_of_the_contracts_start() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let unit_id = create_unit(&pool, workspace_id).await;
+        let future_start = Utc::now().date_naive() + chrono::Duration::days(60);
+        let contract = sample_contract(unit_id, future_start, None);
+        let (created, _) =
+            create_with_parties(&pool, workspace_id, &contract, &one_new_tenant_party())
+                .await
+                .unwrap();
+
+        let period = NaiveDate::from_ymd_opt(future_start.year(), future_start.month(), 1).unwrap();
+        let generated = crate::monthly_obligations::generate_for_period(
+            &pool,
+            created.id,
+            workspace_id,
+            period,
+        )
+        .await
+        .unwrap();
+        assert!(
+            !generated.is_empty(),
+            "a future contract still owes a rent fallback"
+        );
+
+        cancel(&pool, created.id, workspace_id).await.unwrap();
+
+        let remaining =
+            crate::monthly_obligations::list_for_contract(&pool, created.id, workspace_id)
+                .await
+                .unwrap();
+        assert!(
+            remaining.is_empty(),
+            "a cancelled contract's tenancy never started and can never owe an obligation"
+        );
     }
 
     #[tokio::test]
