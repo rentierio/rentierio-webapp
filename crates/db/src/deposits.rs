@@ -123,30 +123,34 @@ async fn held_amount_for_contract(
     .await
 }
 
-async fn insert_transaction(
-    tx: &mut Transaction<'_, Postgres>,
+struct TransactionInsert<'a> {
     workspace_id: Uuid,
     contract_id: Uuid,
     kind: DepositTransactionKind,
     amount_minor: i64,
-    currency_code: &str,
+    currency_code: &'a str,
     occurred_on: NaiveDate,
     reverses_transaction_id: Option<Uuid>,
     closing_id: Option<Uuid>,
-    reason: Option<&str>,
+    reason: Option<&'a str>,
+}
+
+async fn insert_transaction(
+    tx: &mut Transaction<'_, Postgres>,
+    input: TransactionInsert<'_>,
 ) -> Result<DepositTransactionRecord, sqlx::Error> {
     sqlx::query_as::<_, DepositTransactionRecord>(
         "INSERT INTO deposit_transactions\n         (workspace_id, contract_id, kind, amount_minor, currency_code, occurred_on, reverses_transaction_id, closing_id, reason)\n         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)\n         RETURNING id, workspace_id, contract_id, kind, amount_minor, currency_code,\n                   occurred_on, reverses_transaction_id, closing_id, reason, created_at",
     )
-    .bind(workspace_id)
-    .bind(contract_id)
-    .bind(kind.as_str())
-    .bind(amount_minor)
-    .bind(currency_code)
-    .bind(occurred_on)
-    .bind(reverses_transaction_id)
-    .bind(closing_id)
-    .bind(reason)
+    .bind(input.workspace_id)
+    .bind(input.contract_id)
+    .bind(input.kind.as_str())
+    .bind(input.amount_minor)
+    .bind(input.currency_code)
+    .bind(input.occurred_on)
+    .bind(input.reverses_transaction_id)
+    .bind(input.closing_id)
+    .bind(input.reason)
     .fetch_one(&mut **tx)
     .await
 }
@@ -225,15 +229,17 @@ pub async fn create(
 
     let row = insert_transaction(
         &mut tx,
-        workspace_id,
-        contract_id,
-        input.kind,
-        amount_minor,
-        &currency_code,
-        input.occurred_on,
-        input.reverses_transaction_id,
-        None,
-        input.reason.as_deref(),
+        TransactionInsert {
+            workspace_id,
+            contract_id,
+            kind: input.kind,
+            amount_minor,
+            currency_code: &currency_code,
+            occurred_on: input.occurred_on,
+            reverses_transaction_id: input.reverses_transaction_id,
+            closing_id: None,
+            reason: input.reason.as_deref(),
+        },
     )
     .await
     .map_err(|error| {
@@ -308,15 +314,17 @@ pub async fn close(
         transactions.push(
             insert_transaction(
                 &mut tx,
-                workspace_id,
-                contract_id,
-                DepositTransactionKind::Deduction,
-                -deduction.amount_minor,
-                &currency_code,
-                input.occurred_on,
-                None,
-                Some(closing.id),
-                Some(&deduction.reason),
+                TransactionInsert {
+                    workspace_id,
+                    contract_id,
+                    kind: DepositTransactionKind::Deduction,
+                    amount_minor: -deduction.amount_minor,
+                    currency_code: &currency_code,
+                    occurred_on: input.occurred_on,
+                    reverses_transaction_id: None,
+                    closing_id: Some(closing.id),
+                    reason: Some(&deduction.reason),
+                },
             )
             .await?,
         );
@@ -326,15 +334,17 @@ pub async fn close(
         transactions.push(
             insert_transaction(
                 &mut tx,
-                workspace_id,
-                contract_id,
-                DepositTransactionKind::FinalReturn,
-                -returned_amount_minor,
-                &currency_code,
-                input.occurred_on,
-                None,
-                Some(closing.id),
-                None,
+                TransactionInsert {
+                    workspace_id,
+                    contract_id,
+                    kind: DepositTransactionKind::FinalReturn,
+                    amount_minor: -returned_amount_minor,
+                    currency_code: &currency_code,
+                    occurred_on: input.occurred_on,
+                    reverses_transaction_id: None,
+                    closing_id: Some(closing.id),
+                    reason: None,
+                },
             )
             .await?,
         );

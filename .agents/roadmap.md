@@ -279,7 +279,7 @@ was split into smaller implementation units.
 - Add transaction entry dialogs with clear Czech explanations.
 - Out of scope: PDF confirmation.
 
-### PR 4.3 — Deposit closing workflow
+### PR 4.3 — Deposit closing workflow (done)
 
 - Add guided final return/deduction workflow when a contract ends.
 - Prevent returning more than the held balance.

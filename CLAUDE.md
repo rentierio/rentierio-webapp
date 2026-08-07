@@ -227,6 +227,23 @@ just its initial implementation:
   billable monthly rows. That lands in a later, focused PR — see
   `.agents/roadmap.md`.
 
+## Security deposits
+
+The immutable deposit ledger is the source of truth for actual money held;
+the required deposit on `rental_contracts` remains only the contractual term.
+
+- A partial or final return can never exceed the ledger's currently held
+  balance. The database transaction locks the parent contract first, so this
+  holds under concurrent entries as well.
+- The guided closing workflow is available only once the contract has ended.
+  It atomically writes one reasoned `deduction` row for each retained amount
+  and one `final_return` for the exact remainder, so the held balance reaches
+  zero without a mutable reconciliation record.
+- These generated movements share a `deposit_closing_id` (stored as
+  `deposit_transactions.closing_id`). `deposit_closings` is intentionally a
+  stable future target for handover and settlement documents; this milestone
+  does not introduce a document domain or file storage.
+
 ## Testing and validation
 
 - Add tests for new behavior. Prefer a real PostgreSQL instance
