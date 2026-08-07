@@ -8,6 +8,7 @@ pub mod auth;
 pub mod config;
 pub mod deposits;
 pub mod error;
+pub mod monthly_obligations;
 pub mod people;
 pub mod properties;
 pub mod rate_limit;
@@ -30,6 +31,7 @@ use tracing::Level;
 
 use auth::routes as auth_routes;
 use deposits::routes as deposit_routes;
+use monthly_obligations::routes as monthly_obligations_routes;
 use people::routes as people_routes;
 use properties::routes as properties_routes;
 use rate_limit::AuthGovernorConfig;
@@ -161,6 +163,18 @@ pub fn build_router(state: AppState, auth_governor_config: Arc<AuthGovernorConfi
             post(recurring_charges_routes::end_recurring_charge),
         );
 
+    // Monthly obligations (Phase 2, PR 2.4) — calculation-only, on-demand
+    // generation; see `monthly_obligations`'s module doc comment.
+    let monthly_obligations_router = Router::new()
+        .route(
+            "/rental-contracts/:contract_id/obligations",
+            get(monthly_obligations_routes::list_monthly_obligations),
+        )
+        .route(
+            "/rental-contracts/:contract_id/obligations/generate",
+            post(monthly_obligations_routes::generate_monthly_obligations),
+        );
+
     Router::new()
         .route("/health", get(routes::health))
         .route("/ready", get(routes::ready))
@@ -169,6 +183,7 @@ pub fn build_router(state: AppState, auth_governor_config: Arc<AuthGovernorConfi
         .merge(people_router)
         .merge(rental_contracts_router)
         .merge(recurring_charges_router)
+        .merge(monthly_obligations_router)
         .fallback(routes::not_found)
         .with_state(state)
         // Layers are applied outermost-last: `SetRequestIdLayer` must see

@@ -188,14 +188,33 @@ was split into smaller implementation units.
 - Out of scope, as planned: monthly obligation rows and payments — both
   later, focused PRs.
 
-### PR 2.4 — Monthly obligation engine
+### PR 2.4 — Monthly obligation engine (done)
 
-- Add monthly obligation records or deterministic materialization rules from
-  effective recurring charges.
-- Define partial first/last month behavior and due-day behavior for short months.
-- Make generation idempotent and safe under concurrent execution.
-- Add calculation and integration tests.
-- Out of scope: obligation UI, payment allocation, and settlements.
+- Added `domain::monthly_obligation` (`generate_obligations_for_period`, a
+  pure function over a contract's own bounds and its recurring charge
+  versions) and the `monthly_obligations` migration/`db::monthly_obligations`
+  repository, plus the HTTP API nested under a contract
+  (`/rental-contracts/:contract_id/obligations`, `.../obligations/generate`).
+- Decided and documented the three calendar behaviors the `recurring_charges`
+  migration deferred: a charge's period is bounded by the contract's own
+  effective occupied window (mirroring `rental_contracts_no_overlapping_
+  occupancy`'s `CASE` expression); partial months are prorated by calendar
+  days relative to the full month, round-half-up, in integer minor units;
+  a `due_day` of 29-31 clamps to a short month's actual last day — see
+  `CLAUDE.md`'s "Recurring charges" section and `domain::monthly_obligation`'s
+  module doc comment.
+- Decided that the contractual-rent fallback (deferred since PR 2.1) applies
+  per uncovered gap within a month, not per month — a `rent`-category charge
+  covering only part of a month still leaves the rest billed at the
+  contract's own `monthly_rent_amount_minor`, computed by
+  `rent_coverage_gaps`.
+- `generate_for_period` is idempotent (a delete-then-insert transaction per
+  `(contract_id, period_start)`) and safe under concurrent execution (the
+  contract row is locked `FOR UPDATE`, serializing concurrent generation
+  calls and blocking any concurrent recurring-charge create/supersede/end on
+  it) — verified with a real-PostgreSQL concurrency test.
+- Out of scope, as planned: obligation UI, payment allocation, and
+  settlements — all later, focused PRs.
 
 ### PR 2.5 — Obligation timeline and adjustments
 
@@ -662,9 +681,10 @@ cannot execute raw HTML or raw Typst.
 
 ## Immediate execution order
 
-1. Continue Phase 2 with PR 2.4 — the monthly obligation engine (PR 2.1 —
-   charge category and recurring-charge domain, PR 2.2 — recurring-charge
-   CRUD, and PR 2.3 — contract charge management UI — are done).
+1. Continue Phase 2 with PR 2.5 — the obligation timeline and adjustments UI
+   (PR 2.1 — charge category and recurring-charge domain, PR 2.2 —
+   recurring-charge CRUD, PR 2.3 — contract charge management UI, and PR 2.4
+   — the monthly obligation engine — are done).
 2. Continue through the numbered PRs in order unless priorities or domain
    assumptions change.
 3. Update this roadmap whenever an item is completed, combined with a tightly
