@@ -231,3 +231,102 @@ async fn deposit_endpoints_hide_foreign_contracts_and_reject_cancelled_ones() {
         "contract_cancelled"
     );
 }
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn closing_an_ended_contract_records_reasoned_deductions_and_returns_exactly_the_remainder() {
+    let (app, state) = app().await;
+    let (workspace_id, token) = workspace_and_token(&state).await;
+    let contract_id = contract(&state, workspace_id).await;
+    sqlx::query("UPDATE rental_contracts SET ends_on = '2026-01-31' WHERE id = $1")
+        .bind(contract_id)
+        .execute(&state.db_pool)
+        .await
+        .unwrap();
+    let transactions_uri = format!("/rental-contracts/{contract_id}/deposit-transactions");
+    let close_uri = format!("/rental-contracts/{contract_id}/deposit-close");
+
+    let receipt = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            transactions_uri.clone(),
+            &token,
+            Some(json!({
+                "kind": "receipt", "amountMinor": 2_900_000, "occurredOn": "2026-01-02",
+                "reason": null, "reversesTransactionId": null,
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(receipt.status(), StatusCode::CREATED);
+
+    let excessive_return = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            transactions_uri.clone(),
+            &token,
+            Some(json!({
+                "kind": "final_return", "amountMinor": 2_900_001, "occurredOn": "2026-02-01",
+                "reason": null, "reversesTransactionId": null,
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(excessive_return.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        json_body(excessive_return).await["error"]["code"],
+        "deposit_return_exceeds_held"
+    );
+
+    let closing = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            close_uri.clone(),
+            &token,
+            Some(json!({
+                "occurredOn": "2026-02-01",
+                "deductions": [
+                    { "amountMinor": 500_000, "reason": "Repair to kitchen door" },
+                    { "amountMinor": 200_000, "reason": "Outstanding keys" }
+                ],
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(closing.status(), StatusCode::CREATED);
+    let closing = json_body(closing).await;
+    assert_eq!(closing["heldAmountBeforeMinor"], 2_900_000);
+    assert_eq!(closing["deductedAmountMinor"], 700_000);
+    assert_eq!(closing["returnedAmountMinor"], 2_200_000);
+    assert_eq!(closing["transactions"].as_array().unwrap().len(), 3);
+    assert!(closing["transactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|row| row["closingId"] == closing["id"]));
+
+    let ledger = app
+        .clone()
+        .oneshot(request("GET", transactions_uri, &token, None))
+        .await
+        .unwrap();
+    assert_eq!(json_body(ledger).await["heldAmountMinor"], 0);
+
+    let repeated_close = app
+        .oneshot(request(
+            "POST",
+            close_uri,
+            &token,
+            Some(json!({ "occurredOn": "2026-02-01", "deductions": [] })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(repeated_close.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        json_body(repeated_close).await["error"]["code"],
+        "deposit_closing_not_available"
+    );
+}

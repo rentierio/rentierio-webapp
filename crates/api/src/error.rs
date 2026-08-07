@@ -128,6 +128,14 @@ pub enum ApiError {
     /// A reversal was requested for a reversal row, which would make the
     /// accounting history ambiguous.
     InvalidDepositReversal,
+    /// A manual return cannot remove more money than this contract's deposit
+    /// ledger currently holds.
+    DepositReturnExceedsHeld,
+    /// The guided deposit closing is only available for an ended contract
+    /// with a positive held balance.
+    DepositClosingNotAvailable,
+    /// The proposed closing deductions exceed the money currently held.
+    DepositDeductionsExceedHeld,
 }
 
 impl ApiError {
@@ -162,7 +170,10 @@ impl ApiError {
             | ApiError::InvalidRecurringChargeTransition
             | ApiError::ContractCancelled
             | ApiError::DepositTransactionAlreadyReversed
-            | ApiError::InvalidDepositReversal => StatusCode::CONFLICT,
+            | ApiError::InvalidDepositReversal
+            | ApiError::DepositReturnExceedsHeld
+            | ApiError::DepositClosingNotAvailable
+            | ApiError::DepositDeductionsExceedHeld => StatusCode::CONFLICT,
         }
     }
 
@@ -200,6 +211,9 @@ impl ApiError {
             ApiError::DepositTransactionNotFound => "deposit_transaction_not_found",
             ApiError::DepositTransactionAlreadyReversed => "deposit_transaction_already_reversed",
             ApiError::InvalidDepositReversal => "invalid_deposit_reversal",
+            ApiError::DepositReturnExceedsHeld => "deposit_return_exceeds_held",
+            ApiError::DepositClosingNotAvailable => "deposit_closing_not_available",
+            ApiError::DepositDeductionsExceedHeld => "deposit_deductions_exceed_held",
         }
     }
 
@@ -262,6 +276,15 @@ impl ApiError {
             }
             ApiError::InvalidDepositReversal => {
                 "A reversal cannot reverse another reversal."
+            }
+            ApiError::DepositReturnExceedsHeld => {
+                "The return amount cannot exceed the deposit currently held."
+            }
+            ApiError::DepositClosingNotAvailable => {
+                "This deposit can only be closed after the contract ends and while money is held."
+            }
+            ApiError::DepositDeductionsExceedHeld => {
+                "The closing deductions cannot exceed the deposit currently held."
             }
         }
     }
