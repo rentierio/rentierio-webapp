@@ -125,22 +125,19 @@ pub async fn get_ledger(
     ctx: AuthContext,
     AppPath(contract_id): AppPath<Uuid>,
 ) -> Result<Json<DepositLedgerResponse>, ApiError> {
-    let summary = db::deposits::summary_for_contract(&state.db_pool, contract_id, ctx.workspace_id)
+    let ledger = db::deposits::ledger_for_contract(&state.db_pool, contract_id, ctx.workspace_id)
         .await
-        .map_err(|error| db_failure("loading deposit summary", error))?
+        .map_err(|error| db_failure("loading deposit ledger", error))?
         .ok_or(ApiError::ContractNotFound)?;
-    let transactions =
-        db::deposits::list_for_contract(&state.db_pool, contract_id, ctx.workspace_id)
-            .await
-            .map_err(|error| db_failure("listing deposit transactions", error))?
-            .into_iter()
-            .map(DepositTransactionResponse::from)
-            .collect();
 
     Ok(Json(DepositLedgerResponse {
-        required_amount_minor: summary.required_deposit_amount_minor,
-        held_amount_minor: summary.held_amount_minor,
-        currency_code: summary.currency_code,
-        transactions,
+        required_amount_minor: ledger.summary.required_deposit_amount_minor,
+        held_amount_minor: ledger.summary.held_amount_minor,
+        currency_code: ledger.summary.currency_code,
+        transactions: ledger
+            .transactions
+            .into_iter()
+            .map(DepositTransactionResponse::from)
+            .collect(),
     }))
 }

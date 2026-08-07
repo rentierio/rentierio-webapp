@@ -92,6 +92,9 @@ pub enum ApiError {
     /// cancelling an already-terminated contract, or terminating a
     /// cancelled one).
     InvalidContractTransition,
+    /// A future contract cannot be cancelled while its immutable deposit
+    /// ledger still holds money, because cancellation closes that ledger.
+    ContractHasHeldDeposit,
     /// The rental contract's party list is structurally invalid: no
     /// parties, no primary contact, more than one primary contact, or the
     /// same person referenced more than once. Carries field-level detail
@@ -154,6 +157,7 @@ impl ApiError {
             | ApiError::PropertyHasCurrentOrFutureContract
             | ApiError::PersonHasCurrentOrFutureContract
             | ApiError::InvalidContractTransition
+            | ApiError::ContractHasHeldDeposit
             | ApiError::RecurringChargePeriodConflict
             | ApiError::InvalidRecurringChargeTransition
             | ApiError::ContractCancelled
@@ -187,6 +191,7 @@ impl ApiError {
             }
             ApiError::PersonHasCurrentOrFutureContract => "person_has_current_or_future_contract",
             ApiError::InvalidContractTransition => "invalid_contract_transition",
+            ApiError::ContractHasHeldDeposit => "contract_has_held_deposit",
             ApiError::InvalidContractParties(_) => "invalid_contract_parties",
             ApiError::RecurringChargeNotFound => "recurring_charge_not_found",
             ApiError::RecurringChargePeriodConflict => "recurring_charge_period_conflict",
@@ -236,6 +241,9 @@ impl ApiError {
             }
             ApiError::InvalidContractTransition => {
                 "This action is not valid for the contract's current status."
+            }
+            ApiError::ContractHasHeldDeposit => {
+                "The contract has money held as a deposit and cannot be cancelled."
             }
             ApiError::InvalidContractParties(_) => "The contract's tenant list is invalid.",
             ApiError::RecurringChargeNotFound => "The requested recurring charge was not found.",

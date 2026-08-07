@@ -29,6 +29,14 @@ pub struct DepositSummary {
     pub held_amount_minor: i64,
 }
 
+/// The ledger is read from one repeatable-read snapshot so its list and
+/// balance can never describe different points in time.
+#[derive(Debug, Clone)]
+pub struct DepositLedger {
+    pub summary: DepositSummary,
+    pub transactions: Vec<DepositTransactionRecord>,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum CreateDepositTransactionError {
     #[error("rental contract not found")]
@@ -169,5 +177,60 @@ pub async fn summary_for_contract(
     .bind(contract_id)
     .bind(workspace_id)
     .fetch_optional(pool)
+    .await
+}
+
+/// Loads the complete ledger from a single read-only snapshot. Writers lock
+/// the parent contract before adding a movement, but a plain pair of SELECTs
+/// can still otherwise observe a movement in only one half of the response.
+pub async fn ledger_for_contract(
+    pool: &PgPool,
+    contract_id: Uuid,
+    workspace_id: Uuid,
+) -> Result<Option<DepositLedger>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+
+    let summary = summary_for_contract_in_transaction(&mut tx, contract_id, workspace_id).await?;
+    let Some(summary) = summary else {
+        tx.commit().await?;
+        return Ok(None);
+    };
+    let transactions = list_for_contract_in_transaction(&mut tx, contract_id, workspace_id).await?;
+
+    tx.commit().await?;
+    Ok(Some(DepositLedger {
+        summary,
+        transactions,
+    }))
+}
+
+async fn list_for_contract_in_transaction(
+    tx: &mut Transaction<'_, Postgres>,
+    contract_id: Uuid,
+    workspace_id: Uuid,
+) -> Result<Vec<DepositTransactionRecord>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT id, workspace_id, contract_id, kind, amount_minor, currency_code,\n                occurred_on, reverses_transaction_id, reason, created_at\n         FROM deposit_transactions\n         WHERE contract_id = $1 AND workspace_id = $2\n         ORDER BY occurred_on ASC, created_at ASC, id ASC",
+    )
+    .bind(contract_id)
+    .bind(workspace_id)
+    .fetch_all(&mut **tx)
+    .await
+}
+
+async fn summary_for_contract_in_transaction(
+    tx: &mut Transaction<'_, Postgres>,
+    contract_id: Uuid,
+    workspace_id: Uuid,
+) -> Result<Option<DepositSummary>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT rc.currency_code, rc.required_deposit_amount_minor,\n                COALESCE((SELECT SUM(dt.amount_minor) FROM deposit_transactions dt\n                          WHERE dt.contract_id = rc.id AND dt.workspace_id = rc.workspace_id), 0)::BIGINT\n                    AS held_amount_minor\n         FROM rental_contracts rc WHERE rc.id = $1 AND rc.workspace_id = $2",
+    )
+    .bind(contract_id)
+    .bind(workspace_id)
+    .fetch_optional(&mut **tx)
     .await
 }

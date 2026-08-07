@@ -620,6 +620,13 @@ pub async fn update_contract(
                 db::rental_contracts::UpdateContractError::PeriodConflict => {
                     ApiError::ContractPeriodConflict
                 }
+                db::rental_contracts::UpdateContractError::CurrencyLockedByDepositLedger => {
+                    ApiError::ValidationFailed(vec![FieldError::new(
+                        "currencyCode",
+                        "immutable_after_deposit",
+                        "currencyCode cannot be changed after a deposit movement exists.",
+                    )])
+                }
                 db::rental_contracts::UpdateContractError::Database(err) => {
                     map_db_error("updating rental contract", err)
                 }
@@ -666,6 +673,9 @@ pub async fn cancel_contract(
         .map_err(|err| match err {
             db::rental_contracts::CancelContractError::InvalidTransition => {
                 ApiError::InvalidContractTransition
+            }
+            db::rental_contracts::CancelContractError::DepositBalanceNotCleared => {
+                ApiError::ContractHasHeldDeposit
             }
             db::rental_contracts::CancelContractError::Database(err) => {
                 map_db_error("cancelling rental contract", err)
