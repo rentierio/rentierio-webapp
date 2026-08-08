@@ -588,7 +588,9 @@ test.describe("rental contracts", () => {
     // itself (old amount struck through, new amount, "změna od" qualifier)
     // rather than a separate history entry — it isn't "Aktuální" yet.
     await expect(waterRow.getByText(/změna od/)).toBeVisible();
-    await expect(waterRow.getByText("650,00 Kč")).toBeVisible();
+    // The struck-through old amount omits the currency (formatMoneyWithoutCurrency)
+    // since the new amount right next to it already carries "Kč" for the pair.
+    await expect(waterRow.getByText("650,00", { exact: true })).toBeVisible();
     await expect(waterRow.getByText("700,00 Kč")).toBeVisible();
 
     // End the fixed (waste) charge with no replacement.
