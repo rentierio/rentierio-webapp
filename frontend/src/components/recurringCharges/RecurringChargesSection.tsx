@@ -9,7 +9,6 @@ import { useRecurringCharges } from "@/api/useRecurringCharges";
 import { useSupersedeRecurringCharge } from "@/api/useSupersedeRecurringCharge";
 import { Alert } from "@/components/ui/Alert";
 import { buttonClasses } from "@/components/ui/buttonVariants";
-import { Card } from "@/components/ui/Card";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { CreateRecurringChargeDialog } from "@/components/recurringCharges/CreateRecurringChargeDialog";
 import { EndRecurringChargeDialog } from "@/components/recurringCharges/EndRecurringChargeDialog";
@@ -276,7 +275,16 @@ export function RecurringChargesSection({ contract }: { contract: ContractSummar
           description="Přidejte nájemné nebo služby, které si tento nájemce platí."
         />
       ) : (
-        <Card className="overflow-x-auto p-0">
+        // A plain div here, not `Card`: Tailwind gives `.p-6` (Card's own
+        // default) and a `p-0` override equal specificity, and `.p-6`
+        // happens to be generated later in the compiled stylesheet, so
+        // `className="p-0"` never actually wins the cascade — the table
+        // would render with an unwanted 24px whitespace border on every
+        // side. `overflow-hidden` on the outer element clips the header's
+        // rounded corners; `overflow-x-auto` lives on the inner scrolling
+        // wrapper instead, so the two don't fight each other.
+        <div className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
+          <div className="overflow-x-auto">
           <div role="table" aria-label="Aktuální poplatky" className="min-w-[640px]">
             <div
               role="row"
@@ -367,10 +375,13 @@ export function RecurringChargesSection({ contract }: { contract: ContractSummar
               <span role="cell" />
             </div>
           </div>
-        </Card>
+          </div>
+        </div>
       )}
 
-      <Card className="flex flex-col gap-0 p-0">
+      {/* Same reasoning as the table above for using a plain div instead
+          of `Card className="... p-0"`. */}
+      <div className="flex flex-col gap-0 overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-5 py-3">
           <h3 className="text-[15px] font-semibold text-slate-900">Historie změn</h3>
           <p className="text-[13px] text-slate-500">Změna platí vždy od začátku zúčtovacího období.</p>
@@ -380,7 +391,7 @@ export function RecurringChargesSection({ contract }: { contract: ContractSummar
             <ChangeLogEntryRow key={entry.effectiveFrom} entry={entry} currencyCode={contract.currencyCode} />
           ))}
         </div>
-      </Card>
+      </div>
 
       <CreateRecurringChargeDialog
         key={createDialogKey}
