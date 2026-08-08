@@ -210,6 +210,28 @@ just its initial implementation:
   itself already on or after the contract's `startsOn`). The *upper*
   bound (the contract's `endsOn`/`terminatedOn`) is deliberately left
   unbounded for now — see `.agents/roadmap.md`'s PR 2.4.
+- **Billing periods: a charge's rate never changes partway through a
+  period.** A billing period is one calendar month, starting on the same
+  day-of-month as the contract's own `starts_on` (clamped to a shorter
+  month's last day, exactly the same clamping
+  `monthly_obligation::clamp_due_day` already does for `due_day`, just
+  anchored to the contract's start day instead —
+  `domain::recurring_charge::period_start_in_month`/`is_period_start`).
+  Every new write enforces this: `valid_from` must be a period start
+  (`validate_valid_from_is_period_start`) and `valid_to`, when set, must be
+  a period end — the day before the next period's start
+  (`validate_valid_to_is_period_end`) — checked on `create` (both fields),
+  `supersede` (both, on the new version), and `end` (`ending_valid_to`
+  only). **Existing rows written before this rule existed are deliberately
+  left as-is** — no migration, no backfill; the UI just displays whatever
+  date they actually have. The frontend mirrors this in
+  `lib/billingPeriods.ts` (`isPeriodStart`/`periodEndFor`/
+  `periodStartContaining`/`nextPeriodStart`/`periodStartsFrom`) — kept in
+  sync with the domain functions if either changes — and the create/
+  supersede/end dialogs offer a `<select>` of period options instead of a
+  free date, so a user cannot even attempt a misaligned date through the
+  UI (the equivalent server-side rejection codes, `not_period_start`/
+  `not_period_end`, exist as defense-in-depth for any other path).
 - The contract-level charge management UI
   (`frontend/src/components/recurringCharges/`, wired into the Poplatky tab
   as `ContractChargesTab`/`RecurringChargesSection`, and summarized
@@ -218,14 +240,33 @@ just its initial implementation:
   the contract's own (`validate_charge_currency_matches_contract` leaves no
   other valid choice), so the frontend sends it automatically instead of
   asking the user to pick a value that could only ever be wrong. The
-  "currently effective" total (split into fixed vs settleable, by
-  `participatesInSettlement`) is computed client-side by
-  `lib/chargeTotals.ts`'s `computeCurrentChargeTotals`, shared by both of
-  those surfaces and the contract header so they can't disagree; it in turn
-  uses `chargeCategoryOptions.ts`'s `resolveChargeGroupDisplay`, built on
-  `lib/date.ts`'s `isEffectiveOnDate`, the frontend mirror of
-  `domain::recurring_charge::is_effective_on` — keep the two in sync if
-  either changes.
+  Poplatky tab's own current-charges table shows one row per charge
+  definition (via `chargeCategoryOptions.ts`'s `groupChargesByDefinition`/
+  `resolveChargeGroupDisplay`, excluding a fully-ended definition with no
+  successor entirely) with plain text-link actions, and a single merged
+  **"Historie změn" change log** (`lib/chargeChangeLog.ts`'s
+  `buildChargeChangeLog`) replaces what used to be a per-charge "Zobrazit
+  historii" disclosure — one entry per billing period in which *any*
+  charge changed, newest first, the oldest always being the contract's own
+  "Zahájení nájmu". A log entry's own total is computed strictly as of that
+  entry's date (`chargeChangeLog.ts`'s `computeChargeTotalMinorOnDate`) —
+  deliberately **not** the same as `lib/chargeTotals.ts`'s
+  `computeCurrentChargeTotals`, which always prefers a definition's *open*
+  version regardless of the probed date (so today's header/summary can
+  already show a scheduled-but-not-yet-effective replacement as "the
+  current figure"); reusing that "today" semantics for a historical log
+  entry would silently show the wrong version. The "currently effective"
+  total (split into fixed vs settleable, by `participatesInSettlement`)
+  shown by the contract header, `ChargesSummaryCard`, and the Poplatky
+  table's own footer is still `computeCurrentChargeTotals`, shared by all
+  three so they can't disagree; it in turn uses
+  `resolveChargeGroupDisplay`, built on `lib/date.ts`'s `isEffectiveOnDate`,
+  the frontend mirror of `domain::recurring_charge::is_effective_on` — keep
+  the two in sync if either changes. The Poplatky tab's own header caption
+  ("Platné od …") intentionally uses the change log's strict total instead,
+  so it can legitimately show a different figure than the table's footer
+  for the few periods where a future change is already scheduled — the log
+  in between explains why.
 ## Monthly obligations
 
 The fourth tenant-management domain slice (`.agents/roadmap.md`'s Phase
