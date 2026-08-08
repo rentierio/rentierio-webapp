@@ -35,9 +35,9 @@ export function parseMoneyToMinor(input: string): number | null {
  * decimal string (e.g. `145000` -> `"1450,00"`, `-50` -> `"-0,50"`) for
  * display and for pre-filling an edit form — the inverse of
  * `parseMoneyToMinor`. Every amount `parseMoneyToMinor` itself produces is
- * non-negative, but a *computed* total (e.g. a month's obligations netted
- * against its adjustments — see `lib/obligationTotals.ts`) can legitimately
- * go negative, so the sign is handled explicitly here rather than assuming
+ * non-negative, but a *computed* amount (e.g. a deposit transaction's own
+ * signed `balanceEffectMinor`) can legitimately go negative, so the sign is
+ * handled explicitly here rather than assuming
  * it away: `Math.trunc(-0.5)` is `-0`, which would otherwise silently drop
  * the sign for any negative amount under one major unit.
  */

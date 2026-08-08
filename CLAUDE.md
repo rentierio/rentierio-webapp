@@ -403,25 +403,23 @@ its initial implementation:
   after it ends, and an adjustment is never priced against a coverage
   window that an unbounded upper end could cause to double-count or omit
   days from.
-- **"Expected totals by month" and "as of a selected date" are computed
-  entirely client-side** (`frontend/src/lib/obligationTotals.ts`'s
-  `computeMonthlyTotals`/`computeTotalAsOfDate`), combining the
-  monthly-obligations list (PR 2.4) and the adjustments list (PR 2.5)
-  the contract detail page already fetches — there is no backend
-  aggregation endpoint, and none should be added for this without a
-  concrete need this client-side computation can't meet. This follows
-  `.agents/architecture.md`'s "small system, boring architecture"
-  principle: a sum over two already-small, already-fetched lists doesn't
-  justify a new API surface. A "by month" row's total combines every
-  generated obligation for that `periodStart` with every adjustment whose
-  `effectiveOn` falls in that calendar month (a debit adds, a credit
-  subtracts); an "as of date" total instead counts every obligation whose
-  `dueOn` and every adjustment whose `effectiveOn` falls on or before the
-  chosen date. A month nobody has generated obligations for yet
-  contributes nothing to either — this reflects what has actually been
-  computed, not a promise about what a contract will eventually owe (the
-  same on-demand-only philosophy `domain::monthly_obligation` itself
-  follows).
+- **The "expected totals by month"/"as of a selected date" UI (once built
+  in PR 2.5 as `ObligationTimelineSection`, combining the monthly-
+  obligations list with the adjustments list into a client-side rollup)
+  was removed** in the contract-detail redesign (`.agents/roadmap.md`) at
+  the landlord's explicit direction: a manual "Vygenerovat" action for
+  something that should just happen on its own read as broken UX, and
+  there is no real automatic/background replacement yet. The Poplatky tab
+  now only shows the currently effective charges' own total (the
+  recurring-charges table's footer) and the standalone one-off-adjustments
+  list below it — nothing combines the two into a projected monthly
+  figure right now. `domain::monthly_obligation` and its
+  `POST .../obligations/generate` endpoint are unchanged and still
+  on-demand-only (no scheduled job); they simply have no frontend caller
+  at the moment. Do not resurrect the old manual-generate button as the
+  fix for this gap — a real solution needs actual automatic generation
+  (e.g. triggered by a payment being recorded, once Phase 3 exists), not
+  a friendlier button.
 - Out of scope for this slice, do not build speculatively: payment
   allocation and settlements, and recording incoming payments against an
   adjustment or obligation. These land in later, focused PRs — see

@@ -521,13 +521,12 @@ worth knowing when touching this code:
   record shortly after it ends, and (unlike a monthly obligation's charge
   period) an adjustment isn't priced against a coverage window that could
   double-count or omit days from bounding it.
-- **"Expected totals by month" and "as of a selected date" are computed
-  entirely client-side** (`frontend/src/lib/obligationTotals.ts`), from
-  the monthly-obligations list (PR 2.4) and the adjustments list (PR 2.5)
-  the contract detail page already fetches — there is no backend
-  aggregation endpoint for this. Consistent with this codebase's "small
-  system, boring architecture" principle: a sum over two already-small,
-  already-fetched lists doesn't earn a new API surface.
+- **The "expected totals by month"/"as of a selected date" UI was removed**
+  in the contract-detail redesign — it required a manual "Vygenerovat"
+  action to populate monthly obligations before it could total anything,
+  which the landlord rejected as broken UX. See CLAUDE.md's "One-off
+  adjustments" section for the current state and what a real fix needs
+  (automatic generation, not just a friendlier button).
 
 ## What not to build yet
 

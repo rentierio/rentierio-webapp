@@ -69,9 +69,9 @@ describe("formatMinorAsMoney", () => {
     expect(formatMinorAsMoney(minor as number)).toBe("1234,56");
   });
 
-  // A computed total (e.g. a month's obligations netted against its
-  // adjustments — see `lib/obligationTotals.ts`) can legitimately be
-  // negative, unlike every amount `parseMoneyToMinor` itself produces.
+  // A computed amount (e.g. a deposit transaction's own signed
+  // `balanceEffectMinor`) can legitimately be negative, unlike every amount
+  // `parseMoneyToMinor` itself produces.
   it("preserves the sign for a negative amount under one major unit", () => {
     expect(formatMinorAsMoney(-50)).toBe("-0,50");
   });

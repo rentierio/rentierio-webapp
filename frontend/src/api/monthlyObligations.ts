@@ -1,5 +1,3 @@
-import type { AuthenticatedFetch } from "@/api/http";
-import { requestJson } from "@/api/http";
 import type { ChargeCategory } from "@/api/recurringCharges";
 
 export interface MonthlyObligationSummary {
@@ -20,28 +18,15 @@ export interface MonthlyObligationSummary {
   updatedAt: string;
 }
 
+// No frontend UI currently generates or lists monthly obligations (the
+// manual "Vygenerovat" flow was removed — see git history for
+// `ObligationTimelineSection.tsx` — pending a real automatic replacement).
+// `monthlyObligationKeys` stays because contract/charge mutations that the
+// backend already invalidates obligations for (cancel, terminate, update,
+// and recurring-charge create/supersede/end) still need to invalidate this
+// query key so a future obligations UI never reads stale cached rows.
 export const monthlyObligationKeys = {
   all: ["monthlyObligations"] as const,
   forContract: (contractId: string) =>
     [...monthlyObligationKeys.all, "contract", contractId] as const,
 };
-
-export function fetchMonthlyObligations(
-  fetcher: AuthenticatedFetch,
-  contractId: string,
-  signal?: AbortSignal,
-): Promise<{ obligations: MonthlyObligationSummary[] }> {
-  return requestJson(fetcher, `/rental-contracts/${contractId}/obligations`, { signal });
-}
-
-/** `period` is the first day of a calendar month, e.g. `"2027-03-01"`. */
-export function generateMonthlyObligations(
-  fetcher: AuthenticatedFetch,
-  contractId: string,
-  period: string,
-): Promise<{ obligations: MonthlyObligationSummary[] }> {
-  return requestJson(fetcher, `/rental-contracts/${contractId}/obligations/generate`, {
-    method: "POST",
-    body: JSON.stringify({ period }),
-  });
-}
