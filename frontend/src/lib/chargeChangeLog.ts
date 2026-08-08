@@ -1,0 +1,159 @@
+import type { ChargeCategory, RecurringChargeSummary } from "@/api/recurringCharges";
+import type { ContractSummary } from "@/api/rentalContracts";
+import { groupChargesByDefinition } from "@/components/recurringCharges/chargeCategoryOptions";
+import { addDaysToIsoDate, isEffectiveOnDate } from "@/lib/date";
+
+export interface ChargeChangeLogChange {
+  category: ChargeCategory;
+  customLabel: string | null;
+  kind: "new" | "changed" | "ended";
+  /** `null` for `kind: "new"` — there is no predecessor to show. */
+  oldAmountMinor: number | null;
+  /** `null` for `kind: "ended"` — there is no new amount, the charge simply
+   * stops applying. */
+  newAmountMinor: number | null;
+  /** The classification of whichever version is still current after this
+   * entry (`kind: "new"`/`"changed"`) or, for `kind: "ended"`, of the
+   * version that just stopped applying. */
+  participatesInSettlement: boolean;
+}
+
+export interface ChargeChangeLogEntry {
+  effectiveFrom: string;
+  isInception: boolean;
+  /** Only set when `isInception` — the number of charge versions already in
+   * place at the contract's own start. `changes` is empty for this entry;
+   * a tenancy's first day is a single summary line, not a list of "new"
+   * events for every charge that happened to start then. */
+  chargeCountAtInception: number | null;
+  changes: ChargeChangeLogChange[];
+  /** The total effective strictly on `effectiveFrom` — see
+   * `computeChargeTotalMinorOnDate`'s own doc comment for why this can't
+   * reuse `chargeTotals.ts`'s `computeCurrentChargeTotals`. */
+  totalMinor: number;
+}
+
+/** The total of every charge effective strictly on `date` (falling back to
+ * `contract.monthlyRentAmountMinor` when no `rent`-category charge is
+ * effective then — the same contractual-rent-fallback rule
+ * `chargeTotals.ts`'s `computeCurrentChargeTotals` applies for "today").
+ * Deliberately independent of `computeCurrentChargeTotals`: that function
+ * always prefers a charge definition's *open* version regardless of the
+ * probed date (so today's header can show a not-yet-effective replacement
+ * as "the current figure") — correct for "today", but wrong for evaluating
+ * what was actually true on a specific past (or future) log entry's own
+ * date, which this function instead computes strictly via
+ * `isEffectiveOnDate`. */
+export function computeChargeTotalMinorOnDate(
+  contract: ContractSummary,
+  charges: RecurringChargeSummary[],
+  date: string,
+): number {
+  const groups = groupChargesByDefinition(charges);
+  let total = 0;
+  let rentEffective = false;
+  for (const group of groups) {
+    const version = group.versions.find((candidate) =>
+      isEffectiveOnDate(candidate.validFrom, candidate.validTo, date),
+    );
+    if (!version) {
+      continue;
+    }
+    if (group.category === "rent") {
+      rentEffective = true;
+    }
+    total += version.amountMinor;
+  }
+  if (!rentEffective) {
+    total += contract.monthlyRentAmountMinor;
+  }
+  return total;
+}
+
+/** Merges every recurring charge's version history for `contract` into one
+ * change log, newest first — replaces the old per-charge "Zobrazit
+ * historii" disclosures with a single, period-based timeline. The oldest
+ * entry is always the contract's own `startsOn` ("Zahájení nájmu"),
+ * regardless of whether any charge happens to start exactly then. */
+export function buildChargeChangeLog(
+  contract: ContractSummary,
+  charges: RecurringChargeSummary[],
+): ChargeChangeLogEntry[] {
+  const groups = groupChargesByDefinition(charges).map((group) => ({
+    ...group,
+    versions: [...group.versions].sort((a, b) => (a.validFrom < b.validFrom ? -1 : a.validFrom > b.validFrom ? 1 : 0)),
+  }));
+
+  const entriesByDate = new Map<string, ChargeChangeLogChange[]>();
+  const addChange = (date: string, change: ChargeChangeLogChange) => {
+    const existing = entriesByDate.get(date);
+    if (existing) {
+      existing.push(change);
+    } else {
+      entriesByDate.set(date, [change]);
+    }
+  };
+
+  let chargeCountAtInception = 0;
+
+  for (const group of groups) {
+    for (const version of group.versions) {
+      if (version.validFrom === contract.startsOn) {
+        chargeCountAtInception += 1;
+        continue;
+      }
+      const previousDay = addDaysToIsoDate(version.validFrom, -1);
+      const priorVersion = group.versions.find((candidate) =>
+        isEffectiveOnDate(candidate.validFrom, candidate.validTo, previousDay),
+      );
+      addChange(version.validFrom, {
+        category: group.category,
+        customLabel: group.customLabel,
+        kind: priorVersion ? "changed" : "new",
+        oldAmountMinor: priorVersion ? priorVersion.amountMinor : null,
+        newAmountMinor: version.amountMinor,
+        participatesInSettlement: version.participatesInSettlement,
+      });
+    }
+
+    for (const version of group.versions) {
+      if (version.validTo === null) {
+        continue;
+      }
+      const endDate = addDaysToIsoDate(version.validTo, 1);
+      const successor = group.versions.find((candidate) => candidate.validFrom === endDate);
+      if (successor) {
+        // Already represented as a "changed" event at `endDate` above.
+        continue;
+      }
+      addChange(endDate, {
+        category: group.category,
+        customLabel: group.customLabel,
+        kind: "ended",
+        oldAmountMinor: version.amountMinor,
+        newAmountMinor: null,
+        participatesInSettlement: version.participatesInSettlement,
+      });
+    }
+  }
+
+  const entries: ChargeChangeLogEntry[] = Array.from(entriesByDate.entries()).map(
+    ([effectiveFrom, changes]) => ({
+      effectiveFrom,
+      isInception: false,
+      chargeCountAtInception: null,
+      changes,
+      totalMinor: computeChargeTotalMinorOnDate(contract, charges, effectiveFrom),
+    }),
+  );
+
+  entries.push({
+    effectiveFrom: contract.startsOn,
+    isInception: true,
+    chargeCountAtInception,
+    changes: [],
+    totalMinor: computeChargeTotalMinorOnDate(contract, charges, contract.startsOn),
+  });
+
+  return entries.sort((a, b) => (a.effectiveFrom < b.effectiveFrom ? 1 : a.effectiveFrom > b.effectiveFrom ? -1 : 0));
+}
