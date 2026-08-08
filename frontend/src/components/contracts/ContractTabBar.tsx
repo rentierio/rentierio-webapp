@@ -44,7 +44,12 @@ export function ContractTabBar({ tabs }: { tabs: ContractTab[] }) {
             activeOptions={{ exact: true }}
           >
             {tab.label}
-            {tab.count !== undefined ? <span className="ml-1.5 text-slate-400">{tab.count}</span> : null}
+            {/* A zero count renders no badge at all — an empty section
+                needs no "0" hint, and it keeps this tab's accessible name
+                exactly its label instead of a run-on "Poplatky0" once the
+                count loads (nothing separates the two text nodes in the
+                computed name). */}
+            {tab.count ? <span className="ml-1.5 text-slate-400">{tab.count}</span> : null}
           </Link>
         ),
       )}

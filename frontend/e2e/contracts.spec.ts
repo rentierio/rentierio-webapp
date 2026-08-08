@@ -239,7 +239,10 @@ test.describe("rental contracts", () => {
 
     await page.getByRole("button", { name: "Uložit smlouvu" }).click();
     await page.getByRole("heading", { name: "Dům Neurčito · Byt 1" }).waitFor({ timeout: 10_000 });
-    await expect(page.getByText("1. 1. 2027 – neurčito")).toBeVisible();
+    // Shown twice by design — the header's summary line and the terms
+    // card's own "Doba nájmu" field — `.first()` just confirms it renders
+    // at all, not which of the two intentionally-duplicated spots.
+    await expect(page.getByText("1. 1. 2027 – neurčito").first()).toBeVisible();
   });
 
   test("records and reverses a deposit movement through the real ledger API", async ({ page }) => {

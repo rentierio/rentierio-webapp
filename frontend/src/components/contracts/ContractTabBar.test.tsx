@@ -103,6 +103,25 @@ describe("ContractTabBar", () => {
     expect(poplatkyTab).toHaveTextContent("1");
   });
 
+  it("shows no badge at all for a zero count, keeping the tab's name exactly its label", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: { GET: () => jsonResponse(contractSummary()) },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
+        GET: () => jsonResponse({ charges: [] }),
+      },
+    });
+
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+
+    const bar = await tabBar();
+    // A brand-new contract has zero charge definitions — the link's
+    // accessible name must stay exactly "Poplatky" (no "0" badge, and
+    // definitely no run-on "Poplatky0": nothing separates the label and a
+    // rendered count in the computed accessible name).
+    expect(await bar.findByRole("link", { name: "Poplatky" })).toBeInTheDocument();
+  });
+
   it("renders the not-yet-built tabs as non-interactive, unrouted spans", async () => {
     fetchSpy = mockFetchRoutesByMethod({
       ...baseAuthHandlers(),
