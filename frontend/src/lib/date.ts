@@ -49,6 +49,21 @@ export function addDaysToIsoDate(isoDate: string, days: number): string {
   return shifted.toISOString().slice(0, 10);
 }
 
+/**
+ * The number of whole calendar days from `today` until `isoDate` (negative
+ * when `isoDate` is in the past) — built on `Date.UTC` (never the
+ * local-time `Date` constructor), the same reasoning `addDaysToIsoDate`
+ * above already documents, so the count can't shift by a day under a
+ * negative UTC offset.
+ */
+export function daysUntilIsoDate(isoDate: string, today: string): number {
+  const [year, month, day] = isoDate.split("-");
+  const [todayYear, todayMonth, todayDay] = today.split("-");
+  const target = Date.UTC(Number(year), Number(month) - 1, Number(day));
+  const from = Date.UTC(Number(todayYear), Number(todayMonth) - 1, Number(todayDay));
+  return Math.round((target - from) / (24 * 60 * 60 * 1000));
+}
+
 /** Whether `today` falls within `validFrom..=validTo` (inclusive on both
  * ends, `validTo === null` meaning open-ended) — the frontend mirror of
  * `domain::recurring_charge::is_effective_on`. Compares the `YYYY-MM-DD`
