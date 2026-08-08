@@ -88,12 +88,16 @@ export function ContractDetailLayout() {
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="rounded-lg border border-slate-200 bg-white shadow-sm">
+      {/* Flush against `AppLayout`'s own `<main>` padding (p-4 sm:p-6, see
+          layouts/AppLayout.tsx), not a floating rounded card — per the
+          design handoff's own "white, border-b border-slate-200" spec,
+          this block spans edge to edge under the app header. */}
+      <div className="-mx-4 -mt-4 border-b border-slate-200 bg-white sm:-mx-6 sm:-mt-6">
         <p className="px-6 pt-3.5 text-[13px] text-slate-500">
-          <Link to="/app/contracts" className="text-brand-600 hover:text-brand-700">
-            Smlouvy
-          </Link>{" "}
-          ·{" "}
+          {/* Plain text, not a link, per the design handoff — only the
+              property and unit crumbs are links; "Smlouvy" is already one
+              click away via the main nav's own "Smlouvy" item. */}
+          Smlouvy ·{" "}
           <Link
             to="/app/properties/$propertyId"
             params={{ propertyId: contract.propertyId }}

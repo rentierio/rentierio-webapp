@@ -15,7 +15,7 @@ export function AppNavGroups() {
           {APP_PRIMARY_ACTION.label}
         </Link>
       </div>
-      <div className="flex flex-col gap-1 px-4 pb-4">
+      <div className="flex flex-col gap-1 px-4 pb-4 pt-2">
         {APP_NAV_GROUPS.map((group, index) => (
           <div key={group.label ?? `group-${index}`}>
             {group.label ? (

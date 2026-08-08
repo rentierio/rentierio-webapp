@@ -13,7 +13,7 @@ import { formatMoney } from "@/lib/money";
 export function ContractTermsCard({ contract }: { contract: ContractSummary }) {
   return (
     <Card className="flex flex-col gap-0 p-0">
-      <div className="flex items-center justify-between px-6 py-4">
+      <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
         <h2 className="text-[15px] font-semibold text-slate-900">Podmínky smlouvy</h2>
         {contract.status === "confirmed" ? (
           <Link
@@ -25,7 +25,7 @@ export function ContractTermsCard({ contract }: { contract: ContractSummary }) {
           </Link>
         ) : null}
       </div>
-      <div className="grid grid-cols-2 gap-x-6 gap-y-4 px-6 pb-5">
+      <div className="grid grid-cols-1 gap-x-6 gap-y-4 px-6 py-5 sm:grid-cols-2">
         <div>
           <p className="text-sm text-slate-500">Stav smlouvy</p>
           <p className="text-sm text-slate-900">{CONTRACT_STATUS_LABELS[contract.status]}</p>
@@ -63,7 +63,7 @@ export function ContractTermsCard({ contract }: { contract: ContractSummary }) {
           </div>
         ) : null}
         {contract.note ? (
-          <div className="col-span-2">
+          <div className="sm:col-span-2">
             <p className="text-sm text-slate-500">Poznámka</p>
             <p className="text-sm text-slate-900">{contract.note}</p>
           </div>

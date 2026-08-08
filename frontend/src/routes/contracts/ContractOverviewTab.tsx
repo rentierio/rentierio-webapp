@@ -54,11 +54,11 @@ export function ContractOverviewTab() {
           contractId={contract.id}
         />
         <Card className="flex flex-col gap-0 p-0">
-          <div className="px-6 py-4">
+          <div className="border-b border-slate-200 px-6 py-4">
             <h2 className="text-[15px] font-semibold text-slate-900">Nájemníci</h2>
           </div>
-          <div className="px-6 pb-5">
-            <ContractPartiesList parties={contract.parties} />
+          <div className="px-6">
+            <ContractPartiesList parties={contract.parties} variant="compact" />
           </div>
         </Card>
         <PlaceholderSummaryCard
