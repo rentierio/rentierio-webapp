@@ -56,8 +56,23 @@
 //! inserts the new row, inside one transaction; non-overlapping effective
 //! periods per charge definition are additionally enforced by a PostgreSQL
 //! exclusion constraint, not just these application-level checks.
+//!
+//! ## Update PR X: billing periods
+//!
+//! A charge's rate never changes partway through a billing period — one
+//! calendar month, starting on the same day-of-month as the contract's own
+//! `starts_on` (clamped to a shorter month's last day exactly like
+//! [`crate::monthly_obligation`]'s `clamp_due_day` clamps a charge's
+//! `due_day`). Every new `valid_from` must therefore be a period start
+//! ([`validate_valid_from_is_period_start`]), and every new `valid_to`
+//! (whether from `create`'s optional bound or `end`'s `ending_valid_to`)
+//! must be a period end ([`validate_valid_to_is_period_end`]) — checked on
+//! every write (`create`, `supersede`, `end`), never retroactively against
+//! rows written before this rule existed. Existing non-conforming rows are
+//! deliberately left as-is (displayed using whatever date they actually
+//! have) — there is no migration and no backfill for this rule.
 
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use uuid::Uuid;
 
 use crate::rental_contract::{MAX_AMOUNT_MINOR, SUPPORTED_CURRENCY_CODES};
@@ -514,6 +529,84 @@ pub fn validate_new_charge_starts_on_or_after_contract(
     }
 }
 
+/// The billing-period start within `year`/`month` a contract starting on
+/// `contract_starts_on` establishes — the same day-of-month, clamped to a
+/// shorter month's actual last day exactly like
+/// [`crate::monthly_obligation`]'s own `clamp_due_day` clamps a charge's
+/// `due_day`, just anchored to the contract's own start day instead. A
+/// contract starting on the 31st therefore has a period starting on
+/// February's 28th (or 29th), not a rollover into March — the same
+/// short-month behavior `clamp_due_day`'s doc comment already establishes
+/// for due days.
+fn period_start_in_month(contract_starts_on: NaiveDate, year: i32, month: u32) -> NaiveDate {
+    let month_anchor = NaiveDate::from_ymd_opt(year, month, 1)
+        .expect("year/month taken from an existing valid NaiveDate stays in range");
+    let last_day = crate::monthly_obligation::days_in_month(month_anchor) as u32;
+    let day = contract_starts_on.day().min(last_day);
+    NaiveDate::from_ymd_opt(year, month, day).expect("day is clamped within this month's own range")
+}
+
+/// Whether `candidate` is the start of one of `contract_starts_on`'s
+/// billing periods — see the module doc comment's "Update PR X: billing
+/// periods" section. Each calendar month has exactly one such date, so
+/// this reduces to recomputing it for `candidate`'s own month and checking
+/// equality, without needing to walk forward from `contract_starts_on`
+/// itself.
+pub fn is_period_start(contract_starts_on: NaiveDate, candidate: NaiveDate) -> bool {
+    candidate == period_start_in_month(contract_starts_on, candidate.year(), candidate.month())
+}
+
+/// Validate that a new or superseding version's `valid_from` lands exactly
+/// on one of the contract's billing-period boundaries — a charge's rate
+/// never changes partway through a period (see the module doc comment), so
+/// any date that isn't itself a period start can never be a legitimate
+/// `valid_from`. Deliberately does not look at any existing data: rows
+/// written before this rule existed may not satisfy it, and are left alone
+/// (displayed as-is) rather than migrated — this only ever gates a new
+/// write.
+pub fn validate_valid_from_is_period_start(
+    contract_starts_on: NaiveDate,
+    valid_from: NaiveDate,
+) -> Result<(), Vec<FieldError>> {
+    if is_period_start(contract_starts_on, valid_from) {
+        Ok(())
+    } else {
+        Err(vec![FieldError::new(
+            "validFrom",
+            "not_period_start",
+            "validFrom must be the start of a billing period.",
+        )])
+    }
+}
+
+/// Validate that a `valid_to` lands exactly on the end of one of the
+/// contract's billing periods — the day before the next period's start.
+/// Mirrors [`validate_valid_from_is_period_start`] for the closing end of a
+/// charge's coverage (`create`'s optional `valid_to`, or `end`'s
+/// `ending_valid_to`), for the same reason: a rate can't stop applying
+/// partway through a period either.
+pub fn validate_valid_to_is_period_end(
+    contract_starts_on: NaiveDate,
+    valid_to: NaiveDate,
+) -> Result<(), Vec<FieldError>> {
+    // `succ_opt()` only returns `None` at `NaiveDate::MAX`, far beyond any
+    // realistic `valid_to` — treated as "not a period end" rather than
+    // panicking, the same defensive style `supersede`'s own `pred_opt()`
+    // handling in the `db` crate uses for the opposite direction.
+    let is_period_end = valid_to
+        .succ_opt()
+        .is_some_and(|next_day| is_period_start(contract_starts_on, next_day));
+    if is_period_end {
+        Ok(())
+    } else {
+        Err(vec![FieldError::new(
+            "validTo",
+            "not_period_end",
+            "validTo must be the end of a billing period.",
+        )])
+    }
+}
+
 /// Whether a charge version with this `valid_from`/`valid_to` is the
 /// effective one on `on_date` — inclusive on both ends, mirroring
 /// [`crate::rental_contract`]'s inclusive `starts_on..=ends_on` semantics. A
@@ -932,5 +1025,99 @@ mod tests {
         assert!(errors
             .iter()
             .any(|e| e.field == "validFrom" && e.code == "before_contract_start"));
+    }
+
+    // -----------------------------------------------------------------
+    // is_period_start / validate_valid_from_is_period_start /
+    // validate_valid_to_is_period_end
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn a_day_one_anchor_treats_the_first_of_every_month_as_a_period_start() {
+        let starts_on = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+        assert!(is_period_start(
+            starts_on,
+            NaiveDate::from_ymd_opt(2027, 1, 1).unwrap()
+        ));
+        assert!(is_period_start(
+            starts_on,
+            NaiveDate::from_ymd_opt(2027, 7, 1).unwrap()
+        ));
+        assert!(!is_period_start(
+            starts_on,
+            NaiveDate::from_ymd_opt(2027, 7, 2).unwrap()
+        ));
+    }
+
+    #[test]
+    fn a_day_31_anchor_clamps_to_the_last_day_of_a_shorter_month() {
+        let starts_on = NaiveDate::from_ymd_opt(2027, 1, 31).unwrap();
+        // February 2027 (not a leap year) has 28 days.
+        assert!(is_period_start(
+            starts_on,
+            NaiveDate::from_ymd_opt(2027, 2, 28).unwrap()
+        ));
+        assert!(!is_period_start(
+            starts_on,
+            NaiveDate::from_ymd_opt(2027, 2, 27).unwrap()
+        ));
+        // March has 31 days again, back to the anchor day itself.
+        assert!(is_period_start(
+            starts_on,
+            NaiveDate::from_ymd_opt(2027, 3, 31).unwrap()
+        ));
+        // A leap February (2028) has 29 days.
+        assert!(is_period_start(
+            starts_on,
+            NaiveDate::from_ymd_opt(2028, 2, 29).unwrap()
+        ));
+    }
+
+    #[test]
+    fn validate_valid_from_is_period_start_accepts_and_rejects() {
+        let starts_on = NaiveDate::from_ymd_opt(2027, 8, 7).unwrap();
+        assert!(validate_valid_from_is_period_start(
+            starts_on,
+            NaiveDate::from_ymd_opt(2027, 10, 7).unwrap()
+        )
+        .is_ok());
+
+        let errors = validate_valid_from_is_period_start(
+            starts_on,
+            NaiveDate::from_ymd_opt(2027, 10, 8).unwrap(),
+        )
+        .unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "validFrom" && e.code == "not_period_start"));
+    }
+
+    #[test]
+    fn validate_valid_to_is_period_end_accepts_and_rejects() {
+        let starts_on = NaiveDate::from_ymd_opt(2027, 8, 7).unwrap();
+        // The day before the 7th of the next month is a period end.
+        assert!(validate_valid_to_is_period_end(
+            starts_on,
+            NaiveDate::from_ymd_opt(2027, 10, 6).unwrap()
+        )
+        .is_ok());
+
+        let errors = validate_valid_to_is_period_end(
+            starts_on,
+            NaiveDate::from_ymd_opt(2027, 10, 7).unwrap(),
+        )
+        .unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "validTo" && e.code == "not_period_end"));
+    }
+
+    #[test]
+    fn every_period_start_minus_one_day_is_a_period_end_and_vice_versa() {
+        let starts_on = NaiveDate::from_ymd_opt(2027, 1, 31).unwrap();
+        let period_start = NaiveDate::from_ymd_opt(2027, 2, 28).unwrap();
+        let period_end = period_start.pred_opt().unwrap();
+        assert!(validate_valid_to_is_period_end(starts_on, period_end).is_ok());
+        assert!(validate_valid_from_is_period_start(starts_on, period_start).is_ok());
     }
 }
