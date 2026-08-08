@@ -20,6 +20,8 @@ import { ContractHandoverTab } from "@/routes/contracts/ContractHandoverTab";
 import { ContractOverviewTab } from "@/routes/contracts/ContractOverviewTab";
 import { ContractTenantsTab } from "@/routes/contracts/ContractTenantsTab";
 import { ContractsListPage } from "@/routes/contracts/ContractsListPage";
+import type { ContractStateFilter } from "@/routes/contracts/contractsListFilters";
+import { DEFAULT_PAGE_SIZE, PAGE_SIZE_OPTIONS, STATE_FILTER_VALUES } from "@/routes/contracts/contractsListFilters";
 import { NewContractPage } from "@/routes/contracts/NewContractPage";
 import { NewUnitContractPage } from "@/routes/contracts/NewUnitContractPage";
 import { AddPersonPage } from "@/routes/people/AddPersonPage";
@@ -197,9 +199,48 @@ const editPersonRoute = createRoute({
   component: EditPersonPage,
 });
 
+// All fields are optional in the *type* (even though the function below
+// always fills in a concrete value for each) — the same trick
+// `propertyDetailRoute`'s `created?: boolean` above uses, so a plain
+// `<Link to="/app/contracts">` elsewhere in the app (e.g. a "back to list"
+// link that doesn't care about filter state) never has to pass a `search`
+// object at all. Read via `useSearch` in ContractsListPage.tsx, which
+// applies its own `?? default` fallbacks to work with fully-normalized
+// values.
+export interface ContractsListSearch {
+  properties?: string[];
+  states?: ContractStateFilter[];
+  page?: number;
+  pageSize?: number;
+}
+
+// Filter/pagination state lives in the URL (not component state) so a
+// filtered view is shareable and survives a reload — see
+// ContractsListPage.tsx's own doc comment. Anything malformed (a stale
+// bookmark, a hand-edited URL) silently falls back to "no filter"/page 1
+// rather than rejecting navigation.
+function validateContractsListSearch(search: Record<string, unknown>): ContractsListSearch {
+  const properties = Array.isArray(search.properties)
+    ? search.properties.filter((value): value is string => typeof value === "string")
+    : [];
+  const states = Array.isArray(search.states)
+    ? search.states.filter((value): value is ContractStateFilter =>
+        STATE_FILTER_VALUES.includes(value as ContractStateFilter),
+      )
+    : [];
+  const page =
+    typeof search.page === "number" && Number.isInteger(search.page) && search.page >= 1 ? search.page : 1;
+  const pageSize =
+    typeof search.pageSize === "number" && PAGE_SIZE_OPTIONS.includes(search.pageSize as (typeof PAGE_SIZE_OPTIONS)[number])
+      ? search.pageSize
+      : DEFAULT_PAGE_SIZE;
+  return { properties, states, page, pageSize };
+}
+
 const contractsListRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "/contracts",
+  validateSearch: validateContractsListSearch,
   component: ContractsListPage,
 });
 
