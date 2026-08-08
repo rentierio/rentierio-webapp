@@ -46,13 +46,29 @@ function yesterdayIso(): string {
  * `domain::recurring_charge::validate_supersession`) — a test that creates
  * a charge effective from today and then edits it needs a date strictly
  * later than today for that edit. */
-function tomorrowIso(): string {
-  const tomorrow = new Date();
-  tomorrow.setDate(tomorrow.getDate() + 1);
-  const year = tomorrow.getFullYear();
-  const month = String(tomorrow.getMonth() + 1).padStart(2, "0");
-  const day = String(tomorrow.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
+/** The start of the billing period right after the one starting today —
+ * mirrors `lib/billingPeriods.ts`'s `nextPeriodStart` for a contract whose
+ * own `startsOn` is today, duplicated here since e2e specs run outside the
+ * app's own module graph (the same reason `todayIso`/`yesterdayIso` above
+ * duplicate `lib/date.ts` rather than importing it). */
+function nextPeriodStartIso(): string {
+  const today = new Date();
+  const day = today.getDate();
+  const year = today.getFullYear();
+  const month = today.getMonth();
+  const nextMonth = month === 11 ? 0 : month + 1;
+  const nextYear = month === 11 ? year + 1 : year;
+  const daysInNextMonth = new Date(nextYear, nextMonth + 1, 0).getDate();
+  const clampedDay = Math.min(day, daysInNextMonth);
+  return `${nextYear}-${String(nextMonth + 1).padStart(2, "0")}-${String(clampedDay).padStart(2, "0")}`;
+}
+
+/** Formats a `YYYY-MM-DD` string as Czech "D. M. RRRR" — mirrors
+ * `lib/date.ts`'s `formatIsoDate`, duplicated for the same reason as
+ * `nextPeriodStartIso` above. */
+function formatIsoDateCz(isoDate: string): string {
+  const [year, month, day] = isoDate.split("-");
+  return `${Number(day)}. ${Number(month)}. ${year}`;
 }
 
 /** The main nav lives in the always-visible desktop sidebar, but behind a
@@ -510,7 +526,9 @@ test.describe("rental contracts", () => {
     await expect(page).toHaveURL(/\/login$/);
   });
 
-  test("adds, edits, and ends recurring charges, preserving history and totals", async ({ page }) => {
+  test("adds a recurring charge, changes it from the next period, and ends another with no replacement", async ({
+    page,
+  }) => {
     const email = uniqueTestEmail("contracts-recurring-charges");
     await provisionUser(email, "E2E Recurring Charges Workspace");
     await loginViaMagicLink(page, email);
@@ -521,7 +539,9 @@ test.describe("rental contracts", () => {
     await fillNewTenantStep(page, "Petra", "Malá");
     // Starts today so both charges below are immediately effective —
     // otherwise the "currently effective" totals would show zero until
-    // that future date arrives.
+    // that future date arrives. This also makes today the contract's own
+    // billing-period anchor day, so both dialogs' period `<select>`s
+    // default sensibly without needing an explicit selection below.
     await fillPeriodStep(page, todayIso(), { indefinite: true });
     await fillFinancialStepAndReview(page, "10000");
     await page.getByRole("button", { name: "Uložit smlouvu" }).click();
@@ -531,13 +551,14 @@ test.describe("rental contracts", () => {
     await page.getByRole("heading", { name: "Poplatky", exact: true }).waitFor();
     await expect(page.getByText("Zatím žádné poplatky")).toBeVisible();
 
-    // A settleable charge (water, participates in settlement).
+    // A settleable charge (water, participates in settlement). "Platí od"
+    // already defaults to the current (inception) period — no selection
+    // needed.
     await page.getByRole("button", { name: "Přidat poplatek" }).click();
     const createWaterDialog = page.getByRole("dialog", { name: "Přidat poplatek" });
     await createWaterDialog.waitFor();
     await createWaterDialog.getByLabel("Kategorie poplatku").selectOption("water");
     await createWaterDialog.getByLabel("Částka (Kč)").fill("650");
-    await createWaterDialog.getByLabel("Platí od").fill(todayIso());
     await createWaterDialog.getByLabel(/zálohou/).check();
     await createWaterDialog.getByRole("button", { name: "Přidat poplatek" }).click();
     await createWaterDialog.waitFor({ state: "hidden" });
@@ -548,68 +569,60 @@ test.describe("rental contracts", () => {
     await createWasteDialog.waitFor();
     await createWasteDialog.getByLabel("Kategorie poplatku").selectOption("waste");
     await createWasteDialog.getByLabel("Částka (Kč)").fill("300");
-    await createWasteDialog.getByLabel("Platí od").fill(todayIso());
     await createWasteDialog.getByRole("button", { name: "Přidat poplatek" }).click();
     await createWasteDialog.waitFor({ state: "hidden" });
 
-    // Each label is immediately followed by its own amount in the same
-    // <div> — scoping this way (with an exact match, since Playwright's
-    // text matcher is substring by default) means a fixed/settleable
-    // swap actually fails the assertion instead of just relocating a
-    // string that would still be present, just under the other label.
     // The contract has no `rent`-category charge, so its own 10 000 Kč
-    // monthly rent (see fillFinancialStepAndReview below) is the fixed
-    // total's contractual-rent fallback, alongside the 300 Kč waste
-    // charge: fixed 10 300 Kč, settleable 650 Kč, total 10 950 Kč.
-    const fixedAmount = page
-      .getByText("Pevné poplatky", { exact: true })
-      .locator("xpath=following-sibling::p[1]");
-    const settleableAmount = page
-      .getByText("Zálohy k vyúčtování", { exact: true })
-      .locator("xpath=following-sibling::p[1]");
-    const totalAmount = page
-      .getByText("Aktuálně celkem měsíčně", { exact: true })
-      .locator("xpath=following-sibling::p[1]");
-    await expect(fixedAmount).toHaveText("10 300,00 Kč");
-    await expect(settleableAmount).toHaveText("650,00 Kč");
-    await expect(totalAmount).toHaveText("10 950,00 Kč");
+    // monthly rent (see fillFinancialStepAndReview above) is the
+    // contractual-rent fallback, alongside waste (300) and water (650):
+    // 10 000 + 300 + 650 = 10 950. The header caption and the table's own
+    // footer must agree, since nothing scheduled is pending yet.
+    await expect(page.getByText(/^Platné od .+ · 10 950,00 Kč měsíčně$/)).toBeVisible();
+    const footerRow = page.getByText("Celkem měsíčně", { exact: true }).locator("xpath=ancestor::*[@role='row']");
+    await expect(footerRow.getByRole("cell").nth(2)).toHaveText("10 950,00 Kč");
+    await expect(page.getByText("Zahájení nájmu · 2 poplatky")).toBeVisible();
 
-    // Edit (supersede) the water charge going forward.
+    // Change the water charge, effective from the next period — "Platí od"
+    // already defaults to "the nearest period that hasn't started yet".
     const waterRow = page.getByRole("row", { name: /Vodné a stočné/ });
-    await waterRow.getByRole("button", { name: "Upravit" }).click();
+    await waterRow.getByRole("button", { name: "Změnit" }).click();
     const supersedeDialog = page.getByRole("dialog", { name: "Upravit poplatek: Vodné a stočné" });
     await supersedeDialog.waitFor();
     await supersedeDialog.getByLabel("Částka (Kč)").fill("700");
-    await supersedeDialog.getByLabel("Platí od").fill(tomorrowIso());
     await supersedeDialog.getByRole("button", { name: "Uložit změny" }).click();
     await supersedeDialog.waitFor({ state: "hidden" });
 
-    // A future-dated supersede shows as a scheduled change in the row
-    // itself (old amount struck through, new amount, "změna od" qualifier)
-    // rather than a separate history entry — it isn't "Aktuální" yet.
-    await expect(waterRow.getByText(/změna od/)).toBeVisible();
-    // The struck-through old amount omits the currency (formatMoneyWithoutCurrency)
-    // since the new amount right next to it already carries "Kč" for the pair.
-    await expect(waterRow.getByText("650,00", { exact: true })).toBeVisible();
+    // The current-charges table shows the new (open) version's amount
+    // plainly — no strikethrough, no amber highlight; that context now
+    // lives in the change log instead.
     await expect(waterRow.getByText("700,00 Kč")).toBeVisible();
+    await expect(waterRow.getByText("650,00", { exact: true })).not.toBeVisible();
 
-    // End the fixed (waste) charge with no replacement.
+    // The change log records the transition, dated to the next period,
+    // with both the old and new amount.
+    const changeLog = page.getByRole("list", { name: "Historie změn" });
+    const nextPeriod = formatIsoDateCz(nextPeriodStartIso());
+    await expect(changeLog.getByText(`od ${nextPeriod}`)).toBeVisible();
+    await expect(changeLog.getByText(/Vodné a stočné \(záloha\) 650,00 → 700,00 Kč/)).toBeVisible();
+
+    // End the fixed (waste) charge with no replacement — "Platí do"
+    // already defaults to the end of the currently active period.
     const wasteRow = page.getByRole("row", { name: /Odpad/ });
     await wasteRow.getByRole("button", { name: "Ukončit" }).click();
     const endDialog = page.getByRole("dialog", { name: "Ukončit poplatek: Odpad?" });
     await endDialog.waitFor();
-    await endDialog.getByLabel("Platí do").fill(todayIso());
     await endDialog.getByRole("button", { name: "Ukončit poplatek" }).click();
     await endDialog.waitFor({ state: "hidden" });
 
-    await expect(wasteRow.getByRole("button", { name: "Upravit" })).not.toBeVisible();
+    await expect(wasteRow.getByRole("button", { name: "Změnit" })).not.toBeVisible();
     await expect(wasteRow.getByRole("button", { name: "Ukončit" })).not.toBeVisible();
+    await expect(changeLog.getByText(/Odpad \(pevná platba\) ukončeno/)).toBeVisible();
 
     // Reload and verify persistence.
     await page.reload();
     await page.getByRole("heading", { name: "Poplatky", exact: true }).waitFor();
-    await expect(waterRow.getByText(/změna od/)).toBeVisible();
-    await expect(wasteRow.getByRole("button", { name: "Upravit" })).not.toBeVisible();
+    await expect(waterRow.getByText("700,00 Kč")).toBeVisible();
+    await expect(wasteRow.getByRole("button", { name: "Změnit" })).not.toBeVisible();
   });
 
   test("records one-off debit and credit adjustments, preserving them across reload", async ({
