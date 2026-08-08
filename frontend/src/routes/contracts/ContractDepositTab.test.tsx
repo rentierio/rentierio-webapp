@@ -55,7 +55,7 @@ function baseAuthHandlers() {
   };
 }
 
-function depositUrl() {
+function contractUrl() {
   return `${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}` as const;
 }
 
@@ -69,7 +69,7 @@ describe("ContractDepositTab", () => {
   it("shows the deposit summary and immutable transaction history", async () => {
     fetchSpy = mockFetchRoutesByMethod({
       ...baseAuthHandlers(),
-      [depositUrl()]: { GET: () => jsonResponse(contractSummary()) },
+      [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/deposit-transactions`]: {
         GET: () => jsonResponse({
           requiredAmountMinor: 2_900_000, heldAmountMinor: 2_400_000, currencyCode: "CZK",
@@ -92,7 +92,7 @@ describe("ContractDepositTab", () => {
     let capturedBody: Record<string, unknown> | undefined;
     fetchSpy = mockFetchRoutesByMethod({
       ...baseAuthHandlers(),
-      [depositUrl()]: {
+      [contractUrl()]: {
         GET: () => jsonResponse(contractSummary({ temporalState: "ended", endsOn: "2020-12-31" })),
       },
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/deposit-transactions`]: {
@@ -130,7 +130,7 @@ describe("ContractDepositTab", () => {
   it("hides deposit closing until a terminated contract's effective end has passed", async () => {
     fetchSpy = mockFetchRoutesByMethod({
       ...baseAuthHandlers(),
-      [depositUrl()]: {
+      [contractUrl()]: {
         GET: () => jsonResponse(contractSummary({
           status: "terminated", temporalState: "terminated", terminatedOn: "2099-01-31",
         })),
@@ -150,7 +150,7 @@ describe("ContractDepositTab", () => {
   it("limits a guided closing to one hundred deductions", async () => {
     fetchSpy = mockFetchRoutesByMethod({
       ...baseAuthHandlers(),
-      [depositUrl()]: {
+      [contractUrl()]: {
         GET: () => jsonResponse(contractSummary({ temporalState: "ended", endsOn: "2020-12-31" })),
       },
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/deposit-transactions`]: {
@@ -176,7 +176,7 @@ describe("ContractDepositTab", () => {
     let capturedBody: Record<string, unknown> | undefined;
     fetchSpy = mockFetchRoutesByMethod({
       ...baseAuthHandlers(),
-      [depositUrl()]: { GET: () => jsonResponse(contractSummary()) },
+      [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/deposit-transactions`]: {
         GET: () => jsonResponse({ requiredAmountMinor: 2_900_000, heldAmountMinor: 0, currencyCode: "CZK", transactions: [] }),
         POST: (init) => {
@@ -200,7 +200,7 @@ describe("ContractDepositTab", () => {
     let postCalls = 0;
     fetchSpy = mockFetchRoutesByMethod({
       ...baseAuthHandlers(),
-      [depositUrl()]: { GET: () => jsonResponse(contractSummary()) },
+      [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/deposit-transactions`]: {
         GET: () => jsonResponse({ requiredAmountMinor: 2_900_000, heldAmountMinor: 0, currencyCode: "CZK", transactions: [] }),
         POST: () => { postCalls += 1; return jsonResponse({}, 201); },
@@ -221,7 +221,7 @@ describe("ContractDepositTab", () => {
   it("excludes reversed transactions from category totals and explains the audit link", async () => {
     fetchSpy = mockFetchRoutesByMethod({
       ...baseAuthHandlers(),
-      [depositUrl()]: { GET: () => jsonResponse(contractSummary()) },
+      [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/deposit-transactions`]: { GET: () => jsonResponse({
         requiredAmountMinor: 2_900_000, heldAmountMinor: 0, currencyCode: "CZK", transactions: [
           { id: "d1", contractId: CONTRACT_ID, kind: "receipt", amountMinor: 2_900_000, balanceEffectMinor: 2_900_000, currencyCode: "CZK", occurredOn: "2027-01-02", reason: null, reversesTransactionId: null, createdAt: "2027-01-02T10:00:00Z" },
@@ -241,7 +241,7 @@ describe("ContractDepositTab", () => {
     let capturedBody: Record<string, unknown> | undefined;
     fetchSpy = mockFetchRoutesByMethod({
       ...baseAuthHandlers(),
-      [depositUrl()]: { GET: () => jsonResponse(contractSummary()) },
+      [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/deposit-transactions`]: {
         GET: () => jsonResponse({ requiredAmountMinor: 2_900_000, heldAmountMinor: 0, currencyCode: "CZK", transactions: [] }),
         POST: (init) => { capturedBody = JSON.parse(init?.body as string) as Record<string, unknown>; return jsonResponse({ id: "d1", ...capturedBody }, 201); },
@@ -264,7 +264,7 @@ describe("ContractDepositTab", () => {
     let capturedBody: Record<string, unknown> | undefined;
     fetchSpy = mockFetchRoutesByMethod({
       ...baseAuthHandlers(),
-      [depositUrl()]: { GET: () => jsonResponse(contractSummary()) },
+      [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/deposit-transactions`]: {
         GET: () => jsonResponse({ requiredAmountMinor: 2_900_000, heldAmountMinor: 2_900_000, currencyCode: "CZK", transactions: [
           { id: "d1", contractId: CONTRACT_ID, kind: "receipt", amountMinor: 2_900_000, balanceEffectMinor: 2_900_000, currencyCode: "CZK", occurredOn: "2027-01-02", reason: null, reversesTransactionId: null, createdAt: "2027-01-02T10:00:00Z" },
@@ -285,7 +285,7 @@ describe("ContractDepositTab", () => {
   it("explains why correction activity can make held money differ from category cards", async () => {
     fetchSpy = mockFetchRoutesByMethod({
       ...baseAuthHandlers(),
-      [depositUrl()]: { GET: () => jsonResponse(contractSummary()) },
+      [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/deposit-transactions`]: { GET: () => jsonResponse({
         requiredAmountMinor: 2_900_000, heldAmountMinor: 100_000, currencyCode: "CZK", transactions: [
           { id: "d1", contractId: CONTRACT_ID, kind: "correction", amountMinor: 100_000, balanceEffectMinor: 100_000, currencyCode: "CZK", occurredOn: "2027-01-02", reason: "Počáteční oprava", reversesTransactionId: null, createdAt: "2027-01-02T10:00:00Z" },
@@ -299,7 +299,7 @@ describe("ContractDepositTab", () => {
   it("keeps cancelled-contract deposit history read-only", async () => {
     fetchSpy = mockFetchRoutesByMethod({
       ...baseAuthHandlers(),
-      [depositUrl()]: {
+      [contractUrl()]: {
         GET: () => jsonResponse(contractSummary({ status: "cancelled", temporalState: "cancelled" })),
       },
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/deposit-transactions`]: {

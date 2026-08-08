@@ -24,6 +24,10 @@ test("deposit ledger on contract detail — desktop", async ({ page }) => {
       { id: "d2", contractId: CONTRACT_ID, kind: "deduction", amountMinor: 500_000, balanceEffectMinor: -500_000, currencyCode: "CZK", occurredOn: "2027-12-31", reason: "Poškozené dveře", reversesTransactionId: null, createdAt: "2027-12-31T10:00:00Z" },
     ],
   } }));
+  // The shell (ContractDetailLayout) fetches this for the header's monthly
+  // total regardless of which tab is open — stub it so this screenshot
+  // doesn't render with the header's total silently missing.
+  await page.route(`**/api/rental-contracts/${CONTRACT_ID}/recurring-charges`, (route) => route.fulfill({ json: { charges: [] } }));
 
   // The deposit ledger now lives on its own Kauce tab, not the default
   // Přehled tab the bare contract URL renders.
