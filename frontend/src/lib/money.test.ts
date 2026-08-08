@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { formatMinorAsMoney, formatMoney, parseMoneyToMinor } from "@/lib/money";
+import { formatMinorAsMoney, formatMoney, formatMoneyWithoutCurrency, parseMoneyToMinor } from "@/lib/money";
 
 describe("parseMoneyToMinor", () => {
   it("parses a whole number of major units", () => {
@@ -104,5 +104,15 @@ describe("formatMoney", () => {
 
   it("preserves the sign and thousands separators for a large negative total", () => {
     expect(formatMoney(-145_000_000, "CZK")).toBe("-1 450 000,00 Kč");
+  });
+});
+
+describe("formatMoneyWithoutCurrency", () => {
+  it("adds thousands separators but no currency suffix", () => {
+    expect(formatMoneyWithoutCurrency(145_000_000)).toBe("1 450 000,00");
+  });
+
+  it("preserves the sign for a negative amount", () => {
+    expect(formatMoneyWithoutCurrency(-50)).toBe("-0,50");
   });
 });

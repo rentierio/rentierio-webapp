@@ -16,9 +16,9 @@ import { CreateRecurringChargeDialog } from "@/components/recurringCharges/Creat
 import { EndRecurringChargeDialog } from "@/components/recurringCharges/EndRecurringChargeDialog";
 import { SupersedeRecurringChargeDialog } from "@/components/recurringCharges/SupersedeRecurringChargeDialog";
 import {
-  findScheduledChange,
   formatChargeCategory,
   groupChargesByDefinition,
+  resolveChargeGroupDisplay,
 } from "@/components/recurringCharges/chargeCategoryOptions";
 import {
   defaultNewChargeDraft,
@@ -26,14 +26,14 @@ import {
   toCreateChargeInput,
   toSupersedeInput,
 } from "@/components/recurringCharges/recurringChargeTermsModel";
-import { addDaysToIsoDate, formatIsoDate, isEffectiveOnDate, todayIsoDate } from "@/lib/date";
+import { addDaysToIsoDate, formatIsoDate, todayIsoDate } from "@/lib/date";
 import { computeCurrentChargeTotals } from "@/lib/chargeTotals";
-import { formatMoney } from "@/lib/money";
+import { formatMoney, formatMoneyWithoutCurrency } from "@/lib/money";
 
 // `field.message` on an `ApiFieldError` is English and meant for logs, not
 // end users (see http.ts's doc comment) — only the codes this page can
 // actually trigger from user input are mapped to Czech text here, mirroring
-// ContractDetailPage's TERMINATED_ON_ERROR_MESSAGES. Every other field
+// ContractDetailHeader's TERMINATED_ON_ERROR_MESSAGES. Every other field
 // (amount, currency, due day) is already validated client-side, so the
 // server should not realistically disagree with it.
 const FIELD_ERROR_MESSAGES: Record<string, Record<string, string>> = {
@@ -101,13 +101,17 @@ function findOpenVersion(versions: RecurringChargeSummary[]): RecurringChargeSum
 }
 
 function versionStateBadge(version: RecurringChargeSummary, today: string) {
+  // Checked in this order deliberately: a version can be both "closed"
+  // (`validTo` set) *and* not started yet — e.g. a short-lived future
+  // charge created with both bounds already known — and that's still
+  // upcoming, not history, regardless of `validTo`.
+  if (version.validFrom > today) {
+    return <StatusBadge tone="neutral">Od {formatIsoDate(version.validFrom)}</StatusBadge>;
+  }
   if (version.validTo !== null) {
     return <StatusBadge tone="neutral">Historie</StatusBadge>;
   }
-  if (version.validFrom <= today) {
-    return <StatusBadge tone="positive">Aktuální</StatusBadge>;
-  }
-  return <StatusBadge tone="neutral">Od {formatIsoDate(version.validFrom)}</StatusBadge>;
+  return <StatusBadge tone="positive">Aktuální</StatusBadge>;
 }
 
 function formatChargePeriod(validFrom: string, validTo: string | null): string {
@@ -163,31 +167,13 @@ export function RecurringChargesSection({ contract }: { contract: ContractSummar
   // since-cancelled contract is exactly the cleanup it should still
   // allow), so it stays available regardless of status.
   const canCreateOrSupersedeCharges = contract.status !== "cancelled";
-  const { isContractCurrentlyActive, rentEffectiveToday, ...todayTotals } = computeCurrentChargeTotals(
-    contract,
-    chargesQuery.data.charges,
-    today,
-  );
-  // When a charge has a scheduled future change, its row already shows the
-  // *new* amount (old struck through) rather than what's effective today —
-  // so the totals card below must total the same "once scheduled changes
-  // land" state, or it would silently disagree with what the rows above it
-  // display. Reusing `computeCurrentChargeTotals` with the earliest
-  // scheduled change's own date as the cutoff resolves each group to
-  // whichever version is effective *then*, which for an already-open
-  // future version is exactly its new terms.
-  const scheduledChanges = groups
-    .map((group) => findScheduledChange(group, today))
-    .filter((change) => change !== null);
-  const earliestChangeDate =
-    scheduledChanges.length > 0
-      ? scheduledChanges.reduce((earliest, change) =>
-          change.changeDate < earliest.changeDate ? change : earliest,
-        ).changeDate
-      : null;
-  const { fixedTotalMinor: fixedTotal, settleableTotalMinor: settleableTotal } = earliestChangeDate
-    ? computeCurrentChargeTotals(contract, chargesQuery.data.charges, earliestChangeDate)
-    : todayTotals;
+  const {
+    isContractCurrentlyActive,
+    rentEffectiveToday,
+    fixedTotalMinor: fixedTotal,
+    settleableTotalMinor: settleableTotal,
+    earliestFutureDate,
+  } = computeCurrentChargeTotals(contract, chargesQuery.data.charges, today);
 
   return (
     <div className="flex flex-col gap-4">
@@ -220,8 +206,8 @@ export function RecurringChargesSection({ contract }: { contract: ContractSummar
         </div>
         <div>
           <p className="text-sm text-slate-500">
-            {earliestChangeDate
-              ? `Celkem měsíčně od ${formatIsoDate(earliestChangeDate)}`
+            {earliestFutureDate
+              ? `Celkem měsíčně od ${formatIsoDate(earliestFutureDate)}`
               : "Aktuálně celkem měsíčně"}
           </p>
           <p className="text-sm font-semibold text-slate-900">
@@ -252,64 +238,53 @@ export function RecurringChargesSection({ contract }: { contract: ContractSummar
             <tbody>
               {groups.map((group) => {
                 const openVersion = findOpenVersion(group.versions);
-                const effectiveVersion = group.versions.find((version) =>
-                  isEffectiveOnDate(version.validFrom, version.validTo, today),
+                const { version, isFutureDated, isEffectiveToday, replacedVersion } = resolveChargeGroupDisplay(
+                  group,
+                  today,
                 );
-                // The most recent version by validFrom (the backend orders a
-                // contract's flat charge list by category/customLabel/
-                // validFrom, so a group's own versions stay in that order) —
-                // the last fallback so an already fully-ended charge still
-                // shows its last known amount instead of a blank row.
-                const mostRecentVersion = group.versions[group.versions.length - 1];
-                const displayVersion = effectiveVersion ?? openVersion ?? mostRecentVersion;
-                const scheduledChange = findScheduledChange(group, today);
+                const isEnded = !isEffectiveToday && !isFutureDated;
                 // Everything already visible in the main row above — the
-                // displayed version, and the open version when a scheduled
-                // change shows both its old and new amount there — is
-                // excluded here, so a version is never shown twice (once in
-                // the row, once again in "Zobrazit historii").
+                // displayed version, and the replaced version when a
+                // scheduled change shows both its old and new amount there
+                // — is excluded here, so a version is never shown twice
+                // (once in the row, once again in "Zobrazit historii").
                 const visibleVersionIds = new Set(
-                  [displayVersion?.id, openVersion?.id].filter((id): id is string => id !== undefined),
+                  [version.id, replacedVersion?.id].filter((id): id is string => id !== undefined),
                 );
                 const historicalVersions = group.versions.filter(
-                  (version) => !visibleVersionIds.has(version.id),
+                  (v) => !visibleVersionIds.has(v.id),
                 );
                 const groupKey = `${group.category}:${group.customLabel ?? ""}`;
 
                 return (
                   <Fragment key={groupKey}>
-                    <tr className={`border-b border-slate-100 ${scheduledChange ? "bg-amber-50" : ""}`}>
+                    <tr className={`border-b border-slate-100 ${isFutureDated ? "bg-amber-50" : ""}`}>
                       <td className="px-6 py-2.5 text-slate-900">
                         {formatChargeCategory(group.category, group.customLabel)}
-                        {scheduledChange ? (
+                        {isFutureDated ? (
                           <span className="ml-2 text-xs text-amber-800">
-                            změna od {formatIsoDate(scheduledChange.changeDate)}
+                            {replacedVersion ? "změna od " : "od "}
+                            {formatIsoDate(version.validFrom)}
+                          </span>
+                        ) : isEnded ? (
+                          <span className="ml-2 text-xs text-slate-500">
+                            ukončeno {formatIsoDate(version.validTo as string)}
                           </span>
                         ) : null}
                       </td>
                       <td className="px-6 py-2.5 text-slate-500">
-                        {/* A scheduled change already shows the *new*
-                            amount emphasized in the next cell — its type
-                            must come from that same (open) version, not
-                            the currently-effective one, or the row could
-                            label a future fixed payment "Záloha" (or vice
-                            versa). */}
-                        {(scheduledChange ? openVersion : displayVersion)?.participatesInSettlement
-                          ? "Záloha"
-                          : "Pevná platba"}
+                        {version.participatesInSettlement ? "Záloha" : "Pevná platba"}
                       </td>
                       <td className="px-6 py-2.5 text-right text-slate-900">
-                        {scheduledChange ? (
+                        {replacedVersion ? (
                           <>
                             <span className="text-slate-400 line-through">
-                              {formatMoney(scheduledChange.oldAmountMinor, contract.currencyCode)}
+                              {formatMoneyWithoutCurrency(replacedVersion.amountMinor)}
                             </span>{" "}
-                            {formatMoney(scheduledChange.newAmountMinor, contract.currencyCode)}
+                            {formatMoney(version.amountMinor, version.currencyCode)}
                           </>
-                        ) : displayVersion ? (
-                          formatMoney(displayVersion.amountMinor, displayVersion.currencyCode)
                         ) : (
-                          "—"
+                          formatMoney(version.amountMinor, version.currencyCode)
                         )}
                       </td>
                       <td className="px-6 py-2.5 text-right">

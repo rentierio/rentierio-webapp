@@ -1,22 +1,25 @@
 import { Link } from "@tanstack/react-router";
 
+import type { RecurringChargeSummary } from "@/api/recurringCharges";
 import type { ContractSummary } from "@/api/rentalContracts";
 import { useRecurringCharges } from "@/api/useRecurringCharges";
 import { Card } from "@/components/ui/Card";
 import {
-  findScheduledChange,
   formatChargeCategory,
   groupChargesByDefinition,
+  resolveChargeGroupDisplay,
 } from "@/components/recurringCharges/chargeCategoryOptions";
 import { computeCurrentChargeTotals } from "@/lib/chargeTotals";
 import { formatIsoDate, todayIsoDate } from "@/lib/date";
-import { formatMoney } from "@/lib/money";
+import { formatMoney, formatMoneyWithoutCurrency } from "@/lib/money";
 
 /** The Přehled tab's compressed, read-only Poplatky summary — a genuinely
  * separate component from `RecurringChargesSection`, not a "compact" mode
  * on it: no mutations, no dialogs, no history disclosure, different footer
- * copy. Historical versions never show here (per the design handoff) —
- * they live behind "Zobrazit historii" in the Poplatky tab itself. */
+ * copy. Fully-ended charge definitions never show here (per the design
+ * handoff) — they live behind "Zobrazit historii" in the Poplatky tab
+ * itself; a not-yet-started one still shows (its row already carries an
+ * amount worth summing). */
 export function ChargesSummaryCard({ contract }: { contract: ContractSummary }) {
   const chargesQuery = useRecurringCharges(contract.id);
   // Local date, matching RecurringChargesSection's own "today" — using a
@@ -26,7 +29,7 @@ export function ChargesSummaryCard({ contract }: { contract: ContractSummary }) 
 
   return (
     <Card className="flex flex-col gap-0 p-0">
-      <div className="flex items-center justify-between px-6 py-4">
+      <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
         <h2 className="text-[15px] font-semibold text-slate-900">Poplatky</h2>
         <Link
           to="/app/contracts/$contractId/poplatky"
@@ -38,111 +41,104 @@ export function ChargesSummaryCard({ contract }: { contract: ContractSummary }) 
       </div>
 
       {chargesQuery.isPending ? (
-        <p className="px-6 pb-5 text-sm text-slate-500">Načítáme poplatky…</p>
+        <p className="px-6 py-5 text-sm text-slate-500">Načítáme poplatky…</p>
       ) : chargesQuery.isError ? (
-        <p className="px-6 pb-5 text-sm text-slate-500">Poplatky se nepodařilo načíst.</p>
+        <p className="px-6 py-5 text-sm text-slate-500">Poplatky se nepodařilo načíst.</p>
       ) : (
-        (() => {
-          const groups = groupChargesByDefinition(chargesQuery.data.charges);
-          const totals = computeCurrentChargeTotals(contract, chargesQuery.data.charges, today);
-          // When a charge has a scheduled future change, its row already
-          // shows the *new* amount (old struck through) rather than what's
-          // effective today — so the footer must total the same "once
-          // scheduled changes land" state instead of today's, or the sum
-          // below the table would silently disagree with what the rows
-          // above it display. Reusing `computeCurrentChargeTotals` with the
-          // earliest scheduled change's own date as the cutoff resolves
-          // each group to whichever version is effective *then*, which for
-          // an already-open future version is exactly its new terms.
-          const scheduledChanges = groups
-            .map((group) => findScheduledChange(group, today))
-            .filter((change) => change !== null);
-          const earliestChangeDate =
-            scheduledChanges.length > 0
-              ? scheduledChanges.reduce((earliest, change) =>
-                  change.changeDate < earliest.changeDate ? change : earliest,
-                ).changeDate
-              : null;
-          const footerTotals = earliestChangeDate
-            ? computeCurrentChargeTotals(contract, chargesQuery.data.charges, earliestChangeDate)
-            : totals;
-          return (
-            <>
-              <table className="w-full text-left text-sm">
-                <tbody>
-                  {!totals.rentEffectiveToday && totals.isContractCurrentlyActive ? (
-                    <tr className="border-b border-slate-100">
-                      <td className="px-6 py-2.5 text-slate-900">
-                        Nájemné <span className="text-xs text-slate-500">ze smlouvy</span>
-                      </td>
-                      <td className="px-6 py-2.5 text-slate-500">Pevná platba</td>
-                      <td className="px-6 py-2.5 text-right text-slate-900">
-                        {formatMoney(contract.monthlyRentAmountMinor, contract.currencyCode)}
-                      </td>
-                    </tr>
-                  ) : null}
-                  {groups.map((group) => {
-                    const openVersion = group.versions.find((version) => version.validTo === null);
-                    const effective =
-                      group.versions.find(
-                        (version) => version.validFrom <= today && (!version.validTo || version.validTo >= today),
-                      ) ?? openVersion;
-                    if (!effective) {
-                      return null;
-                    }
-                    const scheduledChange = findScheduledChange(group, today);
-                    return (
-                      <tr
-                        key={`${group.category}:${group.customLabel ?? ""}`}
-                        className={`border-b border-slate-100 ${scheduledChange ? "bg-amber-50" : ""}`}
-                      >
-                        <td className="px-6 py-2.5 text-slate-900">
-                          {formatChargeCategory(group.category, group.customLabel)}
-                          {scheduledChange ? (
-                            <span className="ml-2 text-xs text-amber-800">
-                              změna od {formatIsoDate(scheduledChange.changeDate)}
-                            </span>
-                          ) : null}
-                        </td>
-                        <td className="px-6 py-2.5 text-slate-500">
-                          {/* A scheduled change already shows the *new*
-                              amount emphasized in the next cell — its type
-                              must come from that same (open) version, not
-                              today's, or the row could label a future fixed
-                              payment "Záloha" (or vice versa). */}
-                          {(scheduledChange ? openVersion : effective)?.participatesInSettlement
-                            ? "Záloha"
-                            : "Pevná platba"}
-                        </td>
-                        <td className="px-6 py-2.5 text-right text-slate-900">
-                          {scheduledChange ? (
-                            <>
-                              <span className="text-slate-400 line-through">
-                                {formatMoney(scheduledChange.oldAmountMinor, effective.currencyCode)}
-                              </span>{" "}
-                              {formatMoney(scheduledChange.newAmountMinor, effective.currencyCode)}
-                            </>
-                          ) : (
-                            formatMoney(effective.amountMinor, effective.currencyCode)
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-              <div className="flex justify-between border-t border-slate-200 bg-slate-50 px-6 py-3 text-sm font-semibold text-slate-900">
-                <span>
-                  {earliestChangeDate
-                    ? `Celkem měsíčně od ${formatIsoDate(earliestChangeDate)}`
-                    : "Celkem měsíčně"}
-                </span>
-                <span>{formatMoney(footerTotals.totalMinor, contract.currencyCode)}</span>
-              </div>
-            </>
-          );
-        })()
+        <ChargesSummaryBody contract={contract} charges={chargesQuery.data.charges} today={today} />
       )}
     </Card>
+  );
+}
+
+function ChargesSummaryBody({
+  contract,
+  charges,
+  today,
+}: {
+  contract: ContractSummary;
+  charges: RecurringChargeSummary[];
+  today: string;
+}) {
+  const totals = computeCurrentChargeTotals(contract, charges, today);
+  if (!totals.isContractCurrentlyActive) {
+    return (
+      <p className="px-6 py-5 text-sm text-slate-500">
+        Smlouva aktuálně neprobíhá, poplatky se momentálně neúčtují.
+      </p>
+    );
+  }
+
+  const groups = groupChargesByDefinition(charges);
+
+  return (
+    <>
+      <div className="overflow-x-auto">
+        <table className="w-full text-left text-sm">
+          <tbody>
+            {!totals.rentEffectiveToday ? (
+              <tr className="border-b border-slate-100">
+                <td className="px-6 py-2.5 text-slate-900">
+                  Nájemné <span className="text-xs text-slate-500">ze smlouvy</span>
+                </td>
+                <td className="px-6 py-2.5 text-slate-500">Pevná platba</td>
+                <td className="px-6 py-2.5 text-right text-slate-900">
+                  {formatMoney(contract.monthlyRentAmountMinor, contract.currencyCode)}
+                </td>
+              </tr>
+            ) : null}
+            {groups.map((group) => {
+              const { version, isFutureDated, isEffectiveToday, replacedVersion } = resolveChargeGroupDisplay(
+                group,
+                today,
+              );
+              if (!isEffectiveToday && !isFutureDated) {
+                // Fully ended, no successor — history, not shown here.
+                return null;
+              }
+              return (
+                <tr
+                  key={`${group.category}:${group.customLabel ?? ""}`}
+                  className={`border-b border-slate-100 ${isFutureDated ? "bg-amber-50" : ""}`}
+                >
+                  <td className="px-6 py-2.5 text-slate-900">
+                    {formatChargeCategory(group.category, group.customLabel)}
+                    {isFutureDated ? (
+                      <span className="ml-2 text-xs text-amber-800">
+                        {replacedVersion ? "změna od " : "od "}
+                        {formatIsoDate(version.validFrom)}
+                      </span>
+                    ) : null}
+                  </td>
+                  <td className="px-6 py-2.5 text-slate-500">
+                    {version.participatesInSettlement ? "Záloha" : "Pevná platba"}
+                  </td>
+                  <td className="px-6 py-2.5 text-right text-slate-900">
+                    {replacedVersion ? (
+                      <>
+                        <span className="text-slate-400 line-through">
+                          {formatMoneyWithoutCurrency(replacedVersion.amountMinor)}
+                        </span>{" "}
+                        {formatMoney(version.amountMinor, version.currencyCode)}
+                      </>
+                    ) : (
+                      formatMoney(version.amountMinor, version.currencyCode)
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      <div className="flex justify-between border-t border-slate-200 bg-slate-50 px-6 py-3 text-sm font-semibold text-slate-900">
+        <span>
+          {totals.earliestFutureDate
+            ? `Celkem měsíčně od ${formatIsoDate(totals.earliestFutureDate)}`
+            : "Celkem měsíčně"}
+        </span>
+        <span>{formatMoney(totals.totalMinor, contract.currencyCode)}</span>
+      </div>
+    </>
   );
 }

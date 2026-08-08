@@ -392,7 +392,12 @@ describe("ContractChargesTab", () => {
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges/${CHARGE_ID}/supersede`]: {
         POST: (init) => {
           supersedeBody = init?.body ? (JSON.parse(init.body as string) as Record<string, unknown>) : undefined;
-          const previous = recurringChargeSummary({ validTo: "2027-01-31" });
+          // Far enough in the future that "previous" stays effective (and
+          // thus this test keeps exercising an actual scheduled-change
+          // scenario) regardless of what date the suite happens to run on
+          // — see this file's other fixtures' own "fixed safely in the
+          // past" rationale, mirrored here for a fixed safely-far future.
+          const previous = recurringChargeSummary({ validTo: "2098-12-31" });
           const current = recurringChargeSummary({
             id: "cccccccc-2222-4222-8222-222222222222",
             amountMinor: 70_000,
@@ -427,8 +432,10 @@ describe("ContractChargesTab", () => {
     // itself (old amount struck through, new amount, "změna od" qualifier)
     // rather than as a separate, duplicated "Zobrazit historii" entry.
     expect(await screen.findByText(/změna od 1\. 2\. 2099/)).toBeInTheDocument();
-    // The struck-through old amount (650) appears once, in the row only.
-    expect(screen.getByText("650,00 Kč", { selector: "span" })).toBeInTheDocument();
+    // The struck-through old amount (650) appears once, in the row only —
+    // without a currency suffix, since the new amount right next to it
+    // already states the unit.
+    expect(screen.getByText("650,00", { selector: "span" })).toBeInTheDocument();
     // The new amount (700) appears twice: the row's own cell, and the
     // totals card's "Zálohy k vyúčtování" figure — which must reconcile
     // with the projected (post-change) state the row already shows, not
@@ -480,6 +487,89 @@ describe("ContractChargesTab", () => {
     // stays on the page regardless.
     expect(within(chargeRow).queryByRole("button", { name: "Upravit" })).not.toBeInTheDocument();
     expect(within(chargeRow).queryByRole("button", { name: "Ukončit" })).not.toBeInTheDocument();
+  });
+
+  it("includes a brand-new not-yet-started charge in the total, labelling it 'od <date>' with no strikethrough", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
+        GET: () =>
+          jsonResponse({
+            charges: [recurringChargeSummary({ validFrom: "2099-02-01", validTo: null, amountMinor: 70_000 })],
+          }),
+      },
+    });
+
+    renderApp(poplatkyUrl());
+    const row = await screen.findByRole("row", { name: /Vodné a stočné/ });
+
+    // No predecessor to replace, so this reads "od <date>" — not "změna
+    // od <date>" — and the amount has nothing to strike through.
+    expect(within(row).getByText(/^od 1\. 2\. 2099$/)).toBeInTheDocument();
+    expect(within(row).queryByText(/změna od/)).not.toBeInTheDocument();
+    expect(within(row).queryByText("line-through")).not.toBeInTheDocument();
+    // The row's own amount is already shown as the current figure — the
+    // total must include it, not just today's (nonexistent) charges.
+    expect(screen.getByText(/Celkem měsíčně od 1\. 2\. 2099/)).toBeInTheDocument();
+    expect(amountFollowing("Zálohy k vyúčtování")).toBe("700,00 Kč");
+  });
+
+  it("shows an 'ukončeno' indicator for a fully-ended charge and excludes it from the total", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
+        GET: () =>
+          jsonResponse({
+            charges: [recurringChargeSummary({ validFrom: "2020-01-01", validTo: "2020-06-30" })],
+          }),
+      },
+    });
+
+    renderApp(poplatkyUrl());
+    const row = await screen.findByRole("row", { name: /Vodné a stočné/ });
+
+    expect(within(row).getByText(/ukončeno 30\. 6\. 2020/)).toBeInTheDocument();
+    // No open version remains, so there is nothing left to act on.
+    expect(within(row).queryByRole("button", { name: "Upravit" })).not.toBeInTheDocument();
+    expect(within(row).queryByRole("button", { name: "Ukončit" })).not.toBeInTheDocument();
+    // A charge that stopped costing anything years ago must not still be
+    // summed into what's currently owed.
+    expect(amountFollowing("Aktuálně celkem měsíčně")).toBe("14 500,00 Kč");
+  });
+
+  it("shows a future-dated closed version as upcoming, not history, in the disclosure", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
+        GET: () =>
+          jsonResponse({
+            charges: [
+              recurringChargeSummary({ id: "current", validFrom: "2020-01-01", validTo: null }),
+              // A short-lived future version — both bounds already known,
+              // so it's "closed" (validTo set) despite not having started.
+              recurringChargeSummary({
+                id: "future-closed",
+                validFrom: "2099-01-01",
+                validTo: "2099-06-30",
+                amountMinor: 80_000,
+              }),
+            ],
+          }),
+      },
+    });
+    const user = userEvent.setup();
+
+    renderApp(poplatkyUrl());
+    await screen.findByRole("cell", { name: "Vodné a stočné" });
+    // The disclosure is a native <details>/<summary> — clicking the
+    // summary's own text toggles it open, same as a real user would.
+    await user.click(screen.getByText(/Zobrazit historii/));
+
+    expect(screen.getByText(/Od 1\. 1\. 2099/)).toBeInTheDocument();
+    expect(screen.queryByText("Historie")).not.toBeInTheDocument();
   });
 
   it("shows an empty state for adjustments before any exist", async () => {

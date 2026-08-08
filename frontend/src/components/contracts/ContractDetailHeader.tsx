@@ -10,6 +10,7 @@ import { buttonClasses } from "@/components/ui/buttonVariants";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import {
+  CONTRACT_STATUS_LABELS,
   TEMPORAL_STATE_LABELS,
   TEMPORAL_STATE_TONES,
   formatContractPeriod,
@@ -17,7 +18,7 @@ import {
 import { TerminateContractDialog } from "@/components/contracts/TerminateContractDialog";
 import type { CurrentChargeTotals } from "@/lib/chargeTotals";
 import { utcTodayIsoDate } from "@/lib/date";
-import { formatMoney } from "@/lib/money";
+import { formatMoney, formatMoneyWithoutCurrency } from "@/lib/money";
 
 // `field.message` on an `ApiFieldError` is English and meant for logs, not
 // end users (see http.ts's doc comment) — the only field error reachable
@@ -52,7 +53,10 @@ function describeActionError(error: unknown, fallback: string): string {
  * the contract as a whole, not to any one tab. `totals` is `undefined`
  * while the recurring-charges query the shell fetches for it is still
  * pending, in which case the monthly total is simply omitted rather than
- * showing a stale or zero figure. */
+ * showing a stale or zero figure — and omitted the same way whenever the
+ * contract isn't currently occupying its unit (upcoming/ended/terminated),
+ * since a bare "0,00 Kč / měsíc" next to real agreed rent a few cards down
+ * reads as broken, not as "nothing due yet". */
 export function ContractDetailHeader({
   contract,
   totals,
@@ -75,7 +79,7 @@ export function ContractDetailHeader({
   const primaryParty = contract.parties.find((party) => party.isPrimaryContact) ?? contract.parties[0];
 
   return (
-    <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3 px-6 pb-4 pt-2">
+    <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3 px-6 pb-4 pt-2">
       <div className="flex flex-col gap-1.5">
         <div className="flex items-center gap-2.5">
           <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
@@ -86,22 +90,22 @@ export function ContractDetailHeader({
           </StatusBadge>
         </div>
         <p className="text-sm text-slate-500">
-          {formatContractPeriod(contract.startsOn, contract.endsOn)} · splatnost{" "}
-          {contract.paymentDueDay}. v měsíci
+          {CONTRACT_STATUS_LABELS[contract.status]} · {formatContractPeriod(contract.startsOn, contract.endsOn)}
+          {" "}· splatnost {contract.paymentDueDay}. v měsíci
           {primaryParty ? ` · ${primaryParty.firstName} ${primaryParty.lastName}` : ""}
         </p>
       </div>
 
       <div className="flex flex-wrap items-end justify-end gap-x-6 gap-y-3">
-        {totals ? (
+        {totals && totals.isContractCurrentlyActive ? (
           <div className="text-right">
             <p className="text-2xl font-semibold text-slate-900">
               {formatMoney(totals.totalMinor, contract.currencyCode)}{" "}
               <span className="text-sm font-normal text-slate-500">/ měsíc</span>
             </p>
             <p className="mt-0.5 text-[13px] text-slate-500">
-              {formatMoney(totals.fixedTotalMinor, contract.currencyCode)} pevné ·{" "}
-              {formatMoney(totals.settleableTotalMinor, contract.currencyCode)} zálohy
+              {formatMoneyWithoutCurrency(totals.fixedTotalMinor)} pevné ·{" "}
+              {formatMoneyWithoutCurrency(totals.settleableTotalMinor)} zálohy
             </p>
           </div>
         ) : null}

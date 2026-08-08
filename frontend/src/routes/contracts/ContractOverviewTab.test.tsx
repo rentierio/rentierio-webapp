@@ -81,6 +81,33 @@ describe("ContractOverviewTab", () => {
     expect(screen.getByText("Hlavní kontakt")).toBeInTheDocument();
   });
 
+  it("explains, rather than showing a bare zero, when a contract isn't currently occupying its unit", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: {
+        GET: () =>
+          jsonResponse(
+            contractSummary({ temporalState: "upcoming", startsOn: "2099-01-01", endsOn: null }),
+          ),
+      },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
+        GET: () => jsonResponse({ charges: [] }),
+      },
+    });
+
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+
+    await screen.findByRole("heading", { name: "Dům Křižíkova · Byt 1" });
+    // The header omits the monthly total entirely instead of showing
+    // "0,00 Kč / měsíc" next to a contract that plainly has agreed rent
+    // (visible in the terms card right below it).
+    expect(screen.queryByText("/ měsíc")).not.toBeInTheDocument();
+    // The Poplatky summary card explains why, instead of a bare zero.
+    expect(
+      await screen.findByText("Smlouva aktuálně neprobíhá, poplatky se momentálně neúčtují."),
+    ).toBeInTheDocument();
+  });
+
   it("hides every edit entry point once a contract is cancelled or terminated", async () => {
     fetchSpy = mockFetchRoutesByMethod({
       ...baseAuthHandlers(),

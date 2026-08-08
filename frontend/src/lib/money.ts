@@ -50,6 +50,20 @@ export function formatMinorAsMoney(minor: number): string {
 }
 
 /**
+ * Formats an integer count of minor units with a thousands-separated whole
+ * part but no currency suffix (e.g. `145000000` -> `"1 450 000,00"`) — for
+ * the rare display spot that shows two amounts side by side with only the
+ * leading one carrying the currency (e.g. a struck-through old amount next
+ * to its replacement), so the unit isn't stated twice.
+ */
+export function formatMoneyWithoutCurrency(minor: number): string {
+  const sign = minor < 0 ? "-" : "";
+  const [wholePart, fractionalPart] = formatMinorAsMoney(Math.abs(minor)).split(",");
+  const withThousands = (wholePart ?? "").replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+  return `${sign}${withThousands},${fractionalPart}`;
+}
+
+/**
  * Formats an integer count of minor units as a display amount with a
  * thousands-separated whole part and a currency suffix (e.g. `145000000`,
  * `"CZK"` -> `"1 450 000,00 Kč"`, `-145000000` -> `"-1 450 000,00 Kč"`) —
@@ -57,9 +71,6 @@ export function formatMinorAsMoney(minor: number): string {
  * shown read-only.
  */
 export function formatMoney(minor: number, currencyCode: string): string {
-  const sign = minor < 0 ? "-" : "";
-  const [wholePart, fractionalPart] = formatMinorAsMoney(Math.abs(minor)).split(",");
-  const withThousands = (wholePart ?? "").replace(/\B(?=(\d{3})+(?!\d))/g, " ");
   const suffix = currencyCode === "CZK" ? "Kč" : currencyCode;
-  return `${sign}${withThousands},${fractionalPart} ${suffix}`;
+  return `${formatMoneyWithoutCurrency(minor)} ${suffix}`;
 }
