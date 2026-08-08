@@ -96,9 +96,13 @@ export function ContractDetailHeader({
         </p>
       </div>
 
-      <div className="flex flex-wrap items-end justify-end gap-x-6 gap-y-3">
+      <div className="flex flex-wrap items-start gap-x-6 gap-y-3 sm:items-end sm:justify-end">
         {totals && totals.isContractCurrentlyActive ? (
-          <div className="text-right">
+          // Left-aligned once this wraps onto its own line on a narrow
+          // screen (matching every other left-aligned block in this
+          // header) — right-aligned only from `sm` up, where it sits
+          // beside the title instead of stacking below it.
+          <div className="text-left sm:text-right">
             <p className="text-2xl font-semibold text-slate-900">
               {formatMoney(totals.totalMinor, contract.currencyCode)}{" "}
               <span className="text-sm font-normal text-slate-500">/ měsíc</span>
