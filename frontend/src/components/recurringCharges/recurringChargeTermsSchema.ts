@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { isPeriodStart } from "@/lib/billingPeriods";
+import { addDaysToIsoDate } from "@/lib/date";
 import { parseMoneyToMinor } from "@/lib/money";
 
 // Frontend validation improves usability but never replaces the backend's
@@ -34,10 +36,26 @@ const chargeTermsShape = {
   participatesInSettlement: z.boolean(),
 };
 
+/** `validFrom`/`validTo` are now always picked from a `<select>` of
+ * pre-computed billing-period boundaries (see `billingPeriods.ts`), so these
+ * checks should never actually fire in practice — kept as UX-only
+ * defense-in-depth, mirroring the authoritative check in
+ * `domain::recurring_charge::validate_valid_from_is_period_start`/
+ * `validate_valid_to_is_period_end`, with the same field/code pairing
+ * `RecurringChargesSection.tsx`'s `FIELD_ERROR_MESSAGES` already uses for
+ * the backend's own version of these errors. */
 function refineDates(
+  contractStartsOn: string,
   values: { noEndDate: boolean; validFrom: string; validTo: string },
   ctx: z.RefinementCtx,
 ): void {
+  if (!isPeriodStart(contractStartsOn, values.validFrom)) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["validFrom"],
+      message: "Změna může začít jen od začátku zúčtovacího období.",
+    });
+  }
   if (values.noEndDate) {
     return;
   }
@@ -51,26 +69,38 @@ function refineDates(
       path: ["validTo"],
       message: "Datum ukončení nesmí předcházet datu začátku platnosti.",
     });
+    return;
+  }
+  if (!isPeriodStart(contractStartsOn, addDaysToIsoDate(values.validTo, 1))) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["validTo"],
+      message: "Datum ukončení musí být koncem zúčtovacího období.",
+    });
   }
 }
 
-export const chargeTermsSchema = z.object(chargeTermsShape).superRefine(refineDates);
+export function buildChargeTermsSchema(contractStartsOn: string) {
+  return z.object(chargeTermsShape).superRefine((values, ctx) => refineDates(contractStartsOn, values, ctx));
+}
 
-export const newRecurringChargeSchema = z
-  .object({
-    category: z.string().min(1, "Zvolte kategorii poplatku."),
-    customLabel: z
-      .string()
-      .max(CUSTOM_LABEL_MAX_LEN, `Název může mít nejvýše ${CUSTOM_LABEL_MAX_LEN} znaků.`),
-    ...chargeTermsShape,
-  })
-  .superRefine((values, ctx) => {
-    refineDates(values, ctx);
-    if (values.category === "custom" && values.customLabel.trim() === "") {
-      ctx.addIssue({
-        code: "custom",
-        path: ["customLabel"],
-        message: "Zadejte název vlastního poplatku.",
-      });
-    }
-  });
+export function buildNewRecurringChargeSchema(contractStartsOn: string) {
+  return z
+    .object({
+      category: z.string().min(1, "Zvolte kategorii poplatku."),
+      customLabel: z
+        .string()
+        .max(CUSTOM_LABEL_MAX_LEN, `Název může mít nejvýše ${CUSTOM_LABEL_MAX_LEN} znaků.`),
+      ...chargeTermsShape,
+    })
+    .superRefine((values, ctx) => {
+      refineDates(contractStartsOn, values, ctx);
+      if (values.category === "custom" && values.customLabel.trim() === "") {
+        ctx.addIssue({
+          code: "custom",
+          path: ["customLabel"],
+          message: "Zadejte název vlastního poplatku.",
+        });
+      }
+    });
+}

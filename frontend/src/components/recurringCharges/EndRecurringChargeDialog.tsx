@@ -1,16 +1,21 @@
 import { Alert } from "@/components/ui/Alert";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
-import { TextInput } from "@/components/ui/TextInput";
+import { SelectInput } from "@/components/ui/SelectInput";
+import { formatIsoDate } from "@/lib/date";
 
 /** Ends a charge definition's currently open version with no replacement —
- * mirrors `TerminateContractDialog`'s shape exactly (one extra date field
- * beyond a plain confirm), including keeping `validTo` fully controlled by
- * the caller rather than reset via an effect keyed on `open`. */
+ * mirrors `TerminateContractDialog`'s shape exactly (one extra field beyond
+ * a plain confirm), including keeping `validTo` fully controlled by the
+ * caller rather than reset via an effect keyed on `open`. `validTo` is a
+ * period-end `<select>`, not a free date — see
+ * `CreateRecurringChargeDialog`'s identical comment — populated by the
+ * caller via `validToOptions`. */
 export function EndRecurringChargeDialog({
   open,
   title,
   validTo,
+  validToOptions,
   onValidToChange,
   isEnding,
   errorMessage,
@@ -20,6 +25,7 @@ export function EndRecurringChargeDialog({
   open: boolean;
   title: string;
   validTo: string;
+  validToOptions: string[];
   onValidToChange: (validTo: string) => void;
   isEnding: boolean;
   errorMessage?: string | null;
@@ -30,12 +36,17 @@ export function EndRecurringChargeDialog({
     <Dialog open={open} onClose={onCancel} title={title}>
       <p>Poplatek se od zvoleného data dále neuplatní. Dosavadní historie zůstane zachována.</p>
       <div className="mt-4">
-        <TextInput
+        <SelectInput
           label="Platí do"
-          type="date"
           value={validTo}
           onChange={(event) => onValidToChange(event.target.value)}
-        />
+        >
+          {validToOptions.map((periodEnd) => (
+            <option key={periodEnd} value={periodEnd}>
+              do {formatIsoDate(periodEnd)}
+            </option>
+          ))}
+        </SelectInput>
       </div>
       {errorMessage ? (
         <div className="mt-3">

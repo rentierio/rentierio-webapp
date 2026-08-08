@@ -8,16 +8,24 @@ import { SelectInput } from "@/components/ui/SelectInput";
 import { TextInput } from "@/components/ui/TextInput";
 import { CHARGE_CATEGORY_OPTIONS } from "@/components/recurringCharges/chargeCategoryOptions";
 import type { NewChargeDraft } from "@/components/recurringCharges/recurringChargeTermsModel";
-import { newRecurringChargeSchema } from "@/components/recurringCharges/recurringChargeTermsSchema";
+import { buildNewRecurringChargeSchema } from "@/components/recurringCharges/recurringChargeTermsSchema";
+import { PERIOD_OPTIONS_COUNT, periodEndFor, periodStartsFrom } from "@/lib/billingPeriods";
+import { formatIsoDate } from "@/lib/date";
 
 /** Adds a charge definition's first version. Currency is not a form field:
  * every charge must share its contract's own currency (see
  * `domain::recurring_charge::validate_charge_currency_matches_contract`),
  * so there is only ever one correct choice — the label shows it instead of
- * asking the user to pick it. */
+ * asking the user to pick it. `validFrom`/`validTo` are period `<select>`s,
+ * not free dates — a charge's rate can only ever start/end at a billing
+ * period boundary (see `domain::recurring_charge`'s "billing periods" doc
+ * section) — populated from `defaultValues.validFrom` onward, since a new
+ * charge is never backfilled further into the past than the period the
+ * caller already defaulted to. */
 export function CreateRecurringChargeDialog({
   open,
   currencyCode,
+  contractStartsOn,
   defaultValues,
   isSubmitting,
   submitError,
@@ -27,6 +35,7 @@ export function CreateRecurringChargeDialog({
 }: {
   open: boolean;
   currencyCode: string;
+  contractStartsOn: string;
   defaultValues: NewChargeDraft;
   isSubmitting: boolean;
   submitError: string | null;
@@ -44,12 +53,19 @@ export function CreateRecurringChargeDialog({
     handleSubmit,
     formState: { errors },
   } = useForm<NewChargeDraft>({
-    resolver: zodResolver(newRecurringChargeSchema),
+    resolver: zodResolver(buildNewRecurringChargeSchema(contractStartsOn)),
     defaultValues,
   });
   const category = useWatch({ control, name: "category" });
   const noEndDate = useWatch({ control, name: "noEndDate" });
+  const validFrom = useWatch({ control, name: "validFrom" });
   const amountLabel = `Částka (${currencyCode === "CZK" ? "Kč" : currencyCode})`;
+  const validFromOptions = periodStartsFrom(contractStartsOn, defaultValues.validFrom, PERIOD_OPTIONS_COUNT);
+  const validToOptions = periodStartsFrom(
+    contractStartsOn,
+    validFrom || defaultValues.validFrom,
+    PERIOD_OPTIONS_COUNT,
+  ).map((periodStart) => periodEndFor(contractStartsOn, periodStart));
 
   return (
     <Dialog open={open} onClose={onCancel} title="Přidat poplatek" className="max-w-lg">
@@ -84,25 +100,35 @@ export function CreateRecurringChargeDialog({
           aria-invalid={errors.amount ? true : undefined}
           {...register("amount")}
         />
-        <TextInput
+        <SelectInput
           label="Platí od"
-          type="date"
           hint={errors.validFrom?.message ?? fieldErrors?.validFrom}
           aria-invalid={errors.validFrom ? true : undefined}
           {...register("validFrom")}
-        />
+        >
+          {validFromOptions.map((periodStart) => (
+            <option key={periodStart} value={periodStart}>
+              od {formatIsoDate(periodStart)}
+            </option>
+          ))}
+        </SelectInput>
         <label className="flex items-center gap-2 text-sm text-slate-800">
           <input type="checkbox" {...register("noEndDate")} />
           Bez data ukončení
         </label>
         {!noEndDate ? (
-          <TextInput
+          <SelectInput
             label="Platí do"
-            type="date"
             hint={errors.validTo?.message}
             aria-invalid={errors.validTo ? true : undefined}
             {...register("validTo")}
-          />
+          >
+            {validToOptions.map((periodEnd) => (
+              <option key={periodEnd} value={periodEnd}>
+                do {formatIsoDate(periodEnd)}
+              </option>
+            ))}
+          </SelectInput>
         ) : null}
         <TextInput
           label="Den splatnosti"
