@@ -211,14 +211,18 @@ just its initial implementation:
   bound (the contract's `endsOn`/`terminatedOn`) is deliberately left
   unbounded for now — see `.agents/roadmap.md`'s PR 2.4.
 - The contract-level charge management UI
-  (`frontend/src/components/recurringCharges/`, wired into
-  `ContractDetailPage`) never shows a currency field on the create/edit
-  forms — a charge's currency is always the contract's own
-  (`validate_charge_currency_matches_contract` leaves no other valid
-  choice), so the frontend sends it automatically instead of asking the
-  user to pick a value that could only ever be wrong. Its "currently
-  effective" total (split into fixed vs settleable, by
-  `participatesInSettlement`) is computed client-side with
+  (`frontend/src/components/recurringCharges/`, wired into the Poplatky tab
+  as `ContractChargesTab`/`RecurringChargesSection`, and summarized
+  read-only on the Přehled tab as `ChargesSummaryCard`) never shows a
+  currency field on the create/edit forms — a charge's currency is always
+  the contract's own (`validate_charge_currency_matches_contract` leaves no
+  other valid choice), so the frontend sends it automatically instead of
+  asking the user to pick a value that could only ever be wrong. The
+  "currently effective" total (split into fixed vs settleable, by
+  `participatesInSettlement`) is computed client-side by
+  `lib/chargeTotals.ts`'s `computeCurrentChargeTotals`, shared by both of
+  those surfaces and the contract header so they can't disagree; it in turn
+  uses `chargeCategoryOptions.ts`'s `resolveChargeGroupDisplay`, built on
   `lib/date.ts`'s `isEffectiveOnDate`, the frontend mirror of
   `domain::recurring_charge::is_effective_on` — keep the two in sync if
   either changes.

@@ -63,8 +63,9 @@ updates:
   `overriddenBody`, re-show the template's own text) — no dedicated
   endpoint needed.
 - A draft is per-contract, not per-template — `GET
-  .../rental-contracts/:id/documents/drafts` returns at most one open draft
-  (mirrors `recurring_charges`' "one open version" shape, not a list).
+  .../rental-contracts/:id/documents/drafts` returns a single draft object
+  (`null` if none open), never an array: at most one open draft per
+  contract, mirroring `recurring_charges`' "one open version" shape.
 
 ### 1.2 "+ Nový dodatek" dialog's two paths
 
@@ -73,11 +74,12 @@ differently:
 
 - **Ze změny podmínek**: the dialog needs to know the pending, unacknowledged
   charge change to prefill amount/date/article. This is the same computation
-  the frontend's `findScheduledChange` (already shipped, pure client-side)
-  performs today for the amber "změna od" row — the backend does **not**
-  need a new endpoint for detecting the change itself. What it does need is
-  somewhere to record `Nechat bez dodatku`'s acknowledgement (§1.3 below),
-  since without it this option would never stop being offered for the same
+  the frontend's `resolveChargeGroupDisplay` (already shipped, pure
+  client-side — see `chargeCategoryOptions.ts`) performs today for the
+  amber "změna od"/"od" row treatment — the backend does **not** need a new
+  endpoint for detecting the change itself. What it does need is somewhere
+  to record `Nechat bez dodatku`'s acknowledgement (§1.3 below), since
+  without it this option would never stop being offered for the same
   change.
 - **Prázdný dodatek**: no prefill; the wizard opens with only the
   system-supplied header/footer articles (contract number, parties,
@@ -91,19 +93,38 @@ in-place state (`domain::adjustment`'s own reasoning applies here nearly
 verbatim):
 
 ```sql
+-- Every other table that references recurring_charges from a workspace-
+-- scoped row does so through a composite FK to (id, workspace_id), never a
+-- bare `recurring_charge_id` — see recurring_charges' own FK to
+-- rental_contracts for the pattern, and utility_meters' own added
+-- `units_id_property_id_workspace_id_unique` for precedent on adding the
+-- unique constraint a composite FK needs when the referenced table didn't
+-- already have one. recurring_charges itself only has a plain PRIMARY KEY
+-- on `id` today, so this migration must add that constraint first:
+alter table recurring_charges
+  add constraint recurring_charges_id_workspace_id_unique unique (id, workspace_id);
+
 create table recurring_charge_change_acknowledgements (
-  id uuid primary key,
-  workspace_id uuid not null,
-  recurring_charge_id uuid not null references recurring_charges(id),
-  acknowledged_valid_from date not null,  -- identifies *which* version's start this covers
-  created_at timestamptz not null default now()
+  id uuid primary key default gen_random_uuid(),
+  workspace_id uuid not null references workspaces (id) on delete cascade,
+  recurring_charge_id uuid not null,
+  created_at timestamptz not null default now(),
+  constraint recurring_charge_change_acknowledgements_charge_id_workspace_id_fkey
+    foreign key (recurring_charge_id, workspace_id)
+    references recurring_charges (id, workspace_id)
 );
 ```
 
 The banner's suppression check is: does an acknowledgement exist for this
-charge's currently-open version's `valid_from`? If the charge is later
-superseded again, a *new* `valid_from` means a new, distinct change to
-acknowledge — the old acknowledgement doesn't silently cover it.
+charge (`recurring_charge_id`)? A charge identity (`contract_id`/category/
+`custom_label`) never changes across `supersede` calls, but the FK target
+here is intentionally the specific *version* row — the same one whose
+`valid_from` the pending-change UI is currently showing (`resolveChargeGroupDisplay`'s
+`replacedVersion`'s `id`) — not the identity, so a later supersession
+naturally means a different `recurring_charge_id` (the new version's own
+row) with no acknowledgement yet, and the banner reappears for it correctly
+without needing a separate `valid_from` column to distinguish versions:
+the version row itself already does.
 
 ### 1.4 Draft save/resume and the immutability rule
 
