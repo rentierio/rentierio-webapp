@@ -758,9 +758,16 @@ test.describe("rental contracts", () => {
     await page.getByRole("heading", { level: 1, name: "Nájemní smlouvy" }).waitFor();
     await expect(page.getByText("2 z 2 nájmů")).toBeVisible();
 
-    // Narrow to one property.
+    // Narrow to one property. Clicking the <label> itself (not the
+    // checkbox role directly): the real input is visually hidden via
+    // Tailwind's sr-only (absolute + clip-rect, collapsed to ~0 visible
+    // area), so Playwright's own point-based actionability check can never
+    // find a valid click target on the input itself — a real mouse user
+    // clicking anywhere on the label still toggles it natively regardless,
+    // since that's ordinary <label>/<input> association, unrelated to
+    // Playwright's stricter geometry requirement.
     await page.getByRole("button", { name: "Všechny nemovitosti" }).click();
-    await page.getByRole("checkbox", { name: /Klatovská 108/ }).check();
+    await page.locator("label").filter({ hasText: "Klatovská 108" }).click();
     await expect(page.getByText("1 z 2 nájmů")).toBeVisible();
     await expect(page.getByRole("button", { name: "Klatovská 108" })).toBeVisible();
     await expect(page.getByText("Byt 1")).toBeVisible();
@@ -775,7 +782,7 @@ test.describe("rental contracts", () => {
 
     // Combine with a state filter that can't match anything left.
     await page.getByRole("button", { name: "Všechny stavy" }).click();
-    await page.getByRole("checkbox", { name: /Zrušené/ }).check();
+    await page.locator("label").filter({ hasText: "Zrušené" }).click();
     await expect(page.getByText("Žádné smlouvy v tomto filtru")).toBeVisible();
     await expect(page.getByText("Zkuste jinou nemovitost nebo stav.")).toBeVisible();
 
