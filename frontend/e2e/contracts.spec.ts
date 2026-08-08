@@ -41,11 +41,18 @@ function yesterdayIso(): string {
   return `${year}-${month}-${day}`;
 }
 
-/** A recurring charge's supersession requires the new version's validFrom
- * to be strictly after the version it replaces (see
- * `domain::recurring_charge::validate_supersession`) — a test that creates
- * a charge effective from today and then edits it needs a date strictly
- * later than today for that edit. */
+/** `days` from today as `YYYY-MM-DD` — used to construct a date that stays
+ * genuinely within (or outside) a relative window like "ending soon"
+ * regardless of what day the suite happens to run on. */
+function daysFromTodayIso(days: number): string {
+  const date = new Date();
+  date.setDate(date.getDate() + days);
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
 /** The start of the billing period right after the one starting today —
  * mirrors `lib/billingPeriods.ts`'s `nextPeriodStart` for a contract whose
  * own `startsOn` is today, duplicated here since e2e specs run outside the
@@ -134,6 +141,59 @@ async function createPropertyWithUnit(
   await page.getByRole("heading", { name: "Kontrola a uložení" }).waitFor();
   await page.getByRole("button", { name: "Uložit nemovitost" }).click();
   await page.getByRole("heading", { name: propertyName }).waitFor({ timeout: 10_000 });
+}
+
+/** Same wizard flow as `createPropertyWithUnit`, but starting from "Přidat
+ * nemovitost" instead of "Založit první nemovitost" — the trigger link the
+ * properties list shows once at least one property already exists. */
+async function createAdditionalPropertyWithUnit(
+  page: Page,
+  propertyName: string,
+  unitName: string,
+): Promise<void> {
+  await clickNavLink(page, "Nemovitosti");
+  await page.getByRole("heading", { level: 1, name: "Nemovitosti" }).waitFor();
+  await page.getByRole("link", { name: "Přidat nemovitost" }).click();
+
+  await page.getByRole("heading", { name: "Základní informace" }).waitFor();
+  await page.getByLabel("Interní název nemovitosti").fill(propertyName);
+  await page.getByRole("button", { name: "Pokračovat" }).click();
+
+  await page.getByRole("heading", { name: "Adresa" }).waitFor();
+  await page.getByLabel("Ulice").fill("Testovací");
+  await page.getByLabel("Číslo popisné").fill("2");
+  await page.getByLabel("Město").fill("Praha");
+  await page.getByLabel("PSČ").fill("110 00");
+  await page.getByRole("button", { name: "Pokračovat" }).click();
+
+  await page.getByRole("heading", { name: "Počet jednotek" }).waitFor();
+  await page.getByLabel("Zadat počet jednotek").check();
+  await page.getByRole("spinbutton", { name: "Počet jednotek" }).fill("1");
+  await page.getByRole("button", { name: "Pokračovat" }).click();
+
+  await page.getByRole("heading", { name: "Jednotky" }).waitFor();
+  await page.locator('input[name="units.0.name"]').fill(unitName);
+  await page.getByRole("button", { name: "Pokračovat" }).click();
+
+  await page.getByRole("heading", { name: "Kontrola a uložení" }).waitFor();
+  await page.getByRole("button", { name: "Uložit nemovitost" }).click();
+  await page.getByRole("heading", { name: propertyName }).waitFor({ timeout: 10_000 });
+}
+
+/** Sjednává a contract for the unit whose detail page is already open,
+ * starting today with no end date — the minimum needed for it to show up
+ * as an "Aktuální" contract in the contracts list. */
+async function createIndefiniteContract(
+  page: Page,
+  firstName: string,
+  lastName: string,
+  monthlyRent: string,
+): Promise<void> {
+  await page.getByRole("link", { name: "Sjednat smlouvu" }).click();
+  await fillNewTenantStep(page, firstName, lastName);
+  await fillPeriodStep(page, todayIso(), { indefinite: true });
+  await fillFinancialStepAndReview(page, monthlyRent);
+  await page.getByRole("button", { name: "Uložit smlouvu" }).click();
 }
 
 async function openUnitDetail(page: Page, unitName: string): Promise<void> {
@@ -675,5 +735,77 @@ test.describe("rental contracts", () => {
     await page.getByRole("heading", { name: "Jednorázové úpravy" }).waitFor();
     await expect(page.locator("p", { hasText: "Pokuta za pozdní platbu" })).toBeVisible();
     await expect(page.locator("p", { hasText: "Dobropis za hluk" })).toBeVisible();
+  });
+
+  test("filters the contracts list by property, combines with state, and persists across reload", async ({
+    page,
+  }) => {
+    const email = uniqueTestEmail("contracts-list-filters");
+    await provisionUser(email, "E2E Contracts List Workspace");
+    await loginViaMagicLink(page, email);
+
+    await createPropertyWithUnit(page, "Klatovská 108", "Byt 1");
+    await openUnitDetail(page, "Byt 1");
+    await createIndefiniteContract(page, "Petra", "Malá", "12000");
+    await page.getByRole("heading", { name: "Klatovská 108 · Byt 1" }).waitFor({ timeout: 10_000 });
+
+    await createAdditionalPropertyWithUnit(page, "Vinohradská 12", "Byt 2");
+    await openUnitDetail(page, "Byt 2");
+    await createIndefiniteContract(page, "Petr", "Malý", "15000");
+    await page.getByRole("heading", { name: "Vinohradská 12 · Byt 2" }).waitFor({ timeout: 10_000 });
+
+    await clickNavLink(page, "Smlouvy");
+    await page.getByRole("heading", { level: 1, name: "Nájemní smlouvy" }).waitFor();
+    await expect(page.getByText("2 z 2 nájmů")).toBeVisible();
+
+    // Narrow to one property.
+    await page.getByRole("button", { name: "Všechny nemovitosti" }).click();
+    await page.getByRole("checkbox", { name: /Klatovská 108/ }).check();
+    await expect(page.getByText("1 z 2 nájmů")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Klatovská 108" })).toBeVisible();
+    await expect(page.getByText("Byt 1")).toBeVisible();
+    await expect(page.getByText("Byt 2")).not.toBeVisible();
+    await expect(page).toHaveURL(/properties=.*Klatovsk/);
+
+    // Reload: the filter survives from the URL alone.
+    await page.reload();
+    await page.getByRole("heading", { level: 1, name: "Nájemní smlouvy" }).waitFor();
+    await expect(page.getByText("1 z 2 nájmů")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Klatovská 108" })).toBeVisible();
+
+    // Combine with a state filter that can't match anything left.
+    await page.getByRole("button", { name: "Všechny stavy" }).click();
+    await page.getByRole("checkbox", { name: /Zrušené/ }).check();
+    await expect(page.getByText("Žádné smlouvy v tomto filtru")).toBeVisible();
+    await expect(page.getByText("Zkuste jinou nemovitost nebo stav.")).toBeVisible();
+
+    // Clearing filters restores the full list.
+    await page.getByRole("button", { name: "Zrušit filtry" }).click();
+    await expect(page.getByText("2 z 2 nájmů")).toBeVisible();
+    await expect(page.getByText("Byt 1")).toBeVisible();
+    await expect(page.getByText("Byt 2")).toBeVisible();
+  });
+
+  test("the ending-soon banner's Otevřít link opens the correct contract", async ({ page }) => {
+    const email = uniqueTestEmail("contracts-ending-soon");
+    await provisionUser(email, "E2E Ending Soon Workspace");
+    await loginViaMagicLink(page, email);
+
+    await createPropertyWithUnit(page, "Dům Brzy Končí", "Byt 5");
+    await openUnitDetail(page, "Byt 5");
+    await page.getByRole("link", { name: "Sjednat smlouvu" }).click();
+    await fillNewTenantStep(page, "Eva", "Krátká");
+    // Starts today, ends well within the 30-day "ending soon" window.
+    await fillPeriodStep(page, todayIso(), { endsOn: daysFromTodayIso(15) });
+    await fillFinancialStepAndReview(page, "9000");
+    await page.getByRole("button", { name: "Uložit smlouvu" }).click();
+    await page.getByRole("heading", { name: "Dům Brzy Končí · Byt 5" }).waitFor({ timeout: 10_000 });
+
+    await clickNavLink(page, "Smlouvy");
+    await page.getByRole("heading", { level: 1, name: "Nájemní smlouvy" }).waitFor();
+
+    await expect(page.getByText(/Dům Brzy Končí · Byt 5: nájem končí za/)).toBeVisible();
+    await page.getByRole("link", { name: "Otevřít" }).click();
+    await page.getByRole("heading", { name: "Dům Brzy Končí · Byt 5" }).waitFor({ timeout: 10_000 });
   });
 });
