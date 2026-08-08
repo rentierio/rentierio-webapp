@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import type { RecurringChargeSummary } from "@/api/recurringCharges";
 import {
-  findScheduledChange,
   formatChargeCategory,
   groupChargesByDefinition,
+  resolveChargeGroupDisplay,
 } from "@/components/recurringCharges/chargeCategoryOptions";
 
 function charge(overrides: Partial<RecurringChargeSummary> = {}): RecurringChargeSummary {
@@ -83,41 +83,60 @@ describe("groupChargesByDefinition", () => {
   });
 });
 
-describe("findScheduledChange", () => {
-  it("returns the pending change when the open version starts in the future", () => {
-    const change = findScheduledChange(
-      {
-        versions: [
-          charge({ id: "1", amountMinor: 200_000, validFrom: "2027-01-01", validTo: "2027-09-30" }),
-          charge({ id: "2", amountMinor: 230_000, validFrom: "2027-10-01", validTo: null }),
-        ],
-      },
-      "2027-06-15",
-    );
-    expect(change).toEqual({ oldAmountMinor: 200_000, newAmountMinor: 230_000, changeDate: "2027-10-01" });
+describe("resolveChargeGroupDisplay", () => {
+  it("shows the version effective today when one exists", () => {
+    const version = charge({ id: "1", validFrom: "2027-01-01", validTo: null });
+    const display = resolveChargeGroupDisplay({ versions: [version] }, "2027-06-15");
+    expect(display).toEqual({
+      version,
+      isFutureDated: false,
+      replacedVersion: undefined,
+      isEffectiveToday: true,
+    });
   });
 
-  it("returns null when the open version is already effective today", () => {
-    const change = findScheduledChange(
-      { versions: [charge({ id: "1", validFrom: "2027-01-01", validTo: null })] },
-      "2027-06-15",
-    );
-    expect(change).toBeNull();
+  it("treats a scheduled replacement as future-dated with the old version to strike through", () => {
+    const previous = charge({ id: "1", amountMinor: 200_000, validFrom: "2027-01-01", validTo: "2027-09-30" });
+    const upcoming = charge({ id: "2", amountMinor: 230_000, validFrom: "2027-10-01", validTo: null });
+    const display = resolveChargeGroupDisplay({ versions: [previous, upcoming] }, "2027-06-15");
+    expect(display).toEqual({
+      version: upcoming,
+      isFutureDated: true,
+      replacedVersion: previous,
+      isEffectiveToday: false,
+    });
   });
 
-  it("returns null when there is no open version at all (charge has ended)", () => {
-    const change = findScheduledChange(
-      { versions: [charge({ id: "1", validFrom: "2027-01-01", validTo: "2027-06-30" })] },
-      "2027-08-01",
-    );
-    expect(change).toBeNull();
+  it("treats a brand-new charge (no predecessor) as future-dated with nothing to replace", () => {
+    const upcoming = charge({ id: "1", validFrom: "2027-10-01", validTo: null });
+    const display = resolveChargeGroupDisplay({ versions: [upcoming] }, "2027-06-15");
+    expect(display).toEqual({
+      version: upcoming,
+      isFutureDated: true,
+      replacedVersion: undefined,
+      isEffectiveToday: false,
+    });
   });
 
-  it("returns null when the open version starts in the future but nothing is effective today yet", () => {
-    const change = findScheduledChange(
-      { versions: [charge({ id: "1", validFrom: "2027-10-01", validTo: null })] },
-      "2027-06-15",
-    );
-    expect(change).toBeNull();
+  it("falls back to the most recent version, not future-dated, when the charge has fully ended", () => {
+    const ended = charge({ id: "1", validFrom: "2027-01-01", validTo: "2027-06-30" });
+    const display = resolveChargeGroupDisplay({ versions: [ended] }, "2027-08-01");
+    expect(display).toEqual({
+      version: ended,
+      isFutureDated: false,
+      replacedVersion: undefined,
+      isEffectiveToday: false,
+    });
+  });
+
+  it("resolves the most recent version by validFrom, not array order, across a case-merged custom label", () => {
+    // groupChargesByDefinition merges "Parking"/"parking" into one group;
+    // the backend's own ORDER BY doesn't guarantee validFrom order survives
+    // that merge, so the later-dated version must still win regardless of
+    // which one appears first in `versions`.
+    const laterVersion = charge({ id: "1", customLabel: "parking", validFrom: "2020-01-01", validTo: "2020-06-30" });
+    const earlierVersion = charge({ id: "2", customLabel: "Parking", validFrom: "2019-01-01", validTo: "2019-06-30" });
+    const display = resolveChargeGroupDisplay({ versions: [laterVersion, earlierVersion] }, "2027-01-01");
+    expect(display.version.id).toBe("1");
   });
 });

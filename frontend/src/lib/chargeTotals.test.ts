@@ -57,6 +57,7 @@ describe("computeCurrentChargeTotals", () => {
       fixedTotalMinor: 0,
       settleableTotalMinor: 0,
       totalMinor: 0,
+      earliestFutureDate: null,
     });
   });
 
@@ -103,18 +104,60 @@ describe("computeCurrentChargeTotals", () => {
     expect(totals.totalMinor).toBe(1_820_000);
   });
 
-  it("ignores a charge version that is not effective yet or has already ended", () => {
+  it("excludes a charge that has fully ended with no successor", () => {
+    const contract = contractSummary({ monthlyRentAmountMinor: 1_500_000 });
+    const totals = computeCurrentChargeTotals(
+      contract,
+      [charge({ id: "past", category: "internet", validFrom: "2026-01-01", validTo: "2026-12-31", amountMinor: 999_999 })],
+      "2027-06-15",
+    );
+    // The ended charge no longer costs anything — only the rent fallback
+    // remains, even though its row still renders for history.
+    expect(totals.fixedTotalMinor).toBe(1_500_000);
+    expect(totals.settleableTotalMinor).toBe(0);
+    expect(totals.earliestFutureDate).toBeNull();
+  });
+
+  it("includes a charge that hasn't started yet, flagging its start date", () => {
+    const contract = contractSummary({ monthlyRentAmountMinor: 1_500_000 });
+    const totals = computeCurrentChargeTotals(
+      contract,
+      [charge({ id: "future", category: "electricity", validFrom: "2027-12-01", amountMinor: 999_999 })],
+      "2027-06-15",
+    );
+    // A brand-new charge (no predecessor) already shows its amount in its
+    // own row — the total must include it too, or the two would disagree.
+    expect(totals.settleableTotalMinor).toBe(999_999);
+    expect(totals.earliestFutureDate).toBe("2027-12-01");
+  });
+
+  it("includes both the contractual-rent fallback and a future rent version covering a coverage gap", () => {
+    const contract = contractSummary({ monthlyRentAmountMinor: 1_500_000 });
+    const totals = computeCurrentChargeTotals(
+      contract,
+      // The old rent charge ended and the new one hasn't started yet —
+      // today falls in the gap between them, so the contractual fallback
+      // applies for today *and* the upcoming version's own row still
+      // shows its future amount; both must count.
+      [charge({ id: "rent", category: "rent", validFrom: "2027-09-01", amountMinor: 1_600_000, participatesInSettlement: false })],
+      "2027-06-15",
+    );
+    expect(totals.rentEffectiveToday).toBe(false);
+    expect(totals.fixedTotalMinor).toBe(1_500_000 + 1_600_000);
+    expect(totals.earliestFutureDate).toBe("2027-09-01");
+  });
+
+  it("reports the earliest of several future-dated charges", () => {
     const contract = contractSummary({ monthlyRentAmountMinor: 1_500_000 });
     const totals = computeCurrentChargeTotals(
       contract,
       [
-        charge({ id: "future", category: "electricity", validFrom: "2027-12-01", amountMinor: 999_999 }),
-        charge({ id: "past", category: "internet", validFrom: "2026-01-01", validTo: "2026-12-31", amountMinor: 999_999 }),
+        charge({ id: "a", category: "electricity", validFrom: "2027-12-01" }),
+        charge({ id: "b", category: "water", validFrom: "2027-09-01" }),
       ],
       "2027-06-15",
     );
-    expect(totals.fixedTotalMinor).toBe(1_500_000);
-    expect(totals.settleableTotalMinor).toBe(0);
+    expect(totals.earliestFutureDate).toBe("2027-09-01");
   });
 
   it("returns just the contractual rent when there are no charges at all", () => {
@@ -126,6 +169,7 @@ describe("computeCurrentChargeTotals", () => {
       fixedTotalMinor: 1_200_000,
       settleableTotalMinor: 0,
       totalMinor: 1_200_000,
+      earliestFutureDate: null,
     });
   });
 });
