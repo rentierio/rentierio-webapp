@@ -45,11 +45,20 @@ export function ContractTabBar({ tabs }: { tabs: ContractTab[] }) {
           >
             {tab.label}
             {/* A zero count renders no badge at all — an empty section
-                needs no "0" hint, and it keeps this tab's accessible name
-                exactly its label instead of a run-on "Poplatky0" once the
-                count loads (nothing separates the two text nodes in the
-                computed name). */}
-            {tab.count ? <span className="ml-1.5 text-slate-400">{tab.count}</span> : null}
+                needs no "0" hint. Any count that *does* show is
+                `aria-hidden`: nothing separates the label and count text
+                nodes in the computed accessible name (it would otherwise
+                read "Poplatky5"/"Nájemníci1"), and — since this codebase's
+                exact-name tab queries (`openContractTab` in the e2e specs)
+                rely on a tab's name staying exactly its label — folding the
+                count into the name at all would make every such query
+                start failing the moment that tab's count becomes nonzero,
+                the same failure class that broke the zero case before. */}
+            {tab.count ? (
+              <span aria-hidden="true" className="ml-1.5 text-slate-400">
+                {tab.count}
+              </span>
+            ) : null}
           </Link>
         ),
       )}

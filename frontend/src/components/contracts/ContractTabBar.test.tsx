@@ -98,7 +98,12 @@ describe("ContractTabBar", () => {
     const overviewTab = bar.getByRole("link", { name: "Přehled" });
     expect(overviewTab).toHaveAttribute("data-status", "active");
 
-    const poplatkyTab = bar.getByRole("link", { name: /^Poplatky/ });
+    // Exact match, not a `/^Poplatky/` prefix: the count badge is
+    // `aria-hidden`, so a nonzero count must not fold into the accessible
+    // name at all — a lenient prefix match here would tolerate exactly the
+    // "Poplatky1" run-on regression this asserts against, and which broke
+    // `openContractTab`'s own exact-name e2e lookups once before (`daa4ad8`).
+    const poplatkyTab = bar.getByRole("link", { name: "Poplatky" });
     expect(poplatkyTab).not.toHaveAttribute("data-status", "active");
     expect(poplatkyTab).toHaveTextContent("1");
   });
