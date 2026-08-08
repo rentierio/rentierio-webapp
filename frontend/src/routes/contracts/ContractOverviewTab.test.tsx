@@ -81,6 +81,39 @@ describe("ContractOverviewTab", () => {
     expect(screen.getByText("Hlavní kontakt")).toBeInTheDocument();
   });
 
+  it("hides every edit entry point once a contract is cancelled or terminated", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: {
+        GET: () => jsonResponse(contractSummary({ status: "cancelled", temporalState: "cancelled" })),
+      },
+    });
+
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+
+    await screen.findByRole("heading", { name: "Dům Křižíkova · Byt 1" });
+    // Neither the header's own edit button nor the terms card's "Upravit"
+    // link may reach the edit form — it accepts only confirmed contracts
+    // and would otherwise let a user fill out a form that can never save.
+    expect(screen.queryByRole("link", { name: "Upravit" })).not.toBeInTheDocument();
+  });
+
+  it("offers the terms card's own edit link for a confirmed contract", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: {
+        GET: () => jsonResponse(contractSummary()),
+      },
+    });
+
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+
+    await screen.findByRole("heading", { name: "Dům Křižíkova · Byt 1" });
+    // The header has its own "Upravit" button too — both point at the
+    // same edit route for a confirmed contract.
+    expect(screen.getAllByRole("link", { name: "Upravit" }).length).toBeGreaterThanOrEqual(2);
+  });
+
   it("shows a not-found message for a contract outside this workspace", async () => {
     fetchSpy = mockFetchRoutesByMethod({
       ...baseAuthHandlers(),

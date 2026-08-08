@@ -427,12 +427,15 @@ describe("ContractChargesTab", () => {
     // itself (old amount struck through, new amount, "změna od" qualifier)
     // rather than as a separate, duplicated "Zobrazit historii" entry.
     expect(await screen.findByText(/změna od 1\. 2\. 2099/)).toBeInTheDocument();
-    // Scoped to the struck-through <span>: "650,00 Kč" also happens to be
-    // the totals card's own "Zálohy k vyúčtování" figure (still reflecting
-    // what's effective today, correctly unaffected by the future change),
-    // which an unscoped query would ambiguously also match.
+    // The struck-through old amount (650) appears once, in the row only.
     expect(screen.getByText("650,00 Kč", { selector: "span" })).toBeInTheDocument();
-    expect(screen.getByText("700,00 Kč")).toBeInTheDocument();
+    // The new amount (700) appears twice: the row's own cell, and the
+    // totals card's "Zálohy k vyúčtování" figure — which must reconcile
+    // with the projected (post-change) state the row already shows, not
+    // today's, or the total below the table would silently disagree with
+    // what the row above it displays.
+    expect(screen.getAllByText("700,00 Kč")).toHaveLength(2);
+    expect(screen.getByText(/Celkem měsíčně od 1\. 2\. 2099/)).toBeInTheDocument();
     expect(screen.queryByText(/Zobrazit historii/)).not.toBeInTheDocument();
   });
 

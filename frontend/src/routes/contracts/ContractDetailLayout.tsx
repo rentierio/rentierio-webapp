@@ -8,7 +8,7 @@ import type { ContractTab } from "@/components/contracts/ContractTabBar";
 import { ContractTabBar } from "@/components/contracts/ContractTabBar";
 import { groupChargesByDefinition } from "@/components/recurringCharges/chargeCategoryOptions";
 import { computeCurrentChargeTotals } from "@/lib/chargeTotals";
-import { utcTodayIsoDate } from "@/lib/date";
+import { todayIsoDate } from "@/lib/date";
 
 // The parent layout route for `/app/contracts/$contractId` and its six tab
 // children — renders the breadcrumb, title row, and tab bar once, so every
@@ -50,8 +50,12 @@ export function ContractDetailLayout() {
   }
 
   const contract = contractQuery.data;
+  // Local date, not UTC — matches the same "today" the Poplatky tab's own
+  // charge totals (RecurringChargesSection, ChargesSummaryCard) already
+  // use, so the reported total can't disagree depending on which tab is
+  // open during the UTC/local offset window (e.g. 00:00-01:00 in Prague).
   const totals = chargesQuery.data
-    ? computeCurrentChargeTotals(contract, chargesQuery.data.charges, utcTodayIsoDate())
+    ? computeCurrentChargeTotals(contract, chargesQuery.data.charges, todayIsoDate())
     : undefined;
   const chargeDefinitionCount = chargesQuery.data
     ? groupChargesByDefinition(chargesQuery.data.charges).length

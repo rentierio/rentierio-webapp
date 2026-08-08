@@ -15,13 +15,15 @@ export function ContractTermsCard({ contract }: { contract: ContractSummary }) {
     <Card className="flex flex-col gap-0 p-0">
       <div className="flex items-center justify-between px-6 py-4">
         <h2 className="text-[15px] font-semibold text-slate-900">Podmínky smlouvy</h2>
-        <Link
-          to="/app/contracts/$contractId/edit"
-          params={{ contractId: contract.id }}
-          className="text-[13px] font-medium text-brand-600 hover:text-brand-700"
-        >
-          Upravit
-        </Link>
+        {contract.status === "confirmed" ? (
+          <Link
+            to="/app/contracts/$contractId/edit"
+            params={{ contractId: contract.id }}
+            className="text-[13px] font-medium text-brand-600 hover:text-brand-700"
+          >
+            Upravit
+          </Link>
+        ) : null}
       </div>
       <div className="grid grid-cols-2 gap-x-6 gap-y-4 px-6 pb-5">
         <div>

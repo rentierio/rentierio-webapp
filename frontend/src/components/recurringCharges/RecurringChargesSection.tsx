@@ -163,12 +163,31 @@ export function RecurringChargesSection({ contract }: { contract: ContractSummar
   // since-cancelled contract is exactly the cleanup it should still
   // allow), so it stays available regardless of status.
   const canCreateOrSupersedeCharges = contract.status !== "cancelled";
-  const {
-    isContractCurrentlyActive,
-    rentEffectiveToday,
-    fixedTotalMinor: fixedTotal,
-    settleableTotalMinor: settleableTotal,
-  } = computeCurrentChargeTotals(contract, chargesQuery.data.charges, today);
+  const { isContractCurrentlyActive, rentEffectiveToday, ...todayTotals } = computeCurrentChargeTotals(
+    contract,
+    chargesQuery.data.charges,
+    today,
+  );
+  // When a charge has a scheduled future change, its row already shows the
+  // *new* amount (old struck through) rather than what's effective today —
+  // so the totals card below must total the same "once scheduled changes
+  // land" state, or it would silently disagree with what the rows above it
+  // display. Reusing `computeCurrentChargeTotals` with the earliest
+  // scheduled change's own date as the cutoff resolves each group to
+  // whichever version is effective *then*, which for an already-open
+  // future version is exactly its new terms.
+  const scheduledChanges = groups
+    .map((group) => findScheduledChange(group, today))
+    .filter((change) => change !== null);
+  const earliestChangeDate =
+    scheduledChanges.length > 0
+      ? scheduledChanges.reduce((earliest, change) =>
+          change.changeDate < earliest.changeDate ? change : earliest,
+        ).changeDate
+      : null;
+  const { fixedTotalMinor: fixedTotal, settleableTotalMinor: settleableTotal } = earliestChangeDate
+    ? computeCurrentChargeTotals(contract, chargesQuery.data.charges, earliestChangeDate)
+    : todayTotals;
 
   return (
     <div className="flex flex-col gap-4">
@@ -200,7 +219,11 @@ export function RecurringChargesSection({ contract }: { contract: ContractSummar
           <p className="text-sm text-slate-900">{formatMoney(settleableTotal, contract.currencyCode)}</p>
         </div>
         <div>
-          <p className="text-sm text-slate-500">Aktuálně celkem měsíčně</p>
+          <p className="text-sm text-slate-500">
+            {earliestChangeDate
+              ? `Celkem měsíčně od ${formatIsoDate(earliestChangeDate)}`
+              : "Aktuálně celkem měsíčně"}
+          </p>
           <p className="text-sm font-semibold text-slate-900">
             {formatMoney(fixedTotal + settleableTotal, contract.currencyCode)}
           </p>
@@ -265,7 +288,15 @@ export function RecurringChargesSection({ contract }: { contract: ContractSummar
                         ) : null}
                       </td>
                       <td className="px-6 py-2.5 text-slate-500">
-                        {displayVersion?.participatesInSettlement ? "Záloha" : "Pevná platba"}
+                        {/* A scheduled change already shows the *new*
+                            amount emphasized in the next cell — its type
+                            must come from that same (open) version, not
+                            the currently-effective one, or the row could
+                            label a future fixed payment "Záloha" (or vice
+                            versa). */}
+                        {(scheduledChange ? openVersion : displayVersion)?.participatesInSettlement
+                          ? "Záloha"
+                          : "Pevná platba"}
                       </td>
                       <td className="px-6 py-2.5 text-right text-slate-900">
                         {scheduledChange ? (

@@ -75,7 +75,7 @@ export function ContractDetailHeader({
   const primaryParty = contract.parties.find((party) => party.isPrimaryContact) ?? contract.parties[0];
 
   return (
-    <div className="flex items-end justify-between gap-6 px-6 pb-4 pt-2">
+    <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3 px-6 pb-4 pt-2">
       <div className="flex flex-col gap-1.5">
         <div className="flex items-center gap-2.5">
           <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
@@ -92,7 +92,7 @@ export function ContractDetailHeader({
         </p>
       </div>
 
-      <div className="flex items-end gap-6">
+      <div className="flex flex-wrap items-end justify-end gap-x-6 gap-y-3">
         {totals ? (
           <div className="text-right">
             <p className="text-2xl font-semibold text-slate-900">
@@ -107,7 +107,7 @@ export function ContractDetailHeader({
         ) : null}
 
         {isConfirmed ? (
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center justify-end gap-2.5">
             <Link
               to="/app/contracts/$contractId/edit"
               params={{ contractId: contract.id }}

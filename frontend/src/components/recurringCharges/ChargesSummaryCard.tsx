@@ -9,7 +9,7 @@ import {
   groupChargesByDefinition,
 } from "@/components/recurringCharges/chargeCategoryOptions";
 import { computeCurrentChargeTotals } from "@/lib/chargeTotals";
-import { formatIsoDate, utcTodayIsoDate } from "@/lib/date";
+import { formatIsoDate, todayIsoDate } from "@/lib/date";
 import { formatMoney } from "@/lib/money";
 
 /** The Přehled tab's compressed, read-only Poplatky summary — a genuinely
@@ -19,7 +19,10 @@ import { formatMoney } from "@/lib/money";
  * they live behind "Zobrazit historii" in the Poplatky tab itself. */
 export function ChargesSummaryCard({ contract }: { contract: ContractSummary }) {
   const chargesQuery = useRecurringCharges(contract.id);
-  const today = utcTodayIsoDate();
+  // Local date, matching RecurringChargesSection's own "today" — using a
+  // different basis (e.g. UTC) here would let the reported total disagree
+  // with the Poplatky tab's during the UTC/local offset window.
+  const today = todayIsoDate();
 
   return (
     <Card className="flex flex-col gap-0 p-0">
@@ -42,6 +45,27 @@ export function ChargesSummaryCard({ contract }: { contract: ContractSummary }) 
         (() => {
           const groups = groupChargesByDefinition(chargesQuery.data.charges);
           const totals = computeCurrentChargeTotals(contract, chargesQuery.data.charges, today);
+          // When a charge has a scheduled future change, its row already
+          // shows the *new* amount (old struck through) rather than what's
+          // effective today — so the footer must total the same "once
+          // scheduled changes land" state instead of today's, or the sum
+          // below the table would silently disagree with what the rows
+          // above it display. Reusing `computeCurrentChargeTotals` with the
+          // earliest scheduled change's own date as the cutoff resolves
+          // each group to whichever version is effective *then*, which for
+          // an already-open future version is exactly its new terms.
+          const scheduledChanges = groups
+            .map((group) => findScheduledChange(group, today))
+            .filter((change) => change !== null);
+          const earliestChangeDate =
+            scheduledChanges.length > 0
+              ? scheduledChanges.reduce((earliest, change) =>
+                  change.changeDate < earliest.changeDate ? change : earliest,
+                ).changeDate
+              : null;
+          const footerTotals = earliestChangeDate
+            ? computeCurrentChargeTotals(contract, chargesQuery.data.charges, earliestChangeDate)
+            : totals;
           return (
             <>
               <table className="w-full text-left text-sm">
@@ -81,7 +105,14 @@ export function ChargesSummaryCard({ contract }: { contract: ContractSummary }) 
                           ) : null}
                         </td>
                         <td className="px-6 py-2.5 text-slate-500">
-                          {effective.participatesInSettlement ? "Záloha" : "Pevná platba"}
+                          {/* A scheduled change already shows the *new*
+                              amount emphasized in the next cell — its type
+                              must come from that same (open) version, not
+                              today's, or the row could label a future fixed
+                              payment "Záloha" (or vice versa). */}
+                          {(scheduledChange ? openVersion : effective)?.participatesInSettlement
+                            ? "Záloha"
+                            : "Pevná platba"}
                         </td>
                         <td className="px-6 py-2.5 text-right text-slate-900">
                           {scheduledChange ? (
@@ -101,8 +132,12 @@ export function ChargesSummaryCard({ contract }: { contract: ContractSummary }) 
                 </tbody>
               </table>
               <div className="flex justify-between border-t border-slate-200 bg-slate-50 px-6 py-3 text-sm font-semibold text-slate-900">
-                <span>Celkem měsíčně</span>
-                <span>{formatMoney(totals.totalMinor, contract.currencyCode)}</span>
+                <span>
+                  {earliestChangeDate
+                    ? `Celkem měsíčně od ${formatIsoDate(earliestChangeDate)}`
+                    : "Celkem měsíčně"}
+                </span>
+                <span>{formatMoney(footerTotals.totalMinor, contract.currencyCode)}</span>
               </div>
             </>
           );
