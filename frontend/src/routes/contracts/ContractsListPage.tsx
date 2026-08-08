@@ -139,7 +139,12 @@ function FilterPopover({
                 <span
                   aria-hidden="true"
                   className={cn(
-                    "flex h-4 w-4 shrink-0 items-center justify-center rounded border",
+                    // pointer-events-none: this decorative visual sits
+                    // directly on top of the real (sr-only) checkbox input
+                    // below — without this, it silently intercepts every
+                    // click meant for that input, for a mouse user and for
+                    // Playwright's own actionability check alike.
+                    "pointer-events-none flex h-4 w-4 shrink-0 items-center justify-center rounded border",
                     checked ? "border-brand-600 bg-brand-600" : "border-slate-300",
                   )}
                 >
