@@ -56,7 +56,10 @@ export function AppHeader() {
         </button>
       </div>
 
-      <div className="hidden items-center justify-between gap-4 px-6 py-3 md:flex">
+      {/* h-16, matching AppSidebar's own logo block exactly — see its
+          comment for why a shared fixed height (not matching padding
+          alone) is what keeps the two border-b lines aligned. */}
+      <div className="hidden h-16 items-center justify-between gap-4 px-6 md:flex">
         <p className="text-sm font-medium text-slate-500">Vývojová verze</p>
 
         {user && workspace ? (
