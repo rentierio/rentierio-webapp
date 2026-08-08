@@ -486,6 +486,34 @@ async fn create_rejects_a_valid_from_before_the_contracts_starts_on() {
     assert_eq!(body["error"]["details"]["fields"][0]["field"], "validFrom");
 }
 
+/// `create_contract_via_http`'s contract always starts `2027-01-01` (a
+/// day-1 anchor), so a billing period only ever starts on the 1st of a
+/// month — a charge cannot change its rate partway through one (see
+/// `domain::recurring_charge`'s "billing periods" doc section).
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn create_rejects_a_valid_from_that_is_not_a_period_start() {
+    let (app, state) = test_app().await;
+    let (_workspace, token) = provision_workspace(&state, "charges-not-period-start").await;
+    let contract_id = create_contract_via_http(&app, &token).await;
+
+    let response = create_charge(
+        &app,
+        &token,
+        &contract_id,
+        sample_charge_payload("water", None, 25_000, "2027-03-15", None),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = json_body(response).await;
+    assert_eq!(body["error"]["code"], "validation_failed");
+    assert_eq!(body["error"]["details"]["fields"][0]["field"], "validFrom");
+    assert_eq!(
+        body["error"]["details"]["fields"][0]["code"],
+        "not_period_start"
+    );
+}
+
 #[tokio::test]
 #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
 async fn different_categories_and_custom_labels_never_conflict_even_overlapping() {

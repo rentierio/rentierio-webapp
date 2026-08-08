@@ -164,6 +164,19 @@ pub async fn create(
     {
         errors.extend(start_errors);
     }
+    if let Err(period_errors) = domain::recurring_charge::validate_valid_from_is_period_start(
+        contract_starts_on,
+        charge.valid_from,
+    ) {
+        errors.extend(period_errors);
+    }
+    if let Some(valid_to) = charge.valid_to {
+        if let Err(period_errors) =
+            domain::recurring_charge::validate_valid_to_is_period_end(contract_starts_on, valid_to)
+        {
+            errors.extend(period_errors);
+        }
+    }
     if !errors.is_empty() {
         return Err(CreateChargeError::Validation(errors));
     }
@@ -295,7 +308,7 @@ pub async fn supersede(
 ) -> Result<Option<(RecurringCharge, RecurringCharge)>, SupersedeChargeError> {
     let mut tx = pool.begin().await?;
 
-    if let Some((status, contract_currency_code, _)) =
+    if let Some((status, contract_currency_code, contract_starts_on)) =
         lock_and_check_contract(&mut tx, contract_id, workspace_id).await?
     {
         if status == "cancelled" {
@@ -306,6 +319,20 @@ pub async fn supersede(
             &new_terms.currency_code,
         ) {
             return Err(SupersedeChargeError::Validation(errors));
+        }
+        if let Err(errors) = domain::recurring_charge::validate_valid_from_is_period_start(
+            contract_starts_on,
+            new_terms.valid_from,
+        ) {
+            return Err(SupersedeChargeError::Validation(errors));
+        }
+        if let Some(valid_to) = new_terms.valid_to {
+            if let Err(errors) = domain::recurring_charge::validate_valid_to_is_period_end(
+                contract_starts_on,
+                valid_to,
+            ) {
+                return Err(SupersedeChargeError::Validation(errors));
+            }
         }
     }
 
@@ -448,7 +475,7 @@ pub async fn end(
 ) -> Result<Option<RecurringCharge>, EndChargeError> {
     let mut tx = pool.begin().await?;
 
-    lock_and_check_contract(&mut tx, contract_id, workspace_id).await?;
+    let contract = lock_and_check_contract(&mut tx, contract_id, workspace_id).await?;
 
     let existing = sqlx::query_as::<_, RecurringCharge>(&format!(
         "SELECT {CHARGE_COLUMNS} FROM recurring_charges
@@ -468,8 +495,30 @@ pub async fn end(
         return Err(EndChargeError::InvalidTransition);
     }
 
-    domain::recurring_charge::validate_charge_end(existing.valid_from, ending_valid_to)
-        .map_err(EndChargeError::Validation)?;
+    // `existing` was just found under this exact `(contract_id,
+    // workspace_id)` pair (via the query above), so — per the composite
+    // foreign key `lock_and_check_contract`'s own doc comment describes —
+    // `contract` looked up with that identical pair must be `Some` too;
+    // this could only be `None` if the two queries disagreed on
+    // `(contract_id, workspace_id)`, which they don't.
+    let (_, _, contract_starts_on) = contract
+        .expect("a recurring charge's contract always exists for the same (contract_id, workspace_id) pair the charge itself matched");
+
+    let mut errors = Vec::new();
+    if let Err(end_errors) =
+        domain::recurring_charge::validate_charge_end(existing.valid_from, ending_valid_to)
+    {
+        errors.extend(end_errors);
+    }
+    if let Err(period_errors) = domain::recurring_charge::validate_valid_to_is_period_end(
+        contract_starts_on,
+        ending_valid_to,
+    ) {
+        errors.extend(period_errors);
+    }
+    if !errors.is_empty() {
+        return Err(EndChargeError::Validation(errors));
+    }
 
     let updated = sqlx::query_as::<_, RecurringCharge>(&format!(
         "UPDATE recurring_charges SET valid_to = $1, updated_at = now()
@@ -759,6 +808,58 @@ mod tests {
         assert!(errors
             .iter()
             .any(|e| e.field == "validFrom" && e.code == "before_contract_start"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn create_rejects_a_valid_from_that_is_not_a_period_start() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        // create_contract's contract always starts 2027-01-01 (a day-1
+        // anchor), so only the 1st of a month is a period start.
+        let contract_id = create_contract(&pool, workspace_id).await;
+
+        let charge = sample_charge(
+            contract_id,
+            "water",
+            None,
+            25_000,
+            NaiveDate::from_ymd_opt(2027, 3, 15).unwrap(),
+            None,
+        );
+
+        let result = create(&pool, workspace_id, &charge).await;
+        let Err(CreateChargeError::Validation(errors)) = result else {
+            panic!("expected a Validation error, got {result:?}");
+        };
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "validFrom" && e.code == "not_period_start"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn create_rejects_a_valid_to_that_is_not_a_period_end() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+
+        let charge = sample_charge(
+            contract_id,
+            "water",
+            None,
+            25_000,
+            NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+            Some(NaiveDate::from_ymd_opt(2027, 3, 10).unwrap()),
+        );
+
+        let result = create(&pool, workspace_id, &charge).await;
+        let Err(CreateChargeError::Validation(errors)) = result else {
+            panic!("expected a Validation error, got {result:?}");
+        };
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "validTo" && e.code == "not_period_end"));
     }
 
     /// `custom_label` matching for the overlap constraint is
@@ -1226,6 +1327,51 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn supersede_rejects_a_valid_from_that_is_not_a_period_start() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        // create_contract's contract always starts 2027-01-01 (a day-1
+        // anchor), so only the 1st of a month is a period start.
+        let contract_id = create_contract(&pool, workspace_id).await;
+
+        let original = create(
+            &pool,
+            workspace_id,
+            &sample_charge(
+                contract_id,
+                "water",
+                None,
+                25_000,
+                NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+
+        let new_terms = domain::recurring_charge::validate_new_recurring_charge_version(
+            domain::recurring_charge::NewRecurringChargeVersion {
+                amount_minor: 27_500,
+                currency_code: "CZK".to_string(),
+                valid_from: NaiveDate::from_ymd_opt(2027, 7, 15).unwrap(),
+                valid_to: None,
+                due_day: 15,
+                participates_in_settlement: true,
+            },
+        )
+        .unwrap();
+
+        let result = supersede(&pool, original.id, workspace_id, contract_id, &new_terms).await;
+        let Err(SupersedeChargeError::Validation(errors)) = result else {
+            panic!("expected a Validation error, got {result:?}");
+        };
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "validFrom" && e.code == "not_period_start"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
     async fn supersede_rejects_an_already_closed_version() {
         let pool = test_pool().await;
         let workspace_id = create_workspace(&pool).await;
@@ -1389,6 +1535,46 @@ mod tests {
         )
         .await;
         assert!(matches!(result, Err(EndChargeError::Validation(_))));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn end_rejects_a_valid_to_that_is_not_a_period_end() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        // create_contract's contract always starts 2027-01-01 (a day-1
+        // anchor), so only the last day of a month is a period end.
+        let contract_id = create_contract(&pool, workspace_id).await;
+
+        let original = create(
+            &pool,
+            workspace_id,
+            &sample_charge(
+                contract_id,
+                "internet",
+                None,
+                50_000,
+                NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+
+        let result = end(
+            &pool,
+            original.id,
+            workspace_id,
+            contract_id,
+            NaiveDate::from_ymd_opt(2027, 6, 10).unwrap(),
+        )
+        .await;
+        let Err(EndChargeError::Validation(errors)) = result else {
+            panic!("expected a Validation error, got {result:?}");
+        };
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "validTo" && e.code == "not_period_end"));
     }
 
     #[tokio::test]
@@ -1650,12 +1836,16 @@ mod tests {
         .await
         .unwrap();
 
+        // `end()` now requires `ending_valid_to` to be a period end (see
+        // `domain::recurring_charge::validate_valid_to_is_period_end`) — for
+        // this day-1-anchor contract that's the last day of a month, e.g.
+        // March 31, not March 10.
         end(
             &pool,
             charge.id,
             workspace_id,
             contract_id,
-            NaiveDate::from_ymd_opt(2027, 3, 10).unwrap(),
+            NaiveDate::from_ymd_opt(2027, 3, 31).unwrap(),
         )
         .await
         .unwrap();
@@ -1671,6 +1861,73 @@ mod tests {
         assert!(remaining
             .iter()
             .all(|o| o.period_start == NaiveDate::from_ymd_opt(2027, 2, 1).unwrap()));
+
+        let regenerated = crate::monthly_obligations::generate_for_period(
+            &pool,
+            contract_id,
+            workspace_id,
+            NaiveDate::from_ymd_opt(2027, 3, 1).unwrap(),
+        )
+        .await
+        .unwrap();
+        // The water charge covers all of March (valid_to = March 31, a
+        // period end), so unlike the pre-period-alignment version of this
+        // test, nothing is prorated here — see
+        // `end_regenerates_a_prorated_obligation_for_a_pre_existing_mid_period_end`
+        // below for that scenario, which can now only happen for data
+        // already misaligned before this rule existed.
+        assert_eq!(
+            regenerated.len(),
+            2,
+            "the full-month water charge plus the full-month rent fallback"
+        );
+        let water = regenerated
+            .iter()
+            .find(|o| o.recurring_charge_id == Some(charge.id))
+            .unwrap();
+        assert!(!water.is_prorated);
+        let fallback = regenerated
+            .iter()
+            .find(|o| o.recurring_charge_id.is_none())
+            .unwrap();
+        assert!(!fallback.is_prorated);
+    }
+
+    /// `end()` itself now rejects a non-period-aligned `ending_valid_to` (see
+    /// `domain::recurring_charge::validate_valid_to_is_period_end`) — but a
+    /// row already misaligned *before* that rule existed is deliberately
+    /// left alone (see `CLAUDE.md`'s "Billing periods" note: no migration,
+    /// no backfill), and `monthly_obligation`'s proration math must still
+    /// handle it correctly. Simulates exactly that via a direct `UPDATE`
+    /// that bypasses `end()` entirely — this is the mid-period scenario the
+    /// previous test exercised via `end()` itself before this rule existed.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn generate_for_period_prorates_a_pre_existing_mid_period_valid_to() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+        let charge = create(
+            &pool,
+            workspace_id,
+            &sample_charge(
+                contract_id,
+                "water",
+                None,
+                25_000,
+                NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+
+        sqlx::query("UPDATE recurring_charges SET valid_to = $1 WHERE id = $2")
+            .bind(NaiveDate::from_ymd_opt(2027, 3, 10).unwrap())
+            .bind(charge.id)
+            .execute(&pool)
+            .await
+            .unwrap();
 
         let regenerated = crate::monthly_obligations::generate_for_period(
             &pool,
