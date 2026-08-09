@@ -48,6 +48,106 @@ fn build_transport(config: &Config) -> Result<AsyncSmtpTransport<Tokio1Executor>
     Ok(builder.build())
 }
 
+/// Minimal HTML escaping for the two dynamic values interpolated into
+/// [`MAGIC_LINK_HTML_TEMPLATE`] (the verify URL, shown both as an `href` and
+/// as visible text, and the TTL description). Neither is expected to
+/// contain HTML-significant characters in practice, but both are escaped
+/// defensively before interpolation rather than trusted as pre-sanitized.
+fn escape_html(input: &str) -> String {
+    input
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// A self-contained HTML email (table-based layout, inline styles) so it
+/// renders consistently across mail clients that ignore `<style>` blocks:
+/// the Rentierio logo mark, a two-step instruction list, a large call-to-
+/// action button, and — in case the button doesn't render as a clickable
+/// link in some client — the same URL spelled out as plain text at the
+/// bottom. `__VERIFY_URL__` and `__TTL__` are placeholders substituted by
+/// [`build_magic_link_message`]; using string replacement rather than
+/// `format!` avoids having to escape every literal `{`/`}` in the CSS below.
+const MAGIC_LINK_HTML_TEMPLATE: &str = r##"<!DOCTYPE html>
+<html lang="cs">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="light">
+<meta name="supported-color-schemes" content="light">
+<title>Přihlašovací odkaz do aplikace Rentierio</title>
+<style>
+  body, table, td { -webkit-text-size-adjust: 100%; -ms-text-size-adjust: 100%; }
+  table { border-collapse: collapse !important; }
+  @media (max-width: 600px) {
+    .email-container { width: 100% !important; }
+    .email-padding { padding-left: 24px !important; padding-right: 24px !important; }
+  }
+</style>
+</head>
+<body style="margin:0; padding:0; background-color:#f1f5f9;">
+  <div style="display:none; max-height:0; overflow:hidden; mso-hide:all; font-size:1px; color:#f1f5f9; line-height:1px;">
+    Klikněte na tlačítko a přihlaste se do aplikace Rentierio.
+  </div>
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#f1f5f9;">
+    <tr>
+      <td align="center" style="padding: 40px 16px;">
+        <table role="presentation" width="480" cellpadding="0" cellspacing="0" border="0" class="email-container" style="width:480px; max-width:480px;">
+          <tr>
+            <td align="center" style="padding-bottom: 24px;">
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0">
+                <tr>
+                  <td align="center" valign="middle" bgcolor="#1d4ed8" width="40" height="40" style="width:40px; height:40px; border-radius:10px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size:20px; font-weight:700; color:#ffffff;">R</td>
+                  <td style="width:10px; font-size:0;">&nbsp;</td>
+                  <td align="left" valign="middle" style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size:18px; font-weight:700; color:#0f172a;">Rentierio</td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td class="email-padding" bgcolor="#ffffff" style="padding: 40px; border-radius: 16px; border: 1px solid #e2e8f0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
+              <h1 style="margin:0 0 16px; font-size:20px; line-height:28px; font-weight:700; color:#0f172a;">Přihlášení do aplikace Rentierio</h1>
+              <p style="margin:0 0 20px; font-size:15px; line-height:24px; color:#475569;">Obdrželi jsme žádost o přihlášení k vašemu účtu. Stačí dokončit dva kroky:</p>
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin: 0 0 28px;">
+                <tr>
+                  <td valign="top" width="28" style="padding-bottom:12px;">
+                    <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr><td align="center" valign="middle" bgcolor="#eff6ff" width="22" height="22" style="width:22px; height:22px; border-radius:11px; font-size:12px; font-weight:700; color:#1d4ed8; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">1</td></tr></table>
+                  </td>
+                  <td valign="top" style="padding-bottom:12px; padding-left:10px; font-size:14px; line-height:22px; color:#334155; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">Klikněte na tlačítko „Přihlásit se“ níže.</td>
+                </tr>
+                <tr>
+                  <td valign="top" width="28">
+                    <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr><td align="center" valign="middle" bgcolor="#eff6ff" width="22" height="22" style="width:22px; height:22px; border-radius:11px; font-size:12px; font-weight:700; color:#1d4ed8; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">2</td></tr></table>
+                  </td>
+                  <td valign="top" style="padding-left:10px; font-size:14px; line-height:22px; color:#334155; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">Budete rovnou přihlášeni — žádné heslo není potřeba.</td>
+                </tr>
+              </table>
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin: 0 0 20px;">
+                <tr>
+                  <td align="center" bgcolor="#1d4ed8" style="border-radius:8px;">
+                    <a href="__VERIFY_URL__" target="_blank" style="display:inline-block; padding:16px 48px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size:16px; font-weight:600; color:#ffffff; text-decoration:none; border-radius:8px;">Přihlásit se</a>
+                  </td>
+                </tr>
+              </table>
+              <p style="margin:0 0 28px; font-size:13px; line-height:20px; color:#94a3b8;">Odkaz je platný __TTL__ a lze jej použít pouze jednou.</p>
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-top:1px solid #e2e8f0; margin-bottom:20px;"><tr><td>&nbsp;</td></tr></table>
+              <p style="margin:0 0 8px; font-size:13px; line-height:20px; color:#64748b;">Pokud tlačítko nefunguje, zkopírujte a otevřete tento odkaz ve svém prohlížeči:</p>
+              <p style="margin:0; font-size:13px; line-height:20px; word-break:break-all;"><a href="__VERIFY_URL__" style="color:#1d4ed8;">__VERIFY_URL__</a></p>
+            </td>
+          </tr>
+          <tr>
+            <td align="center" style="padding: 24px 16px 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
+              <p style="margin:0; font-size:12px; line-height:18px; color:#94a3b8;">Pokud jste o přihlášení nežádali, tento e-mail prosím ignorujte.</p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>"##;
+
 /// Builds (without sending) the magic-link email. Split out from
 /// [`send_magic_link_email`] so its content can be unit-tested without a
 /// running SMTP server.
@@ -60,19 +160,17 @@ fn build_magic_link_message(
     let text_body = format!(
         "Přihlašovací odkaz do aplikace Rentierio\n\
          \n\
-         Pro přihlášení otevřete tento odkaz:\n\
+         1. Otevřete tento odkaz:\n\
          {verify_url}\n\
+         2. Budete rovnou přihlášeni – žádné heslo není potřeba.\n\
          \n\
          Odkaz je platný {ttl_description} a lze jej použít pouze jednou.\n\
          Pokud jste o přihlášení nežádali, tento e-mail prosím ignorujte.\n"
     );
 
-    let html_body = format!(
-        "<p>Přihlašovací odkaz do aplikace Rentierio</p>\
-         <p><a href=\"{verify_url}\">Přihlásit se</a></p>\
-         <p>Odkaz je platný {ttl_description} a lze jej použít pouze jednou.</p>\
-         <p>Pokud jste o přihlášení nežádali, tento e-mail prosím ignorujte.</p>"
-    );
+    let html_body = MAGIC_LINK_HTML_TEMPLATE
+        .replace("__VERIFY_URL__", &escape_html(verify_url))
+        .replace("__TTL__", &escape_html(ttl_description));
 
     Message::builder()
         .from(from.parse().map_err(|_| MailerError)?)
