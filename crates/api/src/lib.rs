@@ -24,7 +24,7 @@ pub mod utility_meters;
 use std::sync::Arc;
 
 use axum::http::HeaderName;
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use axum::Router;
 use tower_governor::GovernorLayer;
 use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
@@ -169,6 +169,11 @@ pub fn build_router(state: AppState, auth_governor_config: Arc<AuthGovernorConfi
         .route(
             "/rental-contracts/:contract_id/recurring-charges/:charge_id/end",
             post(recurring_charges_routes::end_recurring_charge),
+        )
+        .route(
+            "/rental-contracts/:contract_id/recurring-charges/:charge_id",
+            patch(recurring_charges_routes::edit_planned_recurring_charge)
+                .delete(recurring_charges_routes::delete_planned_recurring_charge),
         );
 
     // Monthly obligations (Phase 2, PR 2.4) — calculation-only, on-demand

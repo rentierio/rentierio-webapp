@@ -71,6 +71,23 @@
 //! rows written before this rule existed. Existing non-conforming rows are
 //! deliberately left as-is (displayed using whatever date they actually
 //! have) — there is no migration and no backfill for this rule.
+//!
+//! ## Update PR Y: editing a not-yet-effective planned change
+//!
+//! A narrow, explicit exception to "a version is never overwritten in
+//! place": a version whose `valid_from` is still in the future has never
+//! been the basis for any predicted obligation or settlement, so it may be
+//! edited in place or deleted outright instead of only ever superseded —
+//! see [`validate_planned_edit`]. This only ever applies to a charge
+//! definition's *currently open* version (`valid_to IS NULL`) that also
+//! hasn't started yet; a version that has already become effective (its
+//! `valid_from` is today or earlier) remains supersede-only, forever. The
+//! `db` crate (`db::recurring_charges::edit_planned`/`delete_planned`) is
+//! what actually re-checks this against "today" under the row's lock (to
+//! close the race where the version becomes effective between the user
+//! opening the edit dialog and submitting it), and what reopens/re-bounds
+//! the immediately preceding version so cancelling or moving a planned
+//! change never leaves a gap or a permanently "phantom" entry behind.
 
 use chrono::{Datelike, NaiveDate};
 use uuid::Uuid;
@@ -472,6 +489,34 @@ pub fn validate_charge_end(
             "validTo",
             "before_valid_from",
             "validTo must not be before the current version's validFrom.",
+        )])
+    } else {
+        Ok(())
+    }
+}
+
+/// Validate that a version being edited or deleted in place (see the module
+/// doc comment's "Update PR Y" section) genuinely hasn't taken effect yet —
+/// `valid_from` strictly after `today`. A version whose `valid_from` is
+/// today counts as already effective (inclusive, mirroring
+/// [`is_effective_on`]'s own inclusive lower bound): "hasn't started" means
+/// nothing has ever been priced against it yet, and today's billing period
+/// has already begun. The `db` crate calls this twice for an edit — once
+/// against the existing row's own `valid_from` (has it become effective
+/// since the edit dialog was opened?) and once against the submitted new
+/// `valid_from` (a caller must not be able to use this path to backdate a
+/// version into being "already effective" retroactively) — and once for a
+/// delete, against the existing row's `valid_from` only.
+pub fn validate_planned_edit(
+    valid_from: NaiveDate,
+    today: NaiveDate,
+) -> Result<(), Vec<FieldError>> {
+    if valid_from <= today {
+        Err(vec![FieldError::new(
+            "validFrom",
+            "already_effective",
+            "This version has already taken effect and can no longer be edited or removed \
+             directly — change it with a new version starting from a later period instead.",
         )])
     } else {
         Ok(())
@@ -980,6 +1025,34 @@ mod tests {
         assert!(errors
             .iter()
             .any(|e| e.field == "validTo" && e.code == "before_valid_from"));
+    }
+
+    // -----------------------------------------------------------------
+    // validate_planned_edit
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn planned_edit_rejects_a_valid_from_yesterday() {
+        let today = NaiveDate::from_ymd_opt(2027, 1, 15).unwrap();
+        let errors = validate_planned_edit(today.pred_opt().unwrap(), today).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "validFrom" && e.code == "already_effective"));
+    }
+
+    #[test]
+    fn planned_edit_rejects_a_valid_from_of_today_itself() {
+        let today = NaiveDate::from_ymd_opt(2027, 1, 15).unwrap();
+        let errors = validate_planned_edit(today, today).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "validFrom" && e.code == "already_effective"));
+    }
+
+    #[test]
+    fn planned_edit_accepts_a_valid_from_tomorrow() {
+        let today = NaiveDate::from_ymd_opt(2027, 1, 15).unwrap();
+        assert!(validate_planned_edit(today.succ_opt().unwrap(), today).is_ok());
     }
 
     // -----------------------------------------------------------------

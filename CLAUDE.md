@@ -272,6 +272,41 @@ just its initial implementation:
   so it can legitimately show a different figure than the table's footer
   for the few periods where a future change is already scheduled — the log
   in between explains why.
+- **A narrow, explicit exception to "a version is never overwritten in
+  place" (see above)**: a version whose `valid_from` is still in the future
+  has never been the basis for any predicted obligation or settlement, so
+  it may be edited in place or deleted outright instead of only ever
+  superseded — `domain::recurring_charge::validate_planned_edit`,
+  `db::recurring_charges::edit_planned`/`delete_planned`, and
+  `PATCH`/`DELETE .../recurring-charges/:charge_id` (this codebase's first
+  real `DELETE` route — every other "removal" elsewhere is an
+  archive/end-style `POST`, deliberately, since those target rows *were*
+  real history; a never-effective planned version has none to preserve).
+  This only ever applies to a charge definition's *currently open* version
+  (`valid_to IS NULL`) that also hasn't started yet (`valid_from > today`,
+  checked under the row's lock against *both* the existing row's own
+  `valid_from` and the submitted new one, closing the race where it became
+  effective while the edit dialog was open, and the path that would
+  otherwise let a caller backdate a version into being retroactively
+  "already effective"). A version that has already become effective
+  remains supersede-only, forever — the ordinary rule, unchanged. If an
+  earlier version of the same definition exists, editing re-binds its
+  `valid_to` to stay exactly adjacent to the edited `valid_from` (mirroring
+  `supersede`'s own closing logic — the two `UPDATE`s run in whichever
+  order can never transiently overlap under the exclusion constraint, which
+  is not deferred), and deleting reopens it (`valid_to = NULL`) so
+  cancelling a planned change reverts to exactly what was already running,
+  never leaving a gap or a permanent "phantom" log entry for something that
+  never actually took effect. The Poplatky tab's "Historie změn" log splits
+  at a "Dnes …" divider into planned changes (above, `StatusBadge`
+  "Naplánováno", with "Upravit"/"Zrušit" actions) and already-effective
+  ones (below, unchanged, no actions) — only a log entry backed by the
+  currently open version gets those actions; a closed-but-still-future
+  "phantom" row from an old `Změnit`-only chain (still possible, since
+  `Změnit`/`Ukončit` are otherwise unchanged) shows with no actions, the
+  same as any other historical entry. `PlannedChargeEditDialog.tsx`
+  (`?editVersion=<id>` on the contract detail route) is the dialog this
+  drives.
 ## Monthly obligations
 
 The fourth tenant-management domain slice (`.agents/roadmap.md`'s Phase
