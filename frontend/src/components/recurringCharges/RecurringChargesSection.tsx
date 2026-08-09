@@ -20,11 +20,7 @@ import { CreateRecurringChargeDialog } from "@/components/recurringCharges/Creat
 import { EndRecurringChargeDialog } from "@/components/recurringCharges/EndRecurringChargeDialog";
 import { PlannedChargeEditDialog } from "@/components/recurringCharges/PlannedChargeEditDialog";
 import { SupersedeRecurringChargeDialog } from "@/components/recurringCharges/SupersedeRecurringChargeDialog";
-import {
-  formatChargeCategory,
-  groupChargesByDefinition,
-  resolveChargeGroupDisplay,
-} from "@/components/recurringCharges/chargeCategoryOptions";
+import { formatChargeCategory, groupChargesByDefinition } from "@/components/recurringCharges/chargeCategoryOptions";
 import {
   defaultNewChargeDraft,
   toChargeTermsDraft,
@@ -32,7 +28,7 @@ import {
   toSupersedeInput,
 } from "@/components/recurringCharges/recurringChargeTermsModel";
 import type { ChargeChangeLogChange, ChargeChangeLogEntry } from "@/lib/chargeChangeLog";
-import { buildChargeChangeLog } from "@/lib/chargeChangeLog";
+import { buildChargeChangeLog, computeChargeTotalMinorOnDate } from "@/lib/chargeChangeLog";
 import { computeCurrentChargeTotals } from "@/lib/chargeTotals";
 import {
   PERIOD_OPTIONS_COUNT,
@@ -41,7 +37,7 @@ import {
   periodStartContaining,
   periodStartsFrom,
 } from "@/lib/billingPeriods";
-import { formatIsoDate, todayIsoDate } from "@/lib/date";
+import { formatIsoDate, isEffectiveOnDate, todayIsoDate } from "@/lib/date";
 import { cn } from "@/lib/cn";
 import { formatMoney, formatMoneyWithoutCurrency } from "@/lib/money";
 
@@ -301,16 +297,18 @@ export function RecurringChargesSection({ contract }: { contract: ContractSummar
   }
 
   const charges = chargesQuery.data.charges;
-  // A fully-ended definition with no successor still exists as a group
-  // (`groupChargesByDefinition` doesn't know about "ended" at all — that's
-  // `resolveChargeGroupDisplay`'s job), but no longer belongs in "current
-  // charges" — its history lives in the change log below now, not a row
-  // here. Filtered up front so an all-ended charge list correctly shows the
-  // empty state instead of a table with a header/footer and zero rows.
-  const currentGroups = groupChargesByDefinition(charges).filter((group) => {
-    const { isFutureDated, isEffectiveToday } = resolveChargeGroupDisplay(group, today);
-    return isEffectiveToday || isFutureDated;
-  });
+  // The "Aktuální poplatky" table shows only what's genuinely effective
+  // *today* — a scheduled future change or a brand-new not-yet-started
+  // charge doesn't belong here yet (it only appears once its own
+  // `validFrom` arrives); a fully-ended definition with no successor no
+  // longer belongs here either. Both cases still have their own change-log
+  // entry below, which is where "not effective yet"/"no longer effective"
+  // context lives now. Filtered up front so a charge list with nothing
+  // currently effective correctly shows the empty state instead of a table
+  // with a header/footer and zero rows.
+  const currentGroups = groupChargesByDefinition(charges).filter((group) =>
+    group.versions.some((version) => isEffectiveOnDate(version.validFrom, version.validTo, today)),
+  );
   // Cancelling never touches charges, so `create`/`supersede` still exist
   // as API actions on a cancelled contract, but both reject it outright
   // (ContractCancelled) — the tenancy never started, so it can never owe a
@@ -320,12 +318,21 @@ export function RecurringChargesSection({ contract }: { contract: ContractSummar
   // allow), so it stays available regardless of status.
   const canCreateOrSupersedeCharges = contract.status !== "cancelled";
   const totals = computeCurrentChargeTotals(contract, charges, today);
+  // The table's own footer total: strictly what's effective *today*, never
+  // a scheduled-but-not-yet-effective replacement — unlike
+  // `computeCurrentChargeTotals` (still used just above for
+  // `isContractCurrentlyActive`), which deliberately prefers a
+  // definition's open version regardless of date for `ChargesSummaryCard`'s
+  // own "od <date>" preview. Gated the same way: a tenancy that isn't
+  // occupying today owes nothing, full stop.
+  const currentTotalMinor = totals.isContractCurrentlyActive
+    ? computeChargeTotalMinorOnDate(contract, charges, today)
+    : 0;
   const changeLog = buildChargeChangeLog(contract, charges);
   // The most recent entry already in effect today — the change log is
   // sorted newest first, so this is simply the first match; falls back to
   // the (always-present) inception entry for a contract that hasn't
-  // started yet, the same "show it anyway, it just hasn't kicked in"
-  // treatment the table gives a future-dated charge.
+  // started yet.
   const currentEntry = changeLog.find((entry) => entry.effectiveFrom <= today) ?? changeLog[changeLog.length - 1];
   const plannedEntries = changeLog.filter((entry) => entry.effectiveFrom > today);
   const pastEntries = changeLog.filter((entry) => entry.effectiveFrom <= today);
@@ -405,7 +412,11 @@ export function RecurringChargesSection({ contract }: { contract: ContractSummar
               <span role="columnheader" aria-hidden="true" />
             </div>
             {currentGroups.map((group) => {
-              const { version } = resolveChargeGroupDisplay(group, today);
+              // Never undefined: `currentGroups` already filtered to only
+              // groups with a version effective today.
+              const version = group.versions.find((candidate) =>
+                isEffectiveOnDate(candidate.validFrom, candidate.validTo, today),
+              ) as RecurringChargeSummary;
               const openVersion = findOpenVersion(group.versions);
               const groupKey = `${group.category}:${group.customLabel ?? ""}`;
 
@@ -477,7 +488,7 @@ export function RecurringChargesSection({ contract }: { contract: ContractSummar
               <span role="cell">Celkem měsíčně</span>
               <span role="cell" />
               <span role="cell" className="text-right">
-                {formatMoney(totals.totalMinor, contract.currencyCode)}
+                {formatMoney(currentTotalMinor, contract.currencyCode)}
               </span>
               <span role="cell" />
             </div>

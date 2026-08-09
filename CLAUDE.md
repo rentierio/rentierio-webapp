@@ -246,32 +246,40 @@ just its initial implementation:
   other valid choice), so the frontend sends it automatically instead of
   asking the user to pick a value that could only ever be wrong. The
   Poplatky tab's own current-charges table shows one row per charge
-  definition (via `chargeCategoryOptions.ts`'s `groupChargesByDefinition`/
-  `resolveChargeGroupDisplay`, excluding a fully-ended definition with no
-  successor entirely) with plain text-link actions, and a single merged
-  **"Historie změn" change log** (`lib/chargeChangeLog.ts`'s
+  definition that has a version genuinely effective *today*
+  (`RecurringChargesSection.tsx` filters `chargeCategoryOptions.ts`'s
+  `groupChargesByDefinition` groups directly via `lib/date.ts`'s
+  `isEffectiveOnDate`, the frontend mirror of
+  `domain::recurring_charge::is_effective_on`) with plain text-link
+  actions — a fully-ended definition with no successor, a brand-new
+  definition that hasn't started yet, and a definition whose only change
+  is still scheduled all stay out of this table entirely until their own
+  `validFrom` actually arrives, even though "Změnit"/"Ukončit" on an
+  already-listed row still act on the definition's currently *open*
+  version regardless of its own date (unchanged — those actions must
+  target the row the backend's `/supersede`/`/end` would actually affect).
+  A single merged **"Historie změn" change log** (`lib/chargeChangeLog.ts`'s
   `buildChargeChangeLog`) replaces what used to be a per-charge "Zobrazit
   historii" disclosure — one entry per billing period in which *any*
   charge changed, newest first, the oldest always being the contract's own
-  "Zahájení nájmu". A log entry's own total is computed strictly as of that
-  entry's date (`chargeChangeLog.ts`'s `computeChargeTotalMinorOnDate`) —
-  deliberately **not** the same as `lib/chargeTotals.ts`'s
-  `computeCurrentChargeTotals`, which always prefers a definition's *open*
-  version regardless of the probed date (so today's header/summary can
-  already show a scheduled-but-not-yet-effective replacement as "the
-  current figure"); reusing that "today" semantics for a historical log
-  entry would silently show the wrong version. The "currently effective"
-  total (split into fixed vs settleable, by `participatesInSettlement`)
-  shown by the contract header, `ChargesSummaryCard`, and the Poplatky
-  table's own footer is still `computeCurrentChargeTotals`, shared by all
-  three so they can't disagree; it in turn uses
-  `resolveChargeGroupDisplay`, built on `lib/date.ts`'s `isEffectiveOnDate`,
-  the frontend mirror of `domain::recurring_charge::is_effective_on` — keep
-  the two in sync if either changes. The Poplatky tab's own header caption
-  ("Platné od …") intentionally uses the change log's strict total instead,
-  so it can legitimately show a different figure than the table's footer
-  for the few periods where a future change is already scheduled — the log
-  in between explains why.
+  "Zahájení nájmu", split at a "Dnes …" divider into planned (not yet
+  effective) and already-effective halves (see the planned-edit exception
+  below) — this is where a not-yet-effective charge's own existence is
+  still visible, even though it no longer gets a row in the table above.
+  A log entry's own total, and the Poplatky tab's own header caption
+  ("Platné od …") and table footer, are all computed strictly as of a
+  given date (`chargeChangeLog.ts`'s `computeChargeTotalMinorOnDate`) — so
+  they can never disagree with each other or with what the table itself
+  lists. This is deliberately **not** the same function as
+  `lib/chargeTotals.ts`'s `computeCurrentChargeTotals`, which always
+  prefers a definition's *open* version regardless of the probed date —
+  still used, on purpose, by the contract header banner and
+  `ChargesSummaryCard` on the Přehled tab, both of which intentionally
+  preview a scheduled-but-not-yet-effective replacement ahead of time
+  (`ChargesSummaryCard`'s own amber "od <date>" row) rather than waiting
+  for it to take effect like the Poplatky tab now does — reusing the
+  Poplatky tab's strict "today" semantics there would hide a change the
+  landlord already knows is coming.
 - **A narrow, explicit exception to "a version is never overwritten in
   place" (see above)**: a version whose `valid_from` is still in the future
   has never been the basis for any predicted obligation or settlement, so

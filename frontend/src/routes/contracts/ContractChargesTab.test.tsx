@@ -9,6 +9,8 @@ import {
   mockFetchRoutesByMethod,
 } from "@/test/authMocks";
 import { renderApp } from "@/test/renderApp";
+import { nextPeriodStart, periodEndFor, periodStartContaining } from "@/lib/billingPeriods";
+import { formatIsoDate, todayIsoDate } from "@/lib/date";
 
 const CONTRACT_ID = "aaaaaaaa-2222-4222-8222-222222222222";
 const PERSON_ID = "77777777-7777-4777-8777-777777777777";
@@ -297,9 +299,20 @@ describe("ContractChargesTab", () => {
   it("defaults the supersede dialog to the nearest period that hasn't started yet, not the old version's own start", async () => {
     fetchSpy = mockFetchRoutesByMethod({
       ...baseAuthHandlers(),
-      [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
+      [contractUrl()]: { GET: () => jsonResponse(contractSummary({ startsOn: "2020-01-01" })) },
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
-        GET: () => jsonResponse({ charges: [recurringChargeSummary({ validFrom: "2027-01-01" })] }),
+        GET: () =>
+          jsonResponse({
+            charges: [
+              // A currently-effective predecessor, so the definition's row
+              // still shows in the table — the fixed, comfortably-future
+              // 2099-01-01 open version below is what "Změnit" actually
+              // targets, even though the row itself displays this one's
+              // amount (see the "only what's effective today" fix).
+              recurringChargeSummary({ id: "old", validFrom: "2020-01-01", validTo: "2098-12-31" }),
+              recurringChargeSummary({ validFrom: "2099-01-01", validTo: null }),
+            ],
+          }),
       },
     });
     const user = userEvent.setup();
@@ -310,12 +323,11 @@ describe("ContractChargesTab", () => {
     await user.click(screen.getByRole("button", { name: "Změnit" }));
     const dialog = await screen.findByRole("dialog", { name: "Upravit poplatek: Vodné a stočné" });
 
-    // Today (whenever this suite runs) is safely before this contract's own
-    // 2027-01-01 start, so the "nearest period that hasn't started yet" is
+    // The existing open version already starts 2099-01-01 (itself already
+    // scheduled ahead) — the "nearest period that hasn't started yet" is
     // deterministically the period right after it, regardless of the real
-    // date — the same "fixed safely in the future" reasoning this file's
-    // other fixtures already rely on.
-    expect(within(dialog).getByLabelText("Platí od")).toHaveValue("2027-02-01");
+    // date this suite happens to run on.
+    expect(within(dialog).getByLabelText("Platí od")).toHaveValue("2099-02-01");
   });
 
   it("adds a new recurring charge through the dialog", async () => {
@@ -408,23 +420,28 @@ describe("ContractChargesTab", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("supersedes a charge from a future period, reflecting the change in the log and the table", async () => {
-    let charges: Record<string, unknown>[] = [recurringChargeSummary({ validFrom: "2027-01-01" })];
+  it("supersedes a charge from a future period: the log shows it, but the table keeps the old amount until it takes effect", async () => {
+    const startsOn = "2020-01-01";
+    const today = todayIsoDate();
+    const currentPeriodStart = periodStartContaining(startsOn, today);
+    const nextPeriod = nextPeriodStart(startsOn, currentPeriodStart);
+    const currentPeriodEnd = periodEndFor(startsOn, currentPeriodStart);
+    let charges: Record<string, unknown>[] = [recurringChargeSummary({ validFrom: startsOn, validTo: null })];
     let supersedeBody: Record<string, unknown> | undefined;
     fetchSpy = mockFetchRoutesByMethod({
       ...baseAuthHandlers(),
-      [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
+      [contractUrl()]: { GET: () => jsonResponse(contractSummary({ startsOn })) },
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
         GET: () => jsonResponse({ charges }),
       },
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges/${CHARGE_ID}/supersede`]: {
         POST: (init) => {
           supersedeBody = init?.body ? (JSON.parse(init.body as string) as Record<string, unknown>) : undefined;
-          const previous = recurringChargeSummary({ validFrom: "2027-01-01", validTo: "2027-01-31" });
+          const previous = recurringChargeSummary({ validFrom: startsOn, validTo: currentPeriodEnd });
           const current = recurringChargeSummary({
             id: "cccccccc-2222-4222-8222-222222222222",
             amountMinor: 70_000,
-            validFrom: "2027-02-01",
+            validFrom: nextPeriod,
             validTo: null,
           });
           charges = [previous, current];
@@ -444,42 +461,44 @@ describe("ContractChargesTab", () => {
     const dialog = await screen.findByRole("dialog", { name: "Upravit poplatek: Vodné a stočné" });
     await user.clear(within(dialog).getByLabelText("Částka (Kč)"));
     await user.type(within(dialog).getByLabelText("Částka (Kč)"), "700");
-    // The default "Platí od" is already the next period (2027-02-01) — see
-    // the dedicated default test above — so submitting as-is already
-    // exercises "a future period", matching this test's own name.
+    // The default "Platí od" is already the next period after today's own
+    // — submitting as-is already exercises "a future period".
     await user.click(within(dialog).getByRole("button", { name: "Uložit změny" }));
 
     await waitFor(() =>
       expect(screen.queryByRole("dialog", { name: "Upravit poplatek: Vodné a stočné" })).not.toBeInTheDocument(),
     );
-    expect(supersedeBody).toMatchObject({ amountMinor: 70_000, validFrom: "2027-02-01" });
-    // The current-charges table shows the new (open) version's amount
-    // plainly — no amber highlight, no strikethrough; that context now
-    // lives in the change log instead.
-    expect(await screen.findAllByText("700,00 Kč")).not.toHaveLength(0);
-    expect(screen.queryByText("650,00", { selector: "span" })).not.toBeInTheDocument();
+    expect(supersedeBody).toMatchObject({ amountMinor: 70_000, validFrom: nextPeriod });
+    // The current-charges table still shows the *old* amount: the new
+    // version hasn't taken effect yet, so it must not appear here — only
+    // the change log below carries a not-yet-effective change.
+    const waterRow = screen.getByRole("cell", { name: "Vodné a stočné" }).closest('[role="row"]') as HTMLElement;
+    expect(await within(waterRow).findByText("650,00 Kč")).toBeInTheDocument();
+    expect(within(waterRow).queryByText("700,00 Kč")).not.toBeInTheDocument();
     // The change log shows the transition with both amounts, dated to the
     // new period. Scoped to the log's own list: the (always-mounted, just
     // closed) create-charge dialog has the same date text in a hidden
     // <option>, which an unscoped query would ambiguously also match.
     const changeLog = screen.getByRole("list", { name: "Historie změn" });
     expect(within(changeLog).getByText(/Vodné a stočné \(záloha\) 650,00 → 700,00 Kč/)).toBeInTheDocument();
-    expect(within(changeLog).getByText("od 1. 2. 2027")).toBeInTheDocument();
+    expect(within(changeLog).getByText(`od ${formatIsoDate(nextPeriod)}`)).toBeInTheDocument();
   });
 
   it("ends a charge's open version with no replacement", async () => {
-    let charges: Record<string, unknown>[] = [recurringChargeSummary({ validFrom: "2027-01-01" })];
+    const startsOn = "2020-01-01";
+    const currentPeriodEnd = periodEndFor(startsOn, periodStartContaining(startsOn, todayIsoDate()));
+    let charges: Record<string, unknown>[] = [recurringChargeSummary({ validFrom: startsOn, validTo: null })];
     let endBody: Record<string, unknown> | undefined;
     fetchSpy = mockFetchRoutesByMethod({
       ...baseAuthHandlers(),
-      [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
+      [contractUrl()]: { GET: () => jsonResponse(contractSummary({ startsOn })) },
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
         GET: () => jsonResponse({ charges }),
       },
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges/${CHARGE_ID}/end`]: {
         POST: (init) => {
           endBody = init?.body ? (JSON.parse(init.body as string) as Record<string, unknown>) : undefined;
-          const ended = recurringChargeSummary({ validFrom: "2027-01-01", validTo: "2027-01-31" });
+          const ended = recurringChargeSummary({ validFrom: startsOn, validTo: currentPeriodEnd });
           charges = [ended];
           return jsonResponse(ended);
         },
@@ -496,15 +515,14 @@ describe("ContractChargesTab", () => {
     const chargeRow = screen.getByRole("cell", { name: "Vodné a stočné" }).closest('[role="row"]') as HTMLElement;
     await user.click(within(chargeRow).getByRole("button", { name: "Ukončit" }));
     const dialog = await screen.findByRole("dialog", { name: "Ukončit poplatek: Vodné a stočné?" });
-    // The first (soonest) option is already the period containing this
-    // charge's own validFrom (2027-01-01), whose end is 2027-01-31 — the
-    // dialog's own default, so no selection change is needed here.
+    // The first (soonest) option is already the end of today's own period
+    // — the dialog's own default, so no selection change is needed here.
     await user.click(within(dialog).getByRole("button", { name: "Ukončit poplatek" }));
 
     await waitFor(() =>
       expect(screen.queryByRole("dialog", { name: "Ukončit poplatek: Vodné a stočné?" })).not.toBeInTheDocument(),
     );
-    expect(endBody).toEqual({ validTo: "2027-01-31" });
+    expect(endBody).toEqual({ validTo: currentPeriodEnd });
     // No open version remains, so there is nothing left to act on. Scoped
     // to the charge's own row — the contract header's own "Ukončit" button
     // stays on the page regardless.
@@ -512,10 +530,10 @@ describe("ContractChargesTab", () => {
     expect(within(chargeRow).queryByRole("button", { name: "Ukončit" })).not.toBeInTheDocument();
   });
 
-  it("includes a brand-new not-yet-started charge in the table and its own change-log entry", async () => {
+  it("excludes a brand-new not-yet-started charge from the table until it takes effect, but keeps its change-log entry", async () => {
     fetchSpy = mockFetchRoutesByMethod({
       ...baseAuthHandlers(),
-      [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
+      [contractUrl()]: { GET: () => jsonResponse(contractSummary({ startsOn: "2020-01-01" })) },
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
         GET: () =>
           jsonResponse({
@@ -525,14 +543,16 @@ describe("ContractChargesTab", () => {
     });
 
     renderApp(poplatkyUrl());
-    await screen.findByRole("cell", { name: "Vodné a stočné" });
+    await screen.findByRole("heading", { name: "Poplatky" });
 
-    // The row's own amount is already shown as the current figure — the
-    // table footer must include it, not just what's effective today.
-    expect(chargesFooterTotal()).toBe("15 200,00 Kč");
-    // The change log carries a "new" (no predecessor) entry for it. Scoped
-    // to the log's own list — the (always-mounted, just closed) create-
-    // charge dialog has the same date text in a hidden <option>.
+    // Nothing is effective yet, so the table shows the empty state, and
+    // the header caption reflects only the contract's own rent fallback —
+    // the not-yet-started charge must not count toward either.
+    expect(screen.getByText("Zatím žádné poplatky")).toBeInTheDocument();
+    expect(screen.getByText(/^Platné od .+ · 14 500,00 Kč měsíčně$/)).toBeInTheDocument();
+
+    // The change log still carries a "new" (no predecessor) entry for it —
+    // that context lives here now, not in the (empty) current-charges table.
     const changeLog = screen.getByRole("list", { name: "Historie změn" });
     expect(within(changeLog).getByText(/Vodné a stočné \(záloha\) nově 700,00 Kč/)).toBeInTheDocument();
     expect(within(changeLog).getByText("od 1. 2. 2027")).toBeInTheDocument();

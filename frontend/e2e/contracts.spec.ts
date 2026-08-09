@@ -652,11 +652,11 @@ test.describe("rental contracts", () => {
     await supersedeDialog.getByRole("button", { name: "Uložit změny" }).click();
     await supersedeDialog.waitFor({ state: "hidden" });
 
-    // The current-charges table shows the new (open) version's amount
-    // plainly — no strikethrough, no amber highlight; that context now
-    // lives in the change log instead.
-    await expect(waterRow.getByText("700,00 Kč")).toBeVisible();
-    await expect(waterRow.getByText("650,00", { exact: true })).not.toBeVisible();
+    // The current-charges table keeps showing the *old* amount: the new
+    // version hasn't taken effect yet, so it must not appear here — only
+    // the change log below carries a not-yet-effective change.
+    await expect(waterRow.getByText("650,00 Kč")).toBeVisible();
+    await expect(waterRow.getByText("700,00 Kč")).not.toBeVisible();
 
     // The change log records the transition, dated to the next period,
     // with both the old and new amount.
@@ -684,14 +684,15 @@ test.describe("rental contracts", () => {
     await editPlannedDialog.getByRole("button", { name: "Uložit změnu" }).click();
     await editPlannedDialog.waitFor({ state: "hidden" });
 
-    await expect(waterRow.getByText("720,00 Kč")).toBeVisible({ timeout: 10_000 });
+    // Still not effective yet, so the table is unaffected by the edit too.
+    await expect(waterRow.getByText("650,00 Kč")).toBeVisible({ timeout: 10_000 });
     await expect(changeLog.getByText(/Vodné a stočné \(záloha\) 650,00 → 720,00 Kč/)).toBeVisible();
     await expect(changeLog.getByText(/650,00 → 700,00 Kč/)).not.toBeVisible();
     await expect(changeLog.getByText(`od ${nextPeriod}`)).toHaveCount(1);
 
     // Cancelling it altogether reverts to whatever was already running —
-    // the entry disappears from the log entirely, with no trace left, and
-    // the table falls back to the original (now-reopened) version.
+    // the entry disappears from the log entirely, with no trace left. The
+    // table was never affected by the scheduled change in the first place.
     await plannedRow.getByRole("button", { name: "Zrušit" }).click();
     const cancelPlannedDialog = page.getByRole("dialog", { name: "Zrušit naplánovanou změnu?" });
     await cancelPlannedDialog.waitFor();
@@ -715,10 +716,11 @@ test.describe("rental contracts", () => {
     await expect(wasteRow.getByRole("button", { name: "Ukončit" })).not.toBeVisible();
     await expect(changeLog.getByText(/Odpad \(pevná platba\) ukončeno/)).toBeVisible();
 
-    // Reload and verify persistence.
+    // Reload and verify persistence — the scheduled change was cancelled
+    // above, so the water charge is still just its original 650,00 Kč.
     await page.reload();
     await page.getByRole("heading", { name: "Poplatky", exact: true }).waitFor();
-    await expect(waterRow.getByText("700,00 Kč")).toBeVisible();
+    await expect(waterRow.getByText("650,00 Kč")).toBeVisible();
     await expect(wasteRow.getByRole("button", { name: "Změnit" })).not.toBeVisible();
   });
 
