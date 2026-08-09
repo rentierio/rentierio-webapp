@@ -321,6 +321,74 @@ test.describe("rental contracts", () => {
     await expect(page.getByText("1. 1. 2027 – neurčito").first()).toBeVisible();
   });
 
+  test("proposes, edits, and cancels pending doba nájmu / den splatnosti changes on a signed contract", async ({
+    page,
+  }) => {
+    const email = uniqueTestEmail("contracts-pending-terms");
+    await provisionUser(email, "E2E Pending Terms Workspace");
+    await loginViaMagicLink(page, email);
+
+    await createPropertyWithUnit(page, "Dům Dodatky", "Byt 1");
+    await openUnitDetail(page, "Byt 1");
+    await createIndefiniteContract(page, "Karel", "Novotný", "12000");
+    await page.getByRole("heading", { name: "Dům Dodatky · Byt 1" }).waitFor({ timeout: 10_000 });
+
+    // A signed contract's edit form no longer offers rent, doba nájmu, or
+    // den splatnosti at all — only metadata remains editable there.
+    await page.getByRole("link", { name: "Upravit" }).first().click();
+    await page.getByRole("heading", { name: "Upravit smlouvu" }).waitFor();
+    await expect(page.getByLabel("Měsíční nájemné (Kč)")).toHaveCount(0);
+    await expect(page.getByLabel("Datum ukončení")).toHaveCount(0);
+    await expect(page.getByLabel("Den splatnosti nájemného")).toHaveCount(0);
+    await page.getByRole("button", { name: "Zrušit" }).click();
+    await page.getByRole("heading", { name: "Dům Dodatky · Byt 1" }).waitFor({ timeout: 10_000 });
+
+    // Propose extending the lease term instead — shows an amber preview,
+    // never touching the contract's own real "Doba nájmu" value.
+    await page.getByRole("button", { name: "Navrhnout změnu" }).first().click();
+    const endsOnDialog = page.getByRole("dialog", { name: "Navrhnout změnu doby nájmu" });
+    await endsOnDialog.waitFor();
+    await endsOnDialog.getByLabel("Na dobu neurčitou").uncheck();
+    await endsOnDialog.getByLabel("Nové datum ukončení").fill("2028-12-31");
+    await endsOnDialog.getByLabel("Důvod (povinný)").fill("Nájemce žádá o prodloužení o rok.");
+    await endsOnDialog.getByRole("button", { name: "Navrhnout změnu" }).click();
+    await endsOnDialog.waitFor({ state: "hidden" });
+    await expect(page.getByText("Navrženo: do 31. 12. 2028")).toBeVisible();
+    // The contract's own real "Doba nájmu" stays indefinite — untouched by
+    // the proposal, which isn't real until a future amendment applies it.
+    await expect(page.getByText("– neurčito")).toBeVisible();
+
+    // Propose a new payment due day too.
+    await page.getByRole("button", { name: "Navrhnout změnu" }).click();
+    const dueDayDialog = page.getByRole("dialog", { name: "Navrhnout změnu dne splatnosti" });
+    await dueDayDialog.waitFor();
+    await dueDayDialog.getByLabel("Nový den splatnosti").fill("20");
+    await dueDayDialog.getByLabel("Důvod (povinný)").fill("Výplata je později v měsíci.");
+    await dueDayDialog.getByRole("button", { name: "Navrhnout změnu" }).click();
+    await dueDayDialog.waitFor({ state: "hidden" });
+    await expect(page.getByText("Navrženo: 20. den v měsíci")).toBeVisible();
+
+    // Reload and verify both proposals persisted.
+    await page.reload();
+    await page.getByRole("heading", { name: "Dům Dodatky · Byt 1" }).waitFor({ timeout: 10_000 });
+    await expect(page.getByText("Navrženo: do 31. 12. 2028")).toBeVisible();
+    await expect(page.getByText("Navrženo: 20. den v měsíci")).toBeVisible();
+
+    // Cancel the doba nájmu proposal via its own row's "Zrušit" link. Two
+    // levels up from the amber preview's own text reaches the field's
+    // outer container, which also holds the Upravit/Zrušit actions as a
+    // sibling of the preview.
+    const endsOnRow = page.getByText("Navrženo: do 31. 12. 2028").locator("xpath=../..");
+    await endsOnRow.getByRole("button", { name: "Zrušit" }).click();
+    const cancelDialog = page.getByRole("dialog", { name: "Zrušit navrženou změnu doby nájmu?" });
+    await cancelDialog.waitFor();
+    await cancelDialog.getByRole("button", { name: "Zrušit návrh" }).click();
+    await cancelDialog.waitFor({ state: "hidden" });
+    await expect(page.getByText("Navrženo: do 31. 12. 2028")).not.toBeVisible();
+    // The other, independent proposal is unaffected.
+    await expect(page.getByText("Navrženo: 20. den v měsíci")).toBeVisible();
+  });
+
   test("records and reverses a deposit movement through the real ledger API", async ({ page }) => {
     const email = uniqueTestEmail("contracts-deposit-ledger");
     await provisionUser(email, "E2E Deposit Ledger Workspace");

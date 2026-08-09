@@ -31,7 +31,7 @@
 use chrono::NaiveDate;
 use uuid::Uuid;
 
-use crate::validation::{push_optional, FieldError};
+use crate::validation::{push_optional, push_required, FieldError};
 
 pub const CONTRACT_NUMBER_MAX_LEN: usize = 50;
 pub const NOTE_MAX_LEN: usize = 2000;
@@ -318,6 +318,126 @@ pub fn validate_new_rental_contract(
         currency_code: currency_code.expect("validated above: errors is empty"),
         payment_due_day: input.payment_due_day,
         required_deposit_amount_minor: input.required_deposit_amount_minor,
+        note: note.expect("validated above: errors is empty"),
+    })
+}
+
+/// A proposed change to a confirmed contract's lease duration
+/// (`ends_on`) — see CLAUDE.md's "People and rental contracts" section.
+/// Once a contract is signed, `ends_on` can no longer be rewritten
+/// directly (`db::rental_contracts::update` rejects it); this is the only
+/// way to record an intended future change before it's folded into a
+/// later amendment. `None` proposes making the contract indefinite, the
+/// same convention `NewRentalContract::ends_on` already uses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProposedEndsOnChange {
+    pub ends_on: Option<NaiveDate>,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedProposedEndsOnChange {
+    pub ends_on: Option<NaiveDate>,
+    pub note: String,
+}
+
+/// Validates a proposed `endsOn` change against the contract's own
+/// `startsOn` (same lower bound `validate_new_rental_contract` enforces
+/// for create) and against its *current* `endsOn` (a proposal identical to
+/// what's already agreed is meaningless — reject it rather than silently
+/// accepting a no-op "change"). `note` is always required, mirroring
+/// `domain::adjustment`'s mandatory reason: a proposed change is only
+/// useful if it explains itself for whoever later drafts the amendment.
+pub fn validate_proposed_ends_on_change(
+    contract_starts_on: NaiveDate,
+    current_ends_on: Option<NaiveDate>,
+    input: ProposedEndsOnChange,
+) -> Result<ValidatedProposedEndsOnChange, Vec<FieldError>> {
+    let mut errors: Vec<FieldError> = Vec::new();
+
+    if let Some(ends_on) = input.ends_on {
+        if ends_on < contract_starts_on {
+            errors.push(FieldError::new(
+                "endsOn",
+                "before_start",
+                "endsOn must not be before startsOn.",
+            ));
+        }
+    }
+
+    if input.ends_on == current_ends_on {
+        errors.push(FieldError::new(
+            "endsOn",
+            "unchanged",
+            "endsOn must differ from the contract's current endsOn.",
+        ));
+    }
+
+    let note = push_required(&mut errors, "note", &input.note, NOTE_MAX_LEN);
+
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+
+    Ok(ValidatedProposedEndsOnChange {
+        ends_on: input.ends_on,
+        note: note.expect("validated above: errors is empty"),
+    })
+}
+
+/// A proposed change to a confirmed contract's `paymentDueDay` — the same
+/// narrow exception [`ProposedEndsOnChange`] describes, for the other
+/// field `db::rental_contracts::update` also now locks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProposedPaymentDueDayChange {
+    pub payment_due_day: i32,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedProposedPaymentDueDayChange {
+    pub payment_due_day: i32,
+    pub note: String,
+}
+
+/// Validates a proposed `paymentDueDay` change: within the same
+/// `MIN_PAYMENT_DUE_DAY..=MAX_PAYMENT_DUE_DAY` bound `validate_new_rental_contract`
+/// already enforces for create, must differ from the contract's *current*
+/// `paymentDueDay`, and requires a `note` — see
+/// [`validate_proposed_ends_on_change`]'s doc comment for why both of the
+/// latter two rules exist.
+pub fn validate_proposed_payment_due_day_change(
+    current_payment_due_day: i32,
+    input: ProposedPaymentDueDayChange,
+) -> Result<ValidatedProposedPaymentDueDayChange, Vec<FieldError>> {
+    let mut errors: Vec<FieldError> = Vec::new();
+
+    if !(MIN_PAYMENT_DUE_DAY..=MAX_PAYMENT_DUE_DAY).contains(&input.payment_due_day) {
+        errors.push(FieldError::new(
+            "paymentDueDay",
+            "out_of_range",
+            format!(
+                "paymentDueDay must be between {MIN_PAYMENT_DUE_DAY} and {MAX_PAYMENT_DUE_DAY}."
+            ),
+        ));
+    }
+
+    if input.payment_due_day == current_payment_due_day {
+        errors.push(FieldError::new(
+            "paymentDueDay",
+            "unchanged",
+            "paymentDueDay must differ from the contract's current paymentDueDay.",
+        ));
+    }
+
+    let note = push_required(&mut errors, "note", &input.note, NOTE_MAX_LEN);
+
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+
+    Ok(ValidatedProposedPaymentDueDayChange {
+        payment_due_day: input.payment_due_day,
         note: note.expect("validated above: errors is empty"),
     })
 }
@@ -625,6 +745,164 @@ mod tests {
             derive_temporal_state(ContractStatus::Cancelled, starts_on, None, today),
             ContractTemporalState::Cancelled
         );
+    }
+
+    #[test]
+    fn proposed_ends_on_change_accepts_a_later_date_and_indefinite() {
+        let starts_on = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+        let current_ends_on = Some(NaiveDate::from_ymd_opt(2027, 12, 31).unwrap());
+
+        let extended = validate_proposed_ends_on_change(
+            starts_on,
+            current_ends_on,
+            ProposedEndsOnChange {
+                ends_on: Some(NaiveDate::from_ymd_opt(2028, 12, 31).unwrap()),
+                note: "Nájemce žádá o prodloužení.".to_string(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            extended.ends_on,
+            Some(NaiveDate::from_ymd_opt(2028, 12, 31).unwrap())
+        );
+
+        let indefinite = validate_proposed_ends_on_change(
+            starts_on,
+            current_ends_on,
+            ProposedEndsOnChange {
+                ends_on: None,
+                note: "Přechod na dobu neurčitou.".to_string(),
+            },
+        )
+        .unwrap();
+        assert_eq!(indefinite.ends_on, None);
+    }
+
+    #[test]
+    fn proposed_ends_on_change_rejects_before_start() {
+        let starts_on = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+        let errors = validate_proposed_ends_on_change(
+            starts_on,
+            None,
+            ProposedEndsOnChange {
+                ends_on: Some(NaiveDate::from_ymd_opt(2026, 12, 31).unwrap()),
+                note: "Reason".to_string(),
+            },
+        )
+        .unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "endsOn" && e.code == "before_start"));
+    }
+
+    #[test]
+    fn proposed_ends_on_change_rejects_a_value_identical_to_the_current_one() {
+        let starts_on = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+        let current_ends_on = Some(NaiveDate::from_ymd_opt(2027, 12, 31).unwrap());
+        let errors = validate_proposed_ends_on_change(
+            starts_on,
+            current_ends_on,
+            ProposedEndsOnChange {
+                ends_on: current_ends_on,
+                note: "Reason".to_string(),
+            },
+        )
+        .unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "endsOn" && e.code == "unchanged"));
+
+        // An indefinite contract proposing "still indefinite" is equally a
+        // no-op.
+        let errors = validate_proposed_ends_on_change(
+            starts_on,
+            None,
+            ProposedEndsOnChange {
+                ends_on: None,
+                note: "Reason".to_string(),
+            },
+        )
+        .unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "endsOn" && e.code == "unchanged"));
+    }
+
+    #[test]
+    fn proposed_ends_on_change_requires_a_note() {
+        let starts_on = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+        let errors = validate_proposed_ends_on_change(
+            starts_on,
+            None,
+            ProposedEndsOnChange {
+                ends_on: Some(NaiveDate::from_ymd_opt(2028, 1, 1).unwrap()),
+                note: "   ".to_string(),
+            },
+        )
+        .unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "note" && e.code == "required"));
+    }
+
+    #[test]
+    fn proposed_payment_due_day_change_accepts_a_different_valid_day() {
+        let changed = validate_proposed_payment_due_day_change(
+            15,
+            ProposedPaymentDueDayChange {
+                payment_due_day: 20,
+                note: "Nájemce dostává výplatu později.".to_string(),
+            },
+        )
+        .unwrap();
+        assert_eq!(changed.payment_due_day, 20);
+    }
+
+    #[test]
+    fn proposed_payment_due_day_change_rejects_out_of_range() {
+        for bad in [0, 32] {
+            let errors = validate_proposed_payment_due_day_change(
+                15,
+                ProposedPaymentDueDayChange {
+                    payment_due_day: bad,
+                    note: "Reason".to_string(),
+                },
+            )
+            .unwrap_err();
+            assert!(errors
+                .iter()
+                .any(|e| e.field == "paymentDueDay" && e.code == "out_of_range"));
+        }
+    }
+
+    #[test]
+    fn proposed_payment_due_day_change_rejects_the_current_value() {
+        let errors = validate_proposed_payment_due_day_change(
+            15,
+            ProposedPaymentDueDayChange {
+                payment_due_day: 15,
+                note: "Reason".to_string(),
+            },
+        )
+        .unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "paymentDueDay" && e.code == "unchanged"));
+    }
+
+    #[test]
+    fn proposed_payment_due_day_change_requires_a_note() {
+        let errors = validate_proposed_payment_due_day_change(
+            15,
+            ProposedPaymentDueDayChange {
+                payment_due_day: 20,
+                note: "".to_string(),
+            },
+        )
+        .unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "note" && e.code == "required"));
     }
 
     #[test]

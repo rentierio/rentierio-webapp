@@ -951,7 +951,7 @@ async fn workspace_a_cannot_read_update_cancel_or_terminate_workspace_bs_contrac
 
 #[tokio::test]
 #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
-async fn updates_a_confirmed_contracts_terms() {
+async fn updates_a_confirmed_contracts_metadata() {
     let (app, state) = test_app().await;
     let (_workspace_id, token) = provision_workspace(&state, "contract-update").await;
     let (_property_id, unit_id) = create_unit_via_http(&app, &token).await;
@@ -969,7 +969,6 @@ async fn updates_a_confirmed_contracts_terms() {
 
     let mut updated_payload =
         sample_contract_request(&unit_id, "2027-01-01", Some("2027-12-31"), json!([]));
-    updated_payload["monthlyRentAmountMinor"] = json!(1_600_000);
     updated_payload["contractNumber"] = json!("2027-updated");
 
     let response = app
@@ -984,10 +983,68 @@ async fn updates_a_confirmed_contracts_terms() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let body = json_body(response).await;
-    assert_eq!(body["monthlyRentAmountMinor"], 1_600_000);
     assert_eq!(body["contractNumber"], "2027-updated");
     // Parties are preserved untouched by an update.
     assert_eq!(body["parties"].as_array().unwrap().len(), 1);
+}
+
+/// Once signed, `monthlyRentAmountMinor`/`endsOn`/`paymentDueDay` can never
+/// change via `PATCH` — see CLAUDE.md's "People and rental contracts"
+/// section. Rent changes go through the `rent`-category recurring charge;
+/// `endsOn`/`paymentDueDay` changes go through
+/// `POST .../pending-ends-on-change`/`pending-payment-due-day-change`
+/// instead (see the tests below). Each locked field is rejected
+/// independently, even when submitted alongside a still-editable one.
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn update_rejects_changes_to_locked_fields() {
+    let (app, state) = test_app().await;
+    let (_workspace_id, token) = provision_workspace(&state, "contract-update-locked").await;
+    let (_property_id, unit_id) = create_unit_via_http(&app, &token).await;
+
+    let created = create_contract(
+        &app,
+        &token,
+        &unit_id,
+        "2027-01-01",
+        Some("2027-12-31"),
+        json!([new_tenant_party("Jan", true)]),
+    )
+    .await;
+    let contract_id = json_body(created).await["id"].as_str().unwrap().to_string();
+
+    for (field, value) in [
+        ("monthlyRentAmountMinor", json!(1_600_000)),
+        ("endsOn", json!("2028-12-31")),
+        ("paymentDueDay", json!(20)),
+    ] {
+        let mut payload =
+            sample_contract_request(&unit_id, "2027-01-01", Some("2027-12-31"), json!([]));
+        payload[field] = value;
+        payload["note"] = json!("Trying to sneak a metadata change in too");
+
+        let response = app
+            .clone()
+            .oneshot(request(
+                "PATCH",
+                &format!("/rental-contracts/{contract_id}"),
+                &token,
+                Some(payload),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "field: {field}");
+        let body = json_body(response).await;
+        assert_eq!(body["error"]["code"], "validation_failed");
+        assert!(
+            body["error"]["details"]["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["field"] == field && f["code"] == "locked"),
+            "expected a locked error for {field}, got {body:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1166,6 +1223,350 @@ async fn update_rejects_a_request_whose_unit_id_does_not_match_the_contracts_act
     assert_eq!(json_body(get_response).await["unitId"], unit_id);
 }
 
+// ---------------------------------------------------------------------
+// POST/DELETE /rental-contracts/:contract_id/pending-ends-on-change
+// POST/DELETE /rental-contracts/:contract_id/pending-payment-due-day-change
+// ---------------------------------------------------------------------
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn proposes_edits_and_cancels_a_pending_ends_on_change() {
+    let (app, state) = test_app().await;
+    let (_workspace_id, token) = provision_workspace(&state, "contract-pending-ends-on").await;
+    let (_property_id, unit_id) = create_unit_via_http(&app, &token).await;
+    let created = create_contract(
+        &app,
+        &token,
+        &unit_id,
+        "2027-01-01",
+        Some("2027-12-31"),
+        json!([new_tenant_party("Jan", true)]),
+    )
+    .await;
+    let contract_id = json_body(created).await["id"].as_str().unwrap().to_string();
+
+    let propose_response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            &format!("/rental-contracts/{contract_id}/pending-ends-on-change"),
+            &token,
+            Some(json!({ "endsOn": "2028-12-31", "note": "Prodloužení o rok." })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(propose_response.status(), StatusCode::OK);
+    let body = json_body(propose_response).await;
+    assert_eq!(body["pendingEndsOnChange"]["endsOn"], "2028-12-31");
+    assert_eq!(body["pendingEndsOnChange"]["note"], "Prodloužení o rok.");
+    // The contract's own real endsOn is untouched — the proposal is not
+    // yet real.
+    assert_eq!(body["endsOn"], "2027-12-31");
+
+    // Proposing again replaces the slot rather than accumulating history.
+    let replace_response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            &format!("/rental-contracts/{contract_id}/pending-ends-on-change"),
+            &token,
+            Some(json!({ "endsOn": null, "note": "Raději na dobu neurčitou." })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(replace_response.status(), StatusCode::OK);
+    let body = json_body(replace_response).await;
+    assert_eq!(body["pendingEndsOnChange"]["endsOn"], Value::Null);
+    assert_eq!(
+        body["pendingEndsOnChange"]["note"],
+        "Raději na dobu neurčitou."
+    );
+
+    let cancel_response = app
+        .clone()
+        .oneshot(request(
+            "DELETE",
+            &format!("/rental-contracts/{contract_id}/pending-ends-on-change"),
+            &token,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(cancel_response.status(), StatusCode::OK);
+    assert_eq!(
+        json_body(cancel_response).await["pendingEndsOnChange"],
+        Value::Null
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn pending_ends_on_change_rejects_a_value_identical_to_the_current_one() {
+    let (app, state) = test_app().await;
+    let (_workspace_id, token) =
+        provision_workspace(&state, "contract-pending-ends-on-unchanged").await;
+    let (_property_id, unit_id) = create_unit_via_http(&app, &token).await;
+    let created = create_contract(
+        &app,
+        &token,
+        &unit_id,
+        "2027-01-01",
+        Some("2027-12-31"),
+        json!([new_tenant_party("Jan", true)]),
+    )
+    .await;
+    let contract_id = json_body(created).await["id"].as_str().unwrap().to_string();
+
+    let response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            &format!("/rental-contracts/{contract_id}/pending-ends-on-change"),
+            &token,
+            Some(json!({ "endsOn": "2027-12-31", "note": "Reason" })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = json_body(response).await;
+    assert_eq!(body["error"]["code"], "validation_failed");
+    assert!(body["error"]["details"]["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["field"] == "endsOn" && f["code"] == "unchanged"));
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn pending_ends_on_change_rejects_a_cancelled_contract() {
+    let (app, state) = test_app().await;
+    let (_workspace_id, token) =
+        provision_workspace(&state, "contract-pending-ends-on-cancelled").await;
+    let (_property_id, unit_id) = create_unit_via_http(&app, &token).await;
+    let future_start = (Utc::now().date_naive() + chrono::Duration::days(60)).to_string();
+    let created = create_contract(
+        &app,
+        &token,
+        &unit_id,
+        &future_start,
+        None,
+        json!([new_tenant_party("Jan", true)]),
+    )
+    .await;
+    let contract_id = json_body(created).await["id"].as_str().unwrap().to_string();
+    let cancel_response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            &format!("/rental-contracts/{contract_id}/cancel"),
+            &token,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(cancel_response.status(), StatusCode::OK);
+
+    let propose_response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            &format!("/rental-contracts/{contract_id}/pending-ends-on-change"),
+            &token,
+            Some(json!({ "endsOn": "2029-01-01", "note": "Reason" })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(propose_response.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        json_body(propose_response).await["error"]["code"],
+        "invalid_contract_transition"
+    );
+
+    let cancel_pending_response = app
+        .clone()
+        .oneshot(request(
+            "DELETE",
+            &format!("/rental-contracts/{contract_id}/pending-ends-on-change"),
+            &token,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(cancel_pending_response.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        json_body(cancel_pending_response).await["error"]["code"],
+        "invalid_contract_transition"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn proposes_edits_and_cancels_a_pending_payment_due_day_change() {
+    let (app, state) = test_app().await;
+    let (_workspace_id, token) = provision_workspace(&state, "contract-pending-due-day").await;
+    let (_property_id, unit_id) = create_unit_via_http(&app, &token).await;
+    let created = create_contract(
+        &app,
+        &token,
+        &unit_id,
+        "2027-01-01",
+        Some("2027-12-31"),
+        json!([new_tenant_party("Jan", true)]),
+    )
+    .await;
+    let contract_id = json_body(created).await["id"].as_str().unwrap().to_string();
+
+    let propose_response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            &format!("/rental-contracts/{contract_id}/pending-payment-due-day-change"),
+            &token,
+            Some(json!({ "paymentDueDay": 20, "note": "Výplata je později." })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(propose_response.status(), StatusCode::OK);
+    let body = json_body(propose_response).await;
+    assert_eq!(body["pendingPaymentDueDayChange"]["paymentDueDay"], 20);
+    assert_eq!(
+        body["pendingPaymentDueDayChange"]["note"],
+        "Výplata je později."
+    );
+    // The contract's own real paymentDueDay is untouched.
+    assert_eq!(body["paymentDueDay"], 15);
+
+    let cancel_response = app
+        .clone()
+        .oneshot(request(
+            "DELETE",
+            &format!("/rental-contracts/{contract_id}/pending-payment-due-day-change"),
+            &token,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(cancel_response.status(), StatusCode::OK);
+    assert_eq!(
+        json_body(cancel_response).await["pendingPaymentDueDayChange"],
+        Value::Null
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn pending_payment_due_day_change_rejects_out_of_range_and_unchanged() {
+    let (app, state) = test_app().await;
+    let (_workspace_id, token) =
+        provision_workspace(&state, "contract-pending-due-day-invalid").await;
+    let (_property_id, unit_id) = create_unit_via_http(&app, &token).await;
+    let created = create_contract(
+        &app,
+        &token,
+        &unit_id,
+        "2027-01-01",
+        Some("2027-12-31"),
+        json!([new_tenant_party("Jan", true)]),
+    )
+    .await;
+    let contract_id = json_body(created).await["id"].as_str().unwrap().to_string();
+
+    let out_of_range_response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            &format!("/rental-contracts/{contract_id}/pending-payment-due-day-change"),
+            &token,
+            Some(json!({ "paymentDueDay": 32, "note": "Reason" })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(out_of_range_response.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        json_body(out_of_range_response).await["error"]["details"]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["field"] == "paymentDueDay" && f["code"] == "out_of_range")
+    );
+
+    let unchanged_response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            &format!("/rental-contracts/{contract_id}/pending-payment-due-day-change"),
+            &token,
+            Some(json!({ "paymentDueDay": 15, "note": "Reason" })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(unchanged_response.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        json_body(unchanged_response).await["error"]["details"]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["field"] == "paymentDueDay" && f["code"] == "unchanged")
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn workspace_a_cannot_propose_or_cancel_pending_changes_on_workspace_bs_contract() {
+    let (app, state) = test_app().await;
+    let (_workspace_a, token_a) = provision_workspace(&state, "contract-pending-isolation-a").await;
+    let (_workspace_b, token_b) = provision_workspace(&state, "contract-pending-isolation-b").await;
+    let (_property_id, unit_id) = create_unit_via_http(&app, &token_b).await;
+    let created = create_contract(
+        &app,
+        &token_b,
+        &unit_id,
+        "2027-01-01",
+        Some("2027-12-31"),
+        json!([new_tenant_party("Jan", true)]),
+    )
+    .await;
+    let contract_id = json_body(created).await["id"].as_str().unwrap().to_string();
+
+    for (method, uri) in [
+        (
+            "POST",
+            format!("/rental-contracts/{contract_id}/pending-ends-on-change"),
+        ),
+        (
+            "DELETE",
+            format!("/rental-contracts/{contract_id}/pending-ends-on-change"),
+        ),
+        (
+            "POST",
+            format!("/rental-contracts/{contract_id}/pending-payment-due-day-change"),
+        ),
+        (
+            "DELETE",
+            format!("/rental-contracts/{contract_id}/pending-payment-due-day-change"),
+        ),
+    ] {
+        let body = if method == "POST" && uri.contains("ends-on") {
+            Some(json!({ "endsOn": "2028-01-01", "note": "Reason" }))
+        } else if method == "POST" {
+            Some(json!({ "paymentDueDay": 20, "note": "Reason" }))
+        } else {
+            None
+        };
+        let response = app
+            .clone()
+            .oneshot(request(method, &uri, &token_a, body))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method} {uri}");
+        assert_eq!(
+            json_body(response).await["error"]["code"],
+            "contract_not_found"
+        );
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
 async fn update_rechecks_overlap_and_rejects_a_conflicting_period() {
@@ -1182,7 +1583,7 @@ async fn update_rechecks_overlap_and_rejects_a_conflicting_period() {
         json!([new_tenant_party("First", true)]),
     )
     .await;
-    let first_id = json_body(first).await["id"].as_str().unwrap().to_string();
+    let _first_id = json_body(first).await["id"].as_str().unwrap().to_string();
 
     let second = create_contract(
         &app,
@@ -1193,19 +1594,23 @@ async fn update_rechecks_overlap_and_rejects_a_conflicting_period() {
         json!([new_tenant_party("Second", true)]),
     )
     .await;
-    assert_eq!(second.status(), StatusCode::CREATED);
+    let second_id = json_body(second).await["id"].as_str().unwrap().to_string();
 
-    // Extending the first contract to overlap the second must fail.
-    let mut extended_payload =
-        sample_contract_request(&unit_id, "2027-01-01", Some("2027-08-01"), json!([]));
-    extended_payload["contractNumber"] = json!(null);
+    // Moving the second contract's start date earlier to overlap the
+    // first's fixed period must fail — `startsOn` is still directly
+    // editable via `PATCH` (only `endsOn`/`monthlyRentAmountMinor`/
+    // `paymentDueDay` are locked once signed), so this is the only field
+    // left that can still trigger a conflict through this endpoint.
+    let mut moved_earlier_payload =
+        sample_contract_request(&unit_id, "2027-06-01", Some("2027-12-31"), json!([]));
+    moved_earlier_payload["contractNumber"] = json!(null);
     let response = app
         .clone()
         .oneshot(request(
             "PATCH",
-            &format!("/rental-contracts/{first_id}"),
+            &format!("/rental-contracts/{second_id}"),
             &token,
-            Some(extended_payload),
+            Some(moved_earlier_payload),
         ))
         .await
         .unwrap();
@@ -1267,8 +1672,13 @@ async fn update_rejects_a_cancelled_contract_and_an_archived_unit() {
         "invalid_contract_transition"
     );
 
-    // A historical contract on an already-archived unit cannot be
-    // extended into the present/future either.
+    // Any edit at all on an already-archived unit's contract must be
+    // rejected — the unit-active check runs unconditionally on every
+    // update, regardless of which (still-editable) field actually
+    // changed. Extending `endsOn` itself to "resurrect" occupancy into the
+    // present/future — this test's original scenario — is no longer even
+    // reachable through `update` now that `endsOn` is locked once a
+    // contract is signed (see `update_rejects_changes_to_locked_fields`).
     let (_property_id2, unit_id2) = create_unit_via_http(&app, &token).await;
     let ended = create_contract(
         &app,
@@ -1292,22 +1702,22 @@ async fn update_rejects_a_cancelled_contract_and_an_archived_unit() {
         .unwrap();
     assert_eq!(archive_response.status(), StatusCode::OK);
 
-    let mut extend_ended_payload =
-        sample_contract_request(&unit_id2, "2020-01-01", Some("2030-12-31"), json!([]));
-    extend_ended_payload["contractNumber"] = json!(null);
-    let extend_response = app
+    let mut noted_payload =
+        sample_contract_request(&unit_id2, "2020-01-01", Some("2020-12-31"), json!([]));
+    noted_payload["note"] = json!("Trying to edit anyway");
+    let noted_response = app
         .clone()
         .oneshot(request(
             "PATCH",
             &format!("/rental-contracts/{ended_id}"),
             &token,
-            Some(extend_ended_payload),
+            Some(noted_payload),
         ))
         .await
         .unwrap();
-    assert_eq!(extend_response.status(), StatusCode::CONFLICT);
+    assert_eq!(noted_response.status(), StatusCode::CONFLICT);
     assert_eq!(
-        json_body(extend_response).await["error"]["code"],
+        json_body(noted_response).await["error"]["code"],
         "unit_archived"
     );
 }

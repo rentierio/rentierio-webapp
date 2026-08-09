@@ -55,7 +55,7 @@ function EditContractForm({ contract }: { contract: ContractSummary }) {
   async function handleSubmit(values: ContractTermsDraft) {
     setSubmitError(null);
     try {
-      await updateContract.mutateAsync(toContractInput(contract.unitId, contract.currencyCode, values));
+      await updateContract.mutateAsync(toContractInput(contract, values));
       void navigate({ to: "/app/contracts/$contractId", params: { contractId: contract.id } });
     } catch (error) {
       if (error instanceof ApiRequestError && error.code === "contract_period_conflict") {

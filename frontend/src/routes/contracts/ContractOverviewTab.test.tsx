@@ -32,6 +32,8 @@ function contractSummary(overrides: Record<string, unknown> = {}) {
     paymentDueDay: 15,
     requiredDepositAmountMinor: 2_900_000,
     note: null,
+    pendingEndsOnChange: null,
+    pendingPaymentDueDayChange: null,
     parties: [
       {
         personId: PERSON_ID,
@@ -275,5 +277,131 @@ describe("ContractOverviewTab", () => {
     expect(
       screen.queryByText("terminatedOn must not be before the contract's start date."),
     ).not.toBeInTheDocument();
+  });
+
+  it("offers 'Navrhnout změnu' for doba nájmu and den splatnosti on a confirmed contract with no pending changes", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: { GET: () => jsonResponse(contractSummary()) },
+    });
+
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+    await screen.findByRole("heading", { name: "Dům Křižíkova · Byt 1" });
+
+    expect(screen.getAllByRole("button", { name: "Navrhnout změnu" })).toHaveLength(2);
+  });
+
+  it("hides 'Navrhnout změnu' once a contract is cancelled or terminated", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: {
+        GET: () => jsonResponse(contractSummary({ status: "cancelled", temporalState: "cancelled" })),
+      },
+    });
+
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+    await screen.findByRole("heading", { name: "Dům Křižíkova · Byt 1" });
+
+    expect(screen.queryByRole("button", { name: "Navrhnout změnu" })).not.toBeInTheDocument();
+  });
+
+  it("proposes an ends_on change, showing the amber preview, then edits and cancels it", async () => {
+    let contract = contractSummary();
+    let capturedBody: Record<string, unknown> | undefined;
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: { GET: () => jsonResponse(contract) },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/pending-ends-on-change`]: {
+        POST: (init) => {
+          capturedBody = init?.body ? (JSON.parse(init.body as string) as Record<string, unknown>) : undefined;
+          contract = contractSummary({
+            pendingEndsOnChange: { ...capturedBody, proposedAt: "2027-01-02T00:00:00Z" },
+          });
+          return jsonResponse(contract);
+        },
+        DELETE: () => {
+          contract = contractSummary();
+          return jsonResponse(contract);
+        },
+      },
+    });
+    const user = userEvent.setup();
+
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+    await screen.findByRole("heading", { name: "Dům Křižíkova · Byt 1" });
+
+    const proposeButtons = screen.getAllByRole("button", { name: "Navrhnout změnu" });
+    await user.click(proposeButtons[0] as HTMLElement);
+    const dialog = await screen.findByRole("dialog", { name: "Navrhnout změnu doby nájmu" });
+    fireEvent.change(within(dialog).getByLabelText("Nové datum ukončení"), {
+      target: { value: "2028-12-31" },
+    });
+    await user.type(within(dialog).getByLabelText("Důvod (povinný)"), "Prodloužení nájmu.");
+    await user.click(within(dialog).getByRole("button", { name: "Navrhnout změnu" }));
+
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Navrhnout změnu doby nájmu" })).not.toBeInTheDocument(),
+    );
+    expect(capturedBody).toMatchObject({ endsOn: "2028-12-31", note: "Prodloužení nájmu." });
+    expect(await screen.findByText("Navrženo: do 31. 12. 2028")).toBeInTheDocument();
+    expect(screen.getByText("Prodloužení nájmu.")).toBeInTheDocument();
+
+    // Editing reopens the dialog pre-filled and cancelling from inside it
+    // opens the confirm dialog.
+    await user.click(screen.getByRole("button", { name: "Upravit" }));
+    const editDialog = await screen.findByRole("dialog", { name: "Upravit navrženou změnu doby nájmu" });
+    expect(within(editDialog).getByLabelText("Nové datum ukončení")).toHaveValue("2028-12-31");
+    await user.click(within(editDialog).getByRole("button", { name: "Zrušit navrženou změnu" }));
+
+    const confirmDialog = await screen.findByRole("dialog", { name: "Zrušit navrženou změnu doby nájmu?" });
+    await user.click(within(confirmDialog).getByRole("button", { name: "Zrušit návrh" }));
+
+    await waitFor(() => expect(screen.queryByText("Navrženo: do 31. 12. 2028")).not.toBeInTheDocument());
+  });
+
+  it("proposes and cancels a pending payment_due_day change", async () => {
+    let contract = contractSummary();
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: { GET: () => jsonResponse(contract) },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/pending-payment-due-day-change`]: {
+        POST: () => {
+          contract = contractSummary({
+            pendingPaymentDueDayChange: {
+              paymentDueDay: 20,
+              note: "Výplata je později.",
+              proposedAt: "2027-01-02T00:00:00Z",
+            },
+          });
+          return jsonResponse(contract);
+        },
+        DELETE: () => {
+          contract = contractSummary();
+          return jsonResponse(contract);
+        },
+      },
+    });
+    const user = userEvent.setup();
+
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+    await screen.findByRole("heading", { name: "Dům Křižíkova · Byt 1" });
+
+    const proposeButtons = screen.getAllByRole("button", { name: "Navrhnout změnu" });
+    await user.click(proposeButtons[1] as HTMLElement);
+    const dialog = await screen.findByRole("dialog", { name: "Navrhnout změnu dne splatnosti" });
+    await user.clear(within(dialog).getByLabelText("Nový den splatnosti"));
+    await user.type(within(dialog).getByLabelText("Nový den splatnosti"), "20");
+    await user.type(within(dialog).getByLabelText("Důvod (povinný)"), "Výplata je později.");
+    await user.click(within(dialog).getByRole("button", { name: "Navrhnout změnu" }));
+
+    expect(await screen.findByText("Navrženo: 20. den v měsíci")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Zrušit" }));
+    const confirmDialog = await screen.findByRole("dialog", {
+      name: "Zrušit navrženou změnu dne splatnosti?",
+    });
+    await user.click(within(confirmDialog).getByRole("button", { name: "Zrušit návrh" }));
+
+    await waitFor(() => expect(screen.queryByText("Navrženo: 20. den v měsíci")).not.toBeInTheDocument());
   });
 });

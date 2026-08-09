@@ -1,5 +1,5 @@
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useForm, useWatch } from "react-hook-form";
+import { useForm } from "react-hook-form";
 
 import { Alert } from "@/components/ui/Alert";
 import { Button } from "@/components/ui/Button";
@@ -8,9 +8,10 @@ import { TextInput } from "@/components/ui/TextInput";
 import type { ContractTermsDraft } from "@/components/contracts/contractTermsModel";
 import { contractTermsSchema } from "@/components/contracts/contractTermsSchema";
 
-/** Edits a confirmed contract's period and financial terms — the unit and
- * parties stay fixed (see `ContractTermsDraft`'s doc comment). Used only by
- * the contract edit page. */
+/** Edits a confirmed contract's metadata — the unit, parties, rent, lease
+ * duration, and payment due day all stay fixed here (see
+ * `ContractTermsDraft`'s doc comment: those are locked once a contract is
+ * signed). Used only by the contract edit page. */
 export function ContractTermsForm({
   defaultValues,
   onSubmit,
@@ -26,14 +27,12 @@ export function ContractTermsForm({
 }) {
   const {
     register,
-    control,
     handleSubmit,
     formState: { errors },
   } = useForm<ContractTermsDraft>({
     resolver: zodResolver(contractTermsSchema),
     defaultValues,
   });
-  const isIndefinite = useWatch({ control, name: "isIndefinite" });
 
   return (
     <form
@@ -44,7 +43,7 @@ export function ContractTermsForm({
       {submitError ? <Alert tone="warning">{submitError}</Alert> : null}
 
       <fieldset className="flex flex-col gap-4">
-        <legend className="sr-only">Doba nájmu</legend>
+        <legend className="sr-only">Údaje o smlouvě</legend>
         <TextInput
           label="Číslo smlouvy (nepovinné)"
           hint={errors.contractNumber?.message}
@@ -58,43 +57,12 @@ export function ContractTermsForm({
           aria-invalid={errors.startsOn ? true : undefined}
           {...register("startsOn")}
         />
-        <label className="flex items-center gap-2 text-sm text-slate-800">
-          <input type="checkbox" {...register("isIndefinite")} />
-          Smlouva na dobu neurčitou
-        </label>
-        {!isIndefinite ? (
-          <TextInput
-            label="Datum ukončení"
-            type="date"
-            hint={errors.endsOn?.message}
-            aria-invalid={errors.endsOn ? true : undefined}
-            {...register("endsOn")}
-          />
-        ) : null}
-      </fieldset>
-
-      <fieldset className="flex flex-col gap-4">
-        <legend className="sr-only">Finanční podmínky</legend>
-        <TextInput
-          label="Měsíční nájemné (Kč)"
-          inputMode="decimal"
-          hint={errors.monthlyRentAmount?.message}
-          aria-invalid={errors.monthlyRentAmount ? true : undefined}
-          {...register("monthlyRentAmount")}
-        />
         <TextInput
           label="Vratná kauce (Kč)"
           inputMode="decimal"
           hint={errors.requiredDepositAmount?.message}
           aria-invalid={errors.requiredDepositAmount ? true : undefined}
           {...register("requiredDepositAmount")}
-        />
-        <TextInput
-          label="Den splatnosti nájemného"
-          inputMode="numeric"
-          hint={errors.paymentDueDay?.message}
-          aria-invalid={errors.paymentDueDay ? true : undefined}
-          {...register("paymentDueDay")}
         />
         <TextareaInput label="Poznámka (nepovinné)" hint={errors.note?.message} {...register("note")} />
       </fieldset>

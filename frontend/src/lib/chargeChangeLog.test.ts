@@ -22,6 +22,8 @@ function contractSummary(overrides: Partial<ContractSummary> = {}): ContractSumm
     paymentDueDay: 7,
     requiredDepositAmountMinor: 0,
     note: null,
+    pendingEndsOnChange: null,
+    pendingPaymentDueDayChange: null,
     parties: [],
     createdAt: "2026-08-07T00:00:00Z",
     updatedAt: "2026-08-07T00:00:00Z",

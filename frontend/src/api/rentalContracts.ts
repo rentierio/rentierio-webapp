@@ -2,6 +2,25 @@ import type { AuthenticatedFetch } from "@/api/http";
 import { requestJson } from "@/api/http";
 import type { PersonInput, PersonStatus } from "@/api/people";
 
+/** A confirmed contract's single pending `endsOn` proposal — not yet real,
+ * see CLAUDE.md's "People and rental contracts" section. `endsOn: null`
+ * *within* this object means the proposal itself is to make the contract
+ * indefinite; the whole field being `null` on `ContractSummary` means no
+ * change is currently proposed. */
+export interface PendingEndsOnChange {
+  endsOn: string | null;
+  note: string;
+  proposedAt: string;
+}
+
+/** A confirmed contract's single pending `paymentDueDay` proposal — see
+ * `PendingEndsOnChange`'s doc comment. */
+export interface PendingPaymentDueDayChange {
+  paymentDueDay: number;
+  note: string;
+  proposedAt: string;
+}
+
 export type ContractStatus = "confirmed" | "cancelled" | "terminated";
 export type ContractTemporalState = "upcoming" | "active" | "ended" | "terminated" | "cancelled";
 export type ContractListFilter = "all" | "current" | "upcoming" | "historical" | "cancelled";
@@ -32,6 +51,8 @@ export interface ContractSummary {
   paymentDueDay: number;
   requiredDepositAmountMinor: number;
   note: string | null;
+  pendingEndsOnChange: PendingEndsOnChange | null;
+  pendingPaymentDueDayChange: PendingPaymentDueDayChange | null;
   parties: PartySummary[];
   createdAt: string;
   updatedAt: string;
@@ -125,5 +146,57 @@ export function terminateContract(
   return requestJson(fetcher, `/rental-contracts/${contractId}/terminate`, {
     method: "POST",
     body: JSON.stringify({ terminatedOn }),
+  });
+}
+
+/** `endsOn: null` proposes making the contract indefinite — the same
+ * convention `ContractInput.endsOn` already uses. */
+export interface ProposeEndsOnChangeInput {
+  endsOn: string | null;
+  note: string;
+}
+
+export function proposeEndsOnChange(
+  fetcher: AuthenticatedFetch,
+  contractId: string,
+  input: ProposeEndsOnChangeInput,
+): Promise<ContractSummary> {
+  return requestJson(fetcher, `/rental-contracts/${contractId}/pending-ends-on-change`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function cancelPendingEndsOnChange(
+  fetcher: AuthenticatedFetch,
+  contractId: string,
+): Promise<ContractSummary> {
+  return requestJson(fetcher, `/rental-contracts/${contractId}/pending-ends-on-change`, {
+    method: "DELETE",
+  });
+}
+
+export interface ProposePaymentDueDayChangeInput {
+  paymentDueDay: number;
+  note: string;
+}
+
+export function proposePaymentDueDayChange(
+  fetcher: AuthenticatedFetch,
+  contractId: string,
+  input: ProposePaymentDueDayChangeInput,
+): Promise<ContractSummary> {
+  return requestJson(fetcher, `/rental-contracts/${contractId}/pending-payment-due-day-change`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function cancelPendingPaymentDueDayChange(
+  fetcher: AuthenticatedFetch,
+  contractId: string,
+): Promise<ContractSummary> {
+  return requestJson(fetcher, `/rental-contracts/${contractId}/pending-payment-due-day-change`, {
+    method: "DELETE",
   });
 }
