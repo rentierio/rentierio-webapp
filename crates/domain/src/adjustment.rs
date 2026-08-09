@@ -5,11 +5,21 @@
 //! machinery — e.g. a one-off late fee, or a goodwill credit for an
 //! inconvenience. Unlike the security-deposit ledger
 //! ([`crate::deposit`]), an adjustment has no reversal or correction kind:
-//! once created it is never mutated ("immutable history" per the
-//! roadmap), and a mistake is corrected by adding a new, opposite
-//! adjustment with a reason explaining the correction — the same
-//! append-only shape, just without a dedicated reversal action, since
-//! nothing here asked for one.
+//! once *effective* it is never mutated ("immutable history" per the
+//! roadmap), and a mistake against an already-effective one is corrected
+//! by adding a new, opposite adjustment with a reason explaining the
+//! correction — the same append-only shape, just without a dedicated
+//! reversal action, since nothing here asked for one.
+//!
+//! **Narrow exception**: a not-yet-effective adjustment (`effective_on` is
+//! still in the future) can be edited in place or removed outright — see
+//! [`validate_planned_edit`] — mirroring the identical planned-edit
+//! exception `domain::recurring_charge` carries for a not-yet-started
+//! charge version. Unlike a charge version, an adjustment has no
+//! supersession chain or "open version" concept to preserve, so the
+//! exception is unconditional: any field may be corrected, or the row
+//! removed entirely, right up until the moment it takes effect. Once
+//! `effective_on` is today or in the past, it is permanent history again.
 
 use chrono::NaiveDate;
 
@@ -191,6 +201,30 @@ pub fn validate_effective_on_not_before_contract_start(
     }
 }
 
+/// A planned-edit or planned-delete action (see
+/// `db::adjustments::edit_planned`/`delete_planned`) was requested against
+/// an adjustment whose `effective_on` — its own, or the submitted new one
+/// on an edit — is today or earlier. Once an adjustment has taken effect
+/// it is permanent, forever; this is the race where it became effective
+/// between the client loading the edit dialog and submitting it, the same
+/// check `domain::recurring_charge::validate_planned_edit` runs for a
+/// charge version's `valid_from`.
+pub fn validate_planned_edit(
+    effective_on: NaiveDate,
+    today: NaiveDate,
+) -> Result<(), Vec<FieldError>> {
+    if effective_on <= today {
+        Err(vec![FieldError::new(
+            "effectiveOn",
+            "already_effective",
+            "This adjustment has already taken effect and can no longer be edited or removed \
+             directly.",
+        )])
+    } else {
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -341,5 +375,22 @@ mod tests {
         assert!(errors
             .iter()
             .any(|e| e.field == "effectiveOn" && e.code == "before_contract_start"));
+    }
+
+    #[test]
+    fn planned_edit_is_allowed_only_while_still_in_the_future() {
+        let today = NaiveDate::from_ymd_opt(2027, 3, 15).unwrap();
+        assert!(
+            validate_planned_edit(NaiveDate::from_ymd_opt(2027, 3, 16).unwrap(), today).is_ok()
+        );
+        let errors = validate_planned_edit(today, today).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "effectiveOn" && e.code == "already_effective"));
+        let errors = validate_planned_edit(NaiveDate::from_ymd_opt(2027, 3, 14).unwrap(), today)
+            .unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "effectiveOn" && e.code == "already_effective"));
     }
 }

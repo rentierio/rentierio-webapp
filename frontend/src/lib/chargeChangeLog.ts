@@ -1,9 +1,11 @@
+import type { Adjustment } from "@/api/adjustments";
 import type { ChargeCategory, RecurringChargeSummary } from "@/api/recurringCharges";
 import type { ContractSummary } from "@/api/rentalContracts";
 import { groupChargesByDefinition } from "@/components/recurringCharges/chargeCategoryOptions";
 import { addDaysToIsoDate, isEffectiveOnDate } from "@/lib/date";
 
-export interface ChargeChangeLogChange {
+export interface ChargeChangeLogChargeChange {
+  logKind: "charge";
   category: ChargeCategory;
   customLabel: string | null;
   kind: "new" | "changed" | "ended";
@@ -28,18 +30,39 @@ export interface ChargeChangeLogChange {
   versionId: string | null;
 }
 
+/** A one-off adjustment's own line in the merged log — deliberately never
+ * folded into a `ChargeChangeLogChargeChange`'s amounts or into an entry's
+ * `totalMinor`: an adjustment is a one-time event outside the recurring-
+ * charge/obligation machinery (see `domain::adjustment`'s module doc
+ * comment), so it must not look like it permanently raised or lowered the
+ * ongoing monthly total. It gets its own log line instead, showing its own
+ * signed amount. */
+export interface ChargeChangeLogAdjustment {
+  logKind: "adjustment";
+  adjustmentId: string;
+  kind: "debit" | "credit";
+  amountMinor: number;
+  reason: string;
+}
+
+export type ChargeChangeLogChange = ChargeChangeLogChargeChange | ChargeChangeLogAdjustment;
+
 export interface ChargeChangeLogEntry {
   effectiveFrom: string;
   isInception: boolean;
   /** Only set when `isInception` — the number of charge versions already in
    * place at the contract's own start. `changes` is empty for this entry;
    * a tenancy's first day is a single summary line, not a list of "new"
-   * events for every charge that happened to start then. */
+   * events for every charge that happened to start then. An adjustment
+   * dated exactly on the contract's `startsOn` still gets its own line in
+   * `changes`, alongside this summary — see `buildChargeChangeLog`. */
   chargeCountAtInception: number | null;
   changes: ChargeChangeLogChange[];
   /** The total effective strictly on `effectiveFrom` — see
    * `computeChargeTotalMinorOnDate`'s own doc comment for why this can't
-   * reuse `chargeTotals.ts`'s `computeCurrentChargeTotals`. */
+   * reuse `chargeTotals.ts`'s `computeCurrentChargeTotals`. Never affected
+   * by an adjustment on the same date — see `ChargeChangeLogAdjustment`'s
+   * doc comment. */
   totalMinor: number;
 }
 
@@ -80,14 +103,18 @@ export function computeChargeTotalMinorOnDate(
   return total;
 }
 
-/** Merges every recurring charge's version history for `contract` into one
- * change log, newest first — replaces the old per-charge "Zobrazit
- * historii" disclosures with a single, period-based timeline. The oldest
- * entry is always the contract's own `startsOn` ("Zahájení nájmu"),
- * regardless of whether any charge happens to start exactly then. */
+/** Merges every recurring charge's version history, plus every one-off
+ * adjustment, for `contract` into one change log, newest first — replaces
+ * the old per-charge "Zobrazit historii" disclosures with a single,
+ * period-based timeline, and folds adjustments into the same timeline so
+ * "co se změnilo a kdy" has one place to look, per the landlord's request.
+ * The oldest entry is always the contract's own `startsOn` ("Zahájení
+ * nájmu"), regardless of whether any charge or adjustment happens to start
+ * exactly then. */
 export function buildChargeChangeLog(
   contract: ContractSummary,
   charges: RecurringChargeSummary[],
+  adjustments: Adjustment[] = [],
 ): ChargeChangeLogEntry[] {
   const groups = groupChargesByDefinition(charges).map((group) => ({
     ...group,
@@ -117,6 +144,7 @@ export function buildChargeChangeLog(
         isEffectiveOnDate(candidate.validFrom, candidate.validTo, previousDay),
       );
       addChange(version.validFrom, {
+        logKind: "charge",
         category: group.category,
         customLabel: group.customLabel,
         kind: priorVersion ? "changed" : "new",
@@ -138,6 +166,7 @@ export function buildChargeChangeLog(
         continue;
       }
       addChange(endDate, {
+        logKind: "charge",
         category: group.category,
         customLabel: group.customLabel,
         kind: "ended",
@@ -148,6 +177,24 @@ export function buildChargeChangeLog(
       });
     }
   }
+
+  for (const adjustment of adjustments) {
+    addChange(adjustment.effectiveOn, {
+      logKind: "adjustment",
+      adjustmentId: adjustment.id,
+      kind: adjustment.kind,
+      amountMinor: adjustment.amountMinor,
+      reason: adjustment.reason,
+    });
+  }
+
+  // An adjustment dated exactly on the contract's own startsOn belongs on
+  // the inception entry (there is no earlier entry to attach it to), but
+  // the inception entry isn't built from `entriesByDate` below — pull its
+  // lines out first so they aren't rendered a second time as their own,
+  // separate entry.
+  const inceptionChanges = entriesByDate.get(contract.startsOn) ?? [];
+  entriesByDate.delete(contract.startsOn);
 
   const entries: ChargeChangeLogEntry[] = Array.from(entriesByDate.entries()).map(
     ([effectiveFrom, changes]) => ({
@@ -163,7 +210,7 @@ export function buildChargeChangeLog(
     effectiveFrom: contract.startsOn,
     isInception: true,
     chargeCountAtInception,
-    changes: [],
+    changes: inceptionChanges,
     totalMinor: computeChargeTotalMinorOnDate(contract, charges, contract.startsOn),
   });
 

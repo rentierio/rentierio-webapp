@@ -724,7 +724,7 @@ test.describe("rental contracts", () => {
     await expect(wasteRow.getByRole("button", { name: "Změnit" })).not.toBeVisible();
   });
 
-  test("records one-off debit and credit adjustments, preserving them across reload", async ({
+  test("records one-off debit and credit adjustments merged into the change log, edits and cancels a planned one, preserving history across reload", async ({
     page,
   }) => {
     const email = uniqueTestEmail("contracts-adjustments");
@@ -741,24 +741,28 @@ test.describe("rental contracts", () => {
     await page.getByRole("heading", { name: "Dům Úpravy · Byt 1" }).waitFor({ timeout: 10_000 });
 
     await openContractTab(page, "Poplatky");
-    await page.getByRole("heading", { name: "Jednorázové úpravy" }).waitFor();
-    await expect(page.getByText("Zatím žádné úpravy")).toBeVisible();
+    const changeLog = page.getByRole("table", { name: "Historie změn" });
+    await changeLog.waitFor();
 
+    // A debit scheduled several periods out via the last (furthest-future)
+    // option — still "planned", so editable and cancelable right away.
     await page.getByRole("button", { name: "Přidat úpravu" }).click();
     const debitDialog = page.getByRole("dialog", { name: "Přidat jednorázovou úpravu" });
     await debitDialog.waitFor();
     await debitDialog.getByLabel("Typ úpravy").selectOption("debit");
     await debitDialog.getByLabel("Částka").fill("500");
-    // "Datum účinnosti" is a period `<select>`, like the recurring-charge
-    // dialogs — its default (the period containing today) is fine as-is.
+    const debitOptions = await debitDialog.getByLabel("Datum účinnosti").locator("option").allTextContents();
+    await debitDialog.getByLabel("Datum účinnosti").selectOption({ label: debitOptions[debitOptions.length - 1] });
     await debitDialog.getByLabel("Důvod (povinný)").fill("Pokuta za pozdní platbu");
     await debitDialog.getByRole("button", { name: "Uložit úpravu" }).click();
     await debitDialog.waitFor({ state: "hidden" });
-    // The "Přidat úpravu" dialog stays mounted (just closed) with its
-    // textarea still holding the typed reason, so this is scoped to a
-    // <p> — the rendered row, not the hidden dialog's form field.
-    await expect(page.locator("p", { hasText: "Pokuta za pozdní platbu" })).toBeVisible();
+    await expect(
+      changeLog.getByText(/Jednorázová úprava \(debet\): Pokuta za pozdní platbu \+500,00 Kč/),
+    ).toBeVisible();
 
+    // A credit for something that already happened — the dialog's own
+    // default period (containing today) is already effective, so it must
+    // show read-only in the log, with no Upravit/Zrušit actions.
     await page.getByRole("button", { name: "Přidat úpravu" }).click();
     const creditDialog = page.getByRole("dialog", { name: "Přidat jednorázovou úpravu" });
     await creditDialog.waitFor();
@@ -767,13 +771,39 @@ test.describe("rental contracts", () => {
     await creditDialog.getByLabel("Důvod (povinný)").fill("Dobropis za hluk");
     await creditDialog.getByRole("button", { name: "Uložit úpravu" }).click();
     await creditDialog.waitFor({ state: "hidden" });
-    await expect(page.locator("p", { hasText: "Dobropis za hluk" })).toBeVisible();
+    const creditLine = changeLog.getByText(/Jednorázová úprava \(kredit\): Dobropis za hluk −200,00 Kč/);
+    await expect(creditLine).toBeVisible();
+    const creditRow = creditLine.locator("xpath=ancestor::*[@role='row']");
+    await expect(creditRow.getByText("Naplánováno")).not.toBeVisible();
+    await expect(creditRow.getByRole("button", { name: "Upravit" })).not.toBeVisible();
 
-    // Reload and verify persistence.
+    // Edit the planned debit through the log row's own Upravit link.
+    const debitLine = changeLog.getByText(/Jednorázová úprava \(debet\): Pokuta za pozdní platbu/);
+    const debitRow = debitLine.locator("xpath=ancestor::*[@role='row']");
+    await debitRow.getByRole("button", { name: "Upravit" }).click();
+    const editDialog = page.getByRole("dialog", { name: "Upravit naplánovanou úpravu" });
+    await editDialog.waitFor();
+    await editDialog.getByLabel("Částka").fill("600");
+    await editDialog.getByRole("button", { name: "Uložit úpravu" }).click();
+    await editDialog.waitFor({ state: "hidden" });
+    await expect(
+      changeLog.getByText(/Jednorázová úprava \(debet\): Pokuta za pozdní platbu \+600,00 Kč/),
+    ).toBeVisible();
+
+    // Cancel it outright via the confirm dialog reachable from the same row.
+    await debitRow.getByRole("button", { name: "Zrušit" }).click();
+    const cancelDialog = page.getByRole("dialog", { name: "Zrušit naplánovanou úpravu?" });
+    await cancelDialog.waitFor();
+    await cancelDialog.getByRole("button", { name: "Zrušit úpravu" }).click();
+    await cancelDialog.waitFor({ state: "hidden" });
+    await expect(changeLog.getByText(/Pokuta za pozdní platbu/)).not.toBeVisible();
+
+    // Reload and verify the never-cancelled credit survives, and the
+    // cancelled debit really is gone for good.
     await page.reload();
-    await page.getByRole("heading", { name: "Jednorázové úpravy" }).waitFor();
-    await expect(page.locator("p", { hasText: "Pokuta za pozdní platbu" })).toBeVisible();
-    await expect(page.locator("p", { hasText: "Dobropis za hluk" })).toBeVisible();
+    await changeLog.waitFor();
+    await expect(changeLog.getByText(/Dobropis za hluk/)).toBeVisible();
+    await expect(changeLog.getByText(/Pokuta za pozdní platbu/)).not.toBeVisible();
   });
 
   test("filters the contracts list by property, combines with state, and persists across reload", async ({

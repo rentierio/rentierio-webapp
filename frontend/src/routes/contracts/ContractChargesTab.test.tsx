@@ -111,6 +111,29 @@ function poplatkyUrl() {
   return `/app/contracts/${CONTRACT_ID}/poplatky`;
 }
 
+function recurringChargesUrl() {
+  return `${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges` as const;
+}
+
+function adjustmentsUrl() {
+  return `${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/adjustments` as const;
+}
+
+// RecurringChargesSection now fetches both recurring charges and
+// adjustments together — the merged "Historie změn" log needs both — so
+// every test needs both requests to resolve or the whole section renders
+// its shared error state instead of any of the content a test actually
+// wants to assert on. This default pair (both empty) is mixed into every
+// test's handlers; a test that cares about one or the other overrides just
+// that key afterward (a later duplicate object key wins).
+function basePageHandlers() {
+  return {
+    ...baseAuthHandlers(),
+    [recurringChargesUrl()]: { GET: () => jsonResponse({ charges: [] }) },
+    [adjustmentsUrl()]: { GET: () => jsonResponse({ adjustments: [] }) },
+  };
+}
+
 describe("ContractChargesTab", () => {
   let fetchSpy: ReturnType<typeof mockFetchRoutesByMethod> | undefined;
 
@@ -120,7 +143,7 @@ describe("ContractChargesTab", () => {
 
   it("shows an empty state when a contract has no recurring charges yet", async () => {
     fetchSpy = mockFetchRoutesByMethod({
-      ...baseAuthHandlers(),
+      ...basePageHandlers(),
       [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
         GET: () => jsonResponse({ charges: [] }),
@@ -142,7 +165,7 @@ describe("ContractChargesTab", () => {
     // effective) rent charge itself, double-counting rent.
     const startsOn = "2020-01-01";
     fetchSpy = mockFetchRoutesByMethod({
-      ...baseAuthHandlers(),
+      ...basePageHandlers(),
       [contractUrl()]: { GET: () => jsonResponse(contractSummary({ startsOn })) },
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
         GET: () =>
@@ -192,7 +215,7 @@ describe("ContractChargesTab", () => {
 
   it("falls back to the contract's own rent when no rent charge is effective, even with no charges at all", async () => {
     fetchSpy = mockFetchRoutesByMethod({
-      ...baseAuthHandlers(),
+      ...basePageHandlers(),
       [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
         GET: () => jsonResponse({ charges: [] }),
@@ -212,7 +235,7 @@ describe("ContractChargesTab", () => {
 
   it("hides create/supersede actions on a cancelled contract, but still allows ending an open charge", async () => {
     fetchSpy = mockFetchRoutesByMethod({
-      ...baseAuthHandlers(),
+      ...basePageHandlers(),
       [contractUrl()]: {
         GET: () => jsonResponse(contractSummary({ status: "cancelled", temporalState: "cancelled" })),
       },
@@ -234,7 +257,7 @@ describe("ContractChargesTab", () => {
 
   it("shows a zero total for a contract that already ended, even with an open-ended charge", async () => {
     fetchSpy = mockFetchRoutesByMethod({
-      ...baseAuthHandlers(),
+      ...basePageHandlers(),
       [contractUrl()]: {
         GET: () =>
           jsonResponse(
@@ -264,7 +287,7 @@ describe("ContractChargesTab", () => {
 
   it("shows a fully-ended charge's classification in the change log, not the current-charges table", async () => {
     fetchSpy = mockFetchRoutesByMethod({
-      ...baseAuthHandlers(),
+      ...basePageHandlers(),
       [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
         GET: () =>
@@ -298,7 +321,7 @@ describe("ContractChargesTab", () => {
 
   it("defaults the supersede dialog to the nearest period that hasn't started yet, not the old version's own start", async () => {
     fetchSpy = mockFetchRoutesByMethod({
-      ...baseAuthHandlers(),
+      ...basePageHandlers(),
       [contractUrl()]: { GET: () => jsonResponse(contractSummary({ startsOn: "2020-01-01" })) },
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
         GET: () =>
@@ -333,7 +356,7 @@ describe("ContractChargesTab", () => {
   it("adds a new recurring charge through the dialog", async () => {
     let createBody: Record<string, unknown> | undefined;
     fetchSpy = mockFetchRoutesByMethod({
-      ...baseAuthHandlers(),
+      ...basePageHandlers(),
       [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
         GET: () => jsonResponse({ charges: [] }),
@@ -369,7 +392,7 @@ describe("ContractChargesTab", () => {
 
   it("surfaces a Czech message when the server rejects a new charge's validFrom", async () => {
     fetchSpy = mockFetchRoutesByMethod({
-      ...baseAuthHandlers(),
+      ...basePageHandlers(),
       [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
         GET: () => jsonResponse({ charges: [] }),
@@ -429,7 +452,7 @@ describe("ContractChargesTab", () => {
     let charges: Record<string, unknown>[] = [recurringChargeSummary({ validFrom: startsOn, validTo: null })];
     let supersedeBody: Record<string, unknown> | undefined;
     fetchSpy = mockFetchRoutesByMethod({
-      ...baseAuthHandlers(),
+      ...basePageHandlers(),
       [contractUrl()]: { GET: () => jsonResponse(contractSummary({ startsOn })) },
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
         GET: () => jsonResponse({ charges }),
@@ -490,7 +513,7 @@ describe("ContractChargesTab", () => {
     let charges: Record<string, unknown>[] = [recurringChargeSummary({ validFrom: startsOn, validTo: null })];
     let endBody: Record<string, unknown> | undefined;
     fetchSpy = mockFetchRoutesByMethod({
-      ...baseAuthHandlers(),
+      ...basePageHandlers(),
       [contractUrl()]: { GET: () => jsonResponse(contractSummary({ startsOn })) },
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
         GET: () => jsonResponse({ charges }),
@@ -532,7 +555,7 @@ describe("ContractChargesTab", () => {
 
   it("excludes a brand-new not-yet-started charge from the table until it takes effect, but keeps its change-log entry", async () => {
     fetchSpy = mockFetchRoutesByMethod({
-      ...baseAuthHandlers(),
+      ...basePageHandlers(),
       [contractUrl()]: { GET: () => jsonResponse(contractSummary({ startsOn: "2020-01-01" })) },
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
         GET: () =>
@@ -560,7 +583,7 @@ describe("ContractChargesTab", () => {
 
   it("splits the change log at today, showing Naplánováno actions only above the divider", async () => {
     fetchSpy = mockFetchRoutesByMethod({
-      ...baseAuthHandlers(),
+      ...basePageHandlers(),
       [contractUrl()]: { GET: () => jsonResponse(contractSummary({ startsOn: "2020-01-01" })) },
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
         GET: () =>
@@ -603,7 +626,7 @@ describe("ContractChargesTab", () => {
   it("opens the planned-edit dialog pre-filled, saves via PATCH, and closes it", async () => {
     let patchBody: Record<string, unknown> | undefined;
     fetchSpy = mockFetchRoutesByMethod({
-      ...baseAuthHandlers(),
+      ...basePageHandlers(),
       [contractUrl()]: { GET: () => jsonResponse(contractSummary({ startsOn: "2020-01-01" })) },
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
         GET: () =>
@@ -650,7 +673,7 @@ describe("ContractChargesTab", () => {
 
   it("shows a Czech message in the dialog when the version already became effective", async () => {
     fetchSpy = mockFetchRoutesByMethod({
-      ...baseAuthHandlers(),
+      ...basePageHandlers(),
       [contractUrl()]: { GET: () => jsonResponse(contractSummary({ startsOn: "2020-01-01" })) },
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
         GET: () =>
@@ -701,7 +724,7 @@ describe("ContractChargesTab", () => {
     ];
     let deleteCalls = 0;
     fetchSpy = mockFetchRoutesByMethod({
-      ...baseAuthHandlers(),
+      ...basePageHandlers(),
       [contractUrl()]: { GET: () => jsonResponse(contractSummary({ startsOn: "2020-01-01" })) },
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
         GET: () => jsonResponse({ charges }),
@@ -732,7 +755,7 @@ describe("ContractChargesTab", () => {
 
   it("opens the confirm dialog from inside the edit dialog's own Zrušit naplánovanou změnu link", async () => {
     fetchSpy = mockFetchRoutesByMethod({
-      ...baseAuthHandlers(),
+      ...basePageHandlers(),
       [contractUrl()]: { GET: () => jsonResponse(contractSummary({ startsOn: "2020-01-01" })) },
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
         GET: () =>
@@ -761,28 +784,26 @@ describe("ContractChargesTab", () => {
     expect(await screen.findByRole("dialog", { name: "Zrušit naplánovanou změnu?" })).toBeInTheDocument();
   });
 
-  it("shows an empty state for adjustments before any exist", async () => {
+  it("shows the Přidat úpravu button beside Historie změn, with no separate adjustments section", async () => {
     fetchSpy = mockFetchRoutesByMethod({
-      ...baseAuthHandlers(),
+      ...basePageHandlers(),
       [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
-      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/adjustments`]: {
-        GET: () => jsonResponse({ adjustments: [] }),
-      },
     });
 
     renderApp(poplatkyUrl());
-    await screen.findByRole("heading", { name: "Jednorázové úpravy" });
+    await screen.findByRole("heading", { name: "Historie změn" });
 
-    expect(screen.getByText("Zatím žádné úpravy")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Jednorázové úpravy" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Přidat úpravu" })).toBeInTheDocument();
   });
 
-  it("creates a one-off debit adjustment through the dialog", async () => {
+  it("creates a one-off debit adjustment through the dialog, appearing merged into the change log", async () => {
     let capturedBody: Record<string, unknown> | undefined;
     let adjustments: Record<string, unknown>[] = [];
     fetchSpy = mockFetchRoutesByMethod({
-      ...baseAuthHandlers(),
+      ...basePageHandlers(),
       [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
-      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/adjustments`]: {
+      [adjustmentsUrl()]: {
         GET: () => jsonResponse({ adjustments }),
         POST: (init) => {
           capturedBody = JSON.parse(init?.body as string) as Record<string, unknown>;
@@ -795,8 +816,7 @@ describe("ContractChargesTab", () => {
     const user = userEvent.setup();
 
     renderApp(poplatkyUrl());
-    await screen.findByRole("heading", { name: "Jednorázové úpravy" });
-    await screen.findByText("Zatím žádné úpravy");
+    await screen.findByRole("heading", { name: "Historie změn" });
 
     await user.click(screen.getByRole("button", { name: "Přidat úpravu" }));
     const dialog = await screen.findByRole("dialog", { name: "Přidat jednorázovou úpravu" });
@@ -817,11 +837,16 @@ describe("ContractChargesTab", () => {
         reason: "Pokuta za pozdní platbu",
       }),
     );
-    // Scoped to a <p>: the "Přidat úpravu" dialog stays mounted (just
-    // closed) with its textarea still holding the typed reason, which an
-    // unscoped query would ambiguously also match.
-    expect(await screen.findByText("Pokuta za pozdní platbu", { selector: "p" })).toBeInTheDocument();
     expect(screen.queryByRole("dialog", { name: "Přidat jednorázovou úpravu" })).not.toBeInTheDocument();
+
+    // The new adjustment shows up as its own line in the merged change log
+    // — never blended into the log entry's "celkem" recurring total, which
+    // a one-time debit/credit must not look like it permanently raised.
+    const changeLog = await screen.findByRole("table", { name: "Historie změn" });
+    expect(
+      within(changeLog).getByText(/Jednorázová úprava \(debet\): Pokuta za pozdní platbu \+500,00 Kč/),
+    ).toBeInTheDocument();
+    expect(within(changeLog).getByText("od 1. 8. 2027")).toBeInTheDocument();
   });
 
   it("surfaces a Czech message when a new adjustment's effectiveOn precedes the contract's start", async () => {
@@ -834,9 +859,9 @@ describe("ContractChargesTab", () => {
     // "surfaces a Czech message when the server rejects a new charge's
     // validFrom" above).
     fetchSpy = mockFetchRoutesByMethod({
-      ...baseAuthHandlers(),
+      ...basePageHandlers(),
       [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
-      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/adjustments`]: {
+      [adjustmentsUrl()]: {
         GET: () => jsonResponse({ adjustments: [] }),
         POST: () =>
           jsonResponse(
@@ -862,7 +887,7 @@ describe("ContractChargesTab", () => {
     const user = userEvent.setup();
 
     renderApp(poplatkyUrl());
-    await screen.findByRole("heading", { name: "Jednorázové úpravy" });
+    await screen.findByRole("heading", { name: "Historie změn" });
 
     await user.click(screen.getByRole("button", { name: "Přidat úpravu" }));
     const dialog = await screen.findByRole("dialog", { name: "Přidat jednorázovou úpravu" });
@@ -876,5 +901,97 @@ describe("ContractChargesTab", () => {
     expect(
       screen.queryByText("effectiveOn must not be before the contract's startsOn."),
     ).not.toBeInTheDocument();
+  });
+
+  it("opens the planned-adjustment edit dialog pre-filled, saves via PATCH, and closes it", async () => {
+    let patchBody: Record<string, unknown> | undefined;
+    const future = "2099-01-01";
+    fetchSpy = mockFetchRoutesByMethod({
+      ...basePageHandlers(),
+      [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
+      [adjustmentsUrl()]: {
+        GET: () => jsonResponse({ adjustments: [adjustmentSummary({ id: "planned", effectiveOn: future })] }),
+      },
+      [`${adjustmentsUrl()}/planned`]: {
+        PATCH: (init) => {
+          patchBody = init?.body ? (JSON.parse(init.body as string) as Record<string, unknown>) : undefined;
+          return jsonResponse(adjustmentSummary({ id: "planned", effectiveOn: future, amountMinor: 60_000 }));
+        },
+      },
+    });
+    const user = userEvent.setup();
+
+    renderApp(poplatkyUrl());
+    const changeLog = await screen.findByRole("table", { name: "Historie změn" });
+    await user.click(within(changeLog).getByRole("button", { name: "Upravit" }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Upravit naplánovanou úpravu" });
+    expect(within(dialog).getByLabelText("Částka")).toHaveValue("500,00");
+
+    await user.clear(within(dialog).getByLabelText("Částka"));
+    await user.type(within(dialog).getByLabelText("Částka"), "600");
+    await user.click(within(dialog).getByRole("button", { name: "Uložit úpravu" }));
+
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Upravit naplánovanou úpravu" })).not.toBeInTheDocument(),
+    );
+    expect(patchBody).toMatchObject({
+      kind: "debit",
+      amountMinor: 60_000,
+      currencyCode: "CZK",
+      reason: "Pokuta za pozdní platbu",
+    });
+  });
+
+  it("cancels a planned adjustment via the log's Zrušit link, calling DELETE and clearing the entry", async () => {
+    let adjustments: Record<string, unknown>[] = [adjustmentSummary({ id: "planned", effectiveOn: "2099-01-01" })];
+    let deleteCalls = 0;
+    fetchSpy = mockFetchRoutesByMethod({
+      ...basePageHandlers(),
+      [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
+      [adjustmentsUrl()]: { GET: () => jsonResponse({ adjustments }) },
+      [`${adjustmentsUrl()}/planned`]: {
+        DELETE: () => {
+          deleteCalls += 1;
+          adjustments = [];
+          return new Response(null, { status: 204 });
+        },
+      },
+    });
+    const user = userEvent.setup();
+
+    renderApp(poplatkyUrl());
+    const changeLog = await screen.findByRole("table", { name: "Historie změn" });
+    await user.click(within(changeLog).getByRole("button", { name: "Zrušit" }));
+
+    const confirmDialog = await screen.findByRole("dialog", { name: "Zrušit naplánovanou úpravu?" });
+    await user.click(within(confirmDialog).getByRole("button", { name: "Zrušit úpravu" }));
+
+    await waitFor(() => expect(deleteCalls).toBe(1));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Zrušit naplánovanou úpravu?" })).not.toBeInTheDocument(),
+    );
+    expect(within(changeLog).queryByText(/Jednorázová úprava/)).not.toBeInTheDocument();
+  });
+
+  it("shows an already-effective adjustment read-only in the log, with no actions", async () => {
+    const today = todayIsoDate();
+    fetchSpy = mockFetchRoutesByMethod({
+      ...basePageHandlers(),
+      [contractUrl()]: { GET: () => jsonResponse(contractSummary({ startsOn: "2020-01-01" })) },
+      [adjustmentsUrl()]: {
+        GET: () => jsonResponse({ adjustments: [adjustmentSummary({ id: "past", effectiveOn: today })] }),
+      },
+    });
+
+    renderApp(poplatkyUrl());
+    const changeLog = await screen.findByRole("table", { name: "Historie změn" });
+
+    const row = within(changeLog)
+      .getByText(/Jednorázová úprava \(debet\)/)
+      .closest('[role="row"]') as HTMLElement;
+    expect(within(row).queryByText("Naplánováno")).not.toBeInTheDocument();
+    expect(within(row).queryByRole("button", { name: "Upravit" })).not.toBeInTheDocument();
+    expect(within(row).queryByRole("button", { name: "Zrušit" })).not.toBeInTheDocument();
   });
 });

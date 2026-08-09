@@ -1,5 +1,5 @@
 import type { AuthenticatedFetch } from "@/api/http";
-import { requestJson } from "@/api/http";
+import { requestJson, requestNoContent } from "@/api/http";
 
 // Stable English identifiers on the wire (see
 // crates/domain/src/adjustment.rs); only the label shown to the user is
@@ -50,5 +50,44 @@ export function createAdjustment(
   return requestJson(fetcher, `/rental-contracts/${contractId}/adjustments`, {
     method: "POST",
     body: JSON.stringify(input),
+  });
+}
+
+/** Only a not-yet-effective adjustment is editable this way — every field
+ * may change (unlike a recurring charge's narrower planned-edit), since an
+ * adjustment has no supersession chain or identity another row keys off of
+ * (see `PATCH .../adjustments/:adjustmentId`'s doc comment in
+ * `crates/api/src/adjustments/routes.rs`). There is still no currency
+ * field to pick, for the same reason `CreateAdjustmentInput` has none. */
+export interface EditPlannedAdjustmentInput {
+  kind: AdjustmentKind;
+  amountMinor: number;
+  currencyCode: string;
+  effectiveOn: string;
+  reason: string;
+}
+
+export function editPlannedAdjustment(
+  fetcher: AuthenticatedFetch,
+  contractId: string,
+  adjustmentId: string,
+  input: EditPlannedAdjustmentInput,
+): Promise<Adjustment> {
+  return requestJson(fetcher, `/rental-contracts/${contractId}/adjustments/${adjustmentId}`, {
+    method: "PATCH",
+    body: JSON.stringify(input),
+  });
+}
+
+/** A genuine hard delete — only valid for a not-yet-effective adjustment
+ * (see `db::adjustments::delete_planned`'s doc comment) — so there is no
+ * resource left to return; the backend responds `204 No Content`. */
+export function deletePlannedAdjustment(
+  fetcher: AuthenticatedFetch,
+  contractId: string,
+  adjustmentId: string,
+): Promise<void> {
+  return requestNoContent(fetcher, `/rental-contracts/${contractId}/adjustments/${adjustmentId}`, {
+    method: "DELETE",
   });
 }

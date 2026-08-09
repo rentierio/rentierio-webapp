@@ -89,6 +89,7 @@ describe("buildChargeChangeLog", () => {
     expect(changed?.isInception).toBe(false);
     expect(changed?.changes).toEqual([
       {
+        logKind: "charge",
         category: "electricity",
         customLabel: null,
         kind: "changed",
@@ -138,7 +139,12 @@ describe("buildChargeChangeLog", () => {
     const [changed] = log;
     expect(changed?.effectiveFrom).toBe("2026-10-07");
     expect(changed?.changes).toHaveLength(2);
-    expect(changed?.changes.map((c) => c.category).sort()).toEqual(["electricity", "water"]);
+    expect(
+      changed?.changes
+        .filter((c) => c.logKind === "charge")
+        .map((c) => c.category)
+        .sort(),
+    ).toEqual(["electricity", "water"]);
     expect(changed?.totalMinor).toBe(1_500_000 + 230_000 + 65_000);
   });
 
@@ -159,6 +165,7 @@ describe("buildChargeChangeLog", () => {
     expect(ended).toMatchObject({ effectiveFrom: "2026-12-07", isInception: false });
     expect(ended?.changes).toEqual([
       {
+        logKind: "charge",
         category: "internet",
         customLabel: null,
         kind: "ended",

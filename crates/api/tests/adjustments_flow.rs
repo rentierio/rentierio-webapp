@@ -252,6 +252,41 @@ async fn list_adjustments(
         .unwrap()
 }
 
+async fn edit_planned_adjustment(
+    app: &axum::Router,
+    token: &str,
+    contract_id: &str,
+    adjustment_id: &str,
+    payload: Value,
+) -> axum::response::Response {
+    app.clone()
+        .oneshot(request(
+            "PATCH",
+            &format!("/rental-contracts/{contract_id}/adjustments/{adjustment_id}"),
+            token,
+            Some(payload),
+        ))
+        .await
+        .unwrap()
+}
+
+async fn delete_planned_adjustment(
+    app: &axum::Router,
+    token: &str,
+    contract_id: &str,
+    adjustment_id: &str,
+) -> axum::response::Response {
+    app.clone()
+        .oneshot(request(
+            "DELETE",
+            &format!("/rental-contracts/{contract_id}/adjustments/{adjustment_id}"),
+            token,
+            None,
+        ))
+        .await
+        .unwrap()
+}
+
 // ---------------------------------------------------------------------
 
 #[tokio::test]
@@ -531,11 +566,197 @@ async fn workspace_a_cannot_create_or_list_adjustments_on_workspace_bs_contract(
     );
 }
 
+/// A contract starting well in the past, so both a not-yet-effective
+/// (future `effectiveOn`) and an already-effective (today or earlier)
+/// adjustment can be created against it — needed for the planned-edit/
+/// -delete tests below, which check behavior relative to the real clock.
+async fn create_contract_via_http_starting_in_the_past(app: &axum::Router, token: &str) -> String {
+    let past_start = (Utc::now().date_naive() - chrono::Duration::days(60)).to_string();
+    create_contract_via_http_starting(app, token, &past_start).await
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn edit_planned_updates_a_not_yet_effective_adjustment() {
+    let (app, state) = test_app().await;
+    let (_workspace, token) = provision_workspace(&state, "adjustments-edit").await;
+    let contract_id = create_contract_via_http_starting_in_the_past(&app, &token).await;
+    let future = (Utc::now().date_naive() + chrono::Duration::days(10)).to_string();
+
+    let created = json_body(
+        create_adjustment(
+            &app,
+            &token,
+            &contract_id,
+            sample_adjustment_payload("debit", 5_000, &future),
+        )
+        .await,
+    )
+    .await;
+    let adjustment_id = created["id"].as_str().unwrap();
+
+    let new_effective_on = (Utc::now().date_naive() + chrono::Duration::days(15)).to_string();
+    let response = edit_planned_adjustment(
+        &app,
+        &token,
+        &contract_id,
+        adjustment_id,
+        sample_adjustment_payload("credit", 2_000, &new_effective_on),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["id"], adjustment_id);
+    assert_eq!(body["kind"], "credit");
+    assert_eq!(body["amountMinor"], 2_000);
+    assert_eq!(body["effectiveOn"], new_effective_on);
+
+    let listed = json_body(list_adjustments(&app, &token, &contract_id).await).await;
+    let adjustments = listed["adjustments"].as_array().unwrap();
+    assert_eq!(adjustments.len(), 1);
+    assert_eq!(adjustments[0]["kind"], "credit");
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn edit_planned_rejects_an_already_effective_adjustment() {
+    let (app, state) = test_app().await;
+    let (_workspace, token) = provision_workspace(&state, "adjustments-edit-effective").await;
+    let contract_id = create_contract_via_http_starting_in_the_past(&app, &token).await;
+    let today = Utc::now().date_naive().to_string();
+
+    let created = json_body(
+        create_adjustment(
+            &app,
+            &token,
+            &contract_id,
+            sample_adjustment_payload("debit", 5_000, &today),
+        )
+        .await,
+    )
+    .await;
+    let adjustment_id = created["id"].as_str().unwrap();
+
+    let response = edit_planned_adjustment(
+        &app,
+        &token,
+        &contract_id,
+        adjustment_id,
+        sample_adjustment_payload("debit", 6_000, &today),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        json_body(response).await["error"]["code"],
+        "adjustment_already_effective"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn delete_planned_removes_a_not_yet_effective_adjustment() {
+    let (app, state) = test_app().await;
+    let (_workspace, token) = provision_workspace(&state, "adjustments-delete").await;
+    let contract_id = create_contract_via_http_starting_in_the_past(&app, &token).await;
+    let future = (Utc::now().date_naive() + chrono::Duration::days(10)).to_string();
+
+    let created = json_body(
+        create_adjustment(
+            &app,
+            &token,
+            &contract_id,
+            sample_adjustment_payload("debit", 5_000, &future),
+        )
+        .await,
+    )
+    .await;
+    let adjustment_id = created["id"].as_str().unwrap();
+
+    let response = delete_planned_adjustment(&app, &token, &contract_id, adjustment_id).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    let listed = json_body(list_adjustments(&app, &token, &contract_id).await).await;
+    assert!(listed["adjustments"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn delete_planned_rejects_an_already_effective_adjustment() {
+    let (app, state) = test_app().await;
+    let (_workspace, token) = provision_workspace(&state, "adjustments-delete-effective").await;
+    let contract_id = create_contract_via_http_starting_in_the_past(&app, &token).await;
+    let today = Utc::now().date_naive().to_string();
+
+    let created = json_body(
+        create_adjustment(
+            &app,
+            &token,
+            &contract_id,
+            sample_adjustment_payload("debit", 5_000, &today),
+        )
+        .await,
+    )
+    .await;
+    let adjustment_id = created["id"].as_str().unwrap();
+
+    let response = delete_planned_adjustment(&app, &token, &contract_id, adjustment_id).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        json_body(response).await["error"]["code"],
+        "adjustment_already_effective"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn workspace_a_cannot_edit_or_delete_adjustment_on_workspace_bs_contract() {
+    let (app, state) = test_app().await;
+    let (_workspace_a, token_a) = provision_workspace(&state, "adjustments-edit-isolation-a").await;
+    let (_workspace_b, token_b) = provision_workspace(&state, "adjustments-edit-isolation-b").await;
+    let contract_id = create_contract_via_http_starting_in_the_past(&app, &token_b).await;
+    let future = (Utc::now().date_naive() + chrono::Duration::days(10)).to_string();
+
+    let created = json_body(
+        create_adjustment(
+            &app,
+            &token_b,
+            &contract_id,
+            sample_adjustment_payload("debit", 5_000, &future),
+        )
+        .await,
+    )
+    .await;
+    let adjustment_id = created["id"].as_str().unwrap();
+
+    let edit_response = edit_planned_adjustment(
+        &app,
+        &token_a,
+        &contract_id,
+        adjustment_id,
+        sample_adjustment_payload("debit", 6_000, &future),
+    )
+    .await;
+    assert_eq!(edit_response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        json_body(edit_response).await["error"]["code"],
+        "contract_not_found"
+    );
+
+    let delete_response =
+        delete_planned_adjustment(&app, &token_a, &contract_id, adjustment_id).await;
+    assert_eq!(delete_response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        json_body(delete_response).await["error"]["code"],
+        "contract_not_found"
+    );
+}
+
 #[tokio::test]
 #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
 async fn every_adjustment_endpoint_requires_authentication() {
     let (app, _state) = test_app().await;
     let contract_id = Uuid::new_v4();
+    let adjustment_id = Uuid::new_v4();
 
     for (method, uri) in [
         (
@@ -545,6 +766,14 @@ async fn every_adjustment_endpoint_requires_authentication() {
         (
             "POST",
             format!("/rental-contracts/{contract_id}/adjustments"),
+        ),
+        (
+            "PATCH",
+            format!("/rental-contracts/{contract_id}/adjustments/{adjustment_id}"),
+        ),
+        (
+            "DELETE",
+            format!("/rental-contracts/{contract_id}/adjustments/{adjustment_id}"),
         ),
     ] {
         let response = app

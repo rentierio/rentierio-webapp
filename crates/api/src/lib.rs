@@ -190,10 +190,16 @@ pub fn build_router(state: AppState, auth_governor_config: Arc<AuthGovernorConfi
 
     // One-off contract adjustments (Phase 2, PR 2.5) — always nested under
     // their parent contract; see `adjustments`'s module doc comment.
-    let adjustments_router = Router::new().route(
-        "/rental-contracts/:contract_id/adjustments",
-        get(adjustments_routes::list_adjustments).post(adjustments_routes::create_adjustment),
-    );
+    let adjustments_router = Router::new()
+        .route(
+            "/rental-contracts/:contract_id/adjustments",
+            get(adjustments_routes::list_adjustments).post(adjustments_routes::create_adjustment),
+        )
+        .route(
+            "/rental-contracts/:contract_id/adjustments/:adjustment_id",
+            patch(adjustments_routes::edit_planned_adjustment)
+                .delete(adjustments_routes::delete_planned_adjustment),
+        );
 
     // Utility meter registry (Phase 5, PR 5.1) — a meter belongs to a
     // property (main meter) or one of its units (sub-meter); see

@@ -2,7 +2,6 @@ import { useParams } from "@tanstack/react-router";
 
 import { useContractDetail } from "@/api/useContractDetail";
 import { Alert } from "@/components/ui/Alert";
-import { AdjustmentsSection } from "@/components/obligations/AdjustmentsSection";
 import { RecurringChargesSection } from "@/components/recurringCharges/RecurringChargesSection";
 
 export function ContractChargesTab() {
@@ -32,12 +31,6 @@ export function ContractChargesTab() {
   return (
     <div className="flex flex-col gap-8">
       <RecurringChargesSection contract={contract} />
-      <AdjustmentsSection
-        contractId={contractId}
-        currencyCode={contract.currencyCode}
-        contractStartsOn={contract.startsOn}
-        canRecord={contract.status !== "cancelled"}
-      />
     </div>
   );
 }

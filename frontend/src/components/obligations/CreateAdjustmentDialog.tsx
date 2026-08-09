@@ -7,12 +7,8 @@ import { Dialog } from "@/components/ui/Dialog";
 import { SelectInput } from "@/components/ui/SelectInput";
 import { TextareaInput } from "@/components/ui/TextareaInput";
 import { TextInput } from "@/components/ui/TextInput";
-import {
-  PERIOD_OPTIONS_COUNT,
-  periodStartContaining,
-  periodStartsFrom,
-  previousPeriodStart,
-} from "@/lib/billingPeriods";
+import { EFFECTIVE_ON_LOOKBACK_PERIODS, earliestEffectiveOnOption } from "@/lib/adjustmentEffectiveOnOptions";
+import { PERIOD_OPTIONS_COUNT, periodStartContaining, periodStartsFrom } from "@/lib/billingPeriods";
 import { formatIsoDate, todayIsoDate } from "@/lib/date";
 import { parseMoneyToMinor } from "@/lib/money";
 
@@ -20,27 +16,6 @@ const KIND_EXPLANATIONS: Record<AdjustmentKind, string> = {
   debit: "Jednorázová položka navíc, kterou nájemce dluží — např. pokuta z prodlení.",
   credit: "Jednorázová sleva nebo dobropis, který snižuje, co nájemce dluží.",
 };
-
-/** Unlike a recurring charge (usually planned ahead), the most common
- * one-off adjustment (e.g. a late-payment penalty) is for something that
- * already happened — so its period `<select>` looks a few periods into
- * the past too, not just forward from today like the charge dialogs'. */
-const EFFECTIVE_ON_LOOKBACK_PERIODS = 6;
-
-/** The period `<select>`'s earliest offered option: `lookbackPeriods`
- * periods before the one containing `today`, clamped to never go before
- * the contract's own `startsOn` (its very first legal period). */
-function earliestEffectiveOnOption(contractStartsOn: string, today: string, lookbackPeriods: number): string {
-  let start = periodStartContaining(contractStartsOn, today > contractStartsOn ? today : contractStartsOn);
-  for (let i = 0; i < lookbackPeriods; i += 1) {
-    const previous = previousPeriodStart(contractStartsOn, start);
-    if (previous < contractStartsOn) {
-      break;
-    }
-    start = previous;
-  }
-  return start;
-}
 
 export function CreateAdjustmentDialog({
   open,

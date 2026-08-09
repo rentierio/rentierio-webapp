@@ -1,14 +1,20 @@
 //! One-off contract adjustment HTTP handlers:
 //!
 //! ```text
-//! GET  /rental-contracts/:contract_id/adjustments
-//! POST /rental-contracts/:contract_id/adjustments
+//! GET    /rental-contracts/:contract_id/adjustments
+//! POST   /rental-contracts/:contract_id/adjustments
+//! PATCH  /rental-contracts/:contract_id/adjustments/:adjustment_id
+//! DELETE /rental-contracts/:contract_id/adjustments/:adjustment_id
 //! ```
 //!
-//! There is no `PATCH`/`DELETE` — an adjustment is immutable, append-only
-//! history (see `domain::adjustment`'s module doc comment); a mistake is
+//! An already-effective adjustment is immutable, append-only history (see
+//! `domain::adjustment`'s module doc comment); a mistake against one is
 //! corrected by recording a new, opposite adjustment with a reason
 //! explaining the correction, not by editing or removing the original row.
+//! A not-yet-effective one (`effectiveOn` still in the future) is the
+//! narrow exception the module doc comment describes: `PATCH`/`DELETE` are
+//! only ever valid against one of those, and reject an already-effective
+//! target with [`ApiError::AdjustmentAlreadyEffective`].
 
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -152,5 +158,101 @@ fn map_create_error(err: db::adjustments::CreateAdjustmentError) -> ApiError {
         CreateAdjustmentError::ContractCancelled => ApiError::ContractCancelled,
         CreateAdjustmentError::Validation(errors) => ApiError::ValidationFailed(errors),
         CreateAdjustmentError::Database(err) => map_db_error("creating adjustment", err),
+    }
+}
+
+// ---------------------------------------------------------------------
+// PATCH /rental-contracts/:contract_id/adjustments/:adjustment_id
+// ---------------------------------------------------------------------
+
+/// The full editable shape of a not-yet-effective adjustment — unlike a
+/// recurring charge's narrower planned-edit (amount/period only), every
+/// field may change here: an adjustment has no supersession chain or
+/// identity any other row keys off of, so there is nothing a wholesale
+/// rewrite could break (see `domain::adjustment`'s module doc comment).
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditPlannedAdjustmentRequest {
+    pub kind: AdjustmentKind,
+    pub amount_minor: i64,
+    pub currency_code: String,
+    pub effective_on: NaiveDate,
+    pub reason: String,
+}
+
+/// Edits a not-yet-effective adjustment in place. See the module doc
+/// comment and `domain::adjustment::validate_planned_edit`.
+pub async fn edit_planned_adjustment(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+    AppPath((contract_id, adjustment_id)): AppPath<(Uuid, Uuid)>,
+    AppJson(body): AppJson<EditPlannedAdjustmentRequest>,
+) -> Result<Json<AdjustmentResponse>, ApiError> {
+    require_contract(&state, contract_id, ctx.workspace_id).await?;
+
+    let validated: ValidatedAdjustment =
+        domain::adjustment::validate_new_adjustment(NewAdjustment {
+            kind: body.kind,
+            amount_minor: body.amount_minor,
+            currency_code: body.currency_code,
+            effective_on: body.effective_on,
+            reason: body.reason,
+        })
+        .map_err(ApiError::ValidationFailed)?;
+
+    let updated = db::adjustments::edit_planned(
+        &state.db_pool,
+        adjustment_id,
+        ctx.workspace_id,
+        contract_id,
+        &validated,
+    )
+    .await
+    .map_err(map_edit_planned_error)?
+    .ok_or(ApiError::AdjustmentNotFound)?;
+
+    Ok(Json(AdjustmentResponse::from(updated)))
+}
+
+fn map_edit_planned_error(err: db::adjustments::EditPlannedAdjustmentError) -> ApiError {
+    use db::adjustments::EditPlannedAdjustmentError;
+    match err {
+        EditPlannedAdjustmentError::AlreadyEffective => ApiError::AdjustmentAlreadyEffective,
+        EditPlannedAdjustmentError::Validation(errors) => ApiError::ValidationFailed(errors),
+        EditPlannedAdjustmentError::Database(err) => {
+            map_db_error("editing planned adjustment", err)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------
+// DELETE /rental-contracts/:contract_id/adjustments/:adjustment_id
+// ---------------------------------------------------------------------
+
+/// Deletes a not-yet-effective adjustment outright — same guard as
+/// [`edit_planned_adjustment`]. `204 No Content` on success — a genuine
+/// hard delete, so there is no resource left to echo back.
+pub async fn delete_planned_adjustment(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+    AppPath((contract_id, adjustment_id)): AppPath<(Uuid, Uuid)>,
+) -> Result<StatusCode, ApiError> {
+    require_contract(&state, contract_id, ctx.workspace_id).await?;
+
+    db::adjustments::delete_planned(&state.db_pool, adjustment_id, ctx.workspace_id, contract_id)
+        .await
+        .map_err(map_delete_planned_error)?
+        .ok_or(ApiError::AdjustmentNotFound)?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn map_delete_planned_error(err: db::adjustments::DeletePlannedAdjustmentError) -> ApiError {
+    use db::adjustments::DeletePlannedAdjustmentError;
+    match err {
+        DeletePlannedAdjustmentError::AlreadyEffective => ApiError::AdjustmentAlreadyEffective,
+        DeletePlannedAdjustmentError::Database(err) => {
+            map_db_error("deleting planned adjustment", err)
+        }
     }
 }

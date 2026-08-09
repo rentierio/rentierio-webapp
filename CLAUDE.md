@@ -448,16 +448,33 @@ its initial implementation:
   monthly-obligation machinery: it is never priced, prorated, or
   generated, and never feeds into `monthly_obligations` rows.
 - **Deliberately simpler than the security-deposit ledger: there is no
-  reversal or correction kind, ever.** An adjustment is immutable,
-  append-only history — there is no `PATCH`/`DELETE` route on
-  `/rental-contracts/:contract_id/adjustments`, only `POST`/`GET`. A
-  mistake is corrected by recording a new, opposite adjustment with a
-  reason explaining the correction, not a dedicated reversal action tied
-  back to the original row. Do not add a reversal/correction kind later
-  without a concrete requirement that actually needs one — the deposit
-  ledger's reversal machinery solves a problem (an auditable link back to
-  a specific voided transaction, held-balance recalculation) an
-  adjustment does not have.
+  reversal or correction kind, ever.** An *already-effective* adjustment
+  is immutable, append-only history. A mistake against one is corrected
+  by recording a new, opposite adjustment with a reason explaining the
+  correction, not a dedicated reversal action tied back to the original
+  row. Do not add a reversal/correction kind later without a concrete
+  requirement that actually needs one — the deposit ledger's reversal
+  machinery solves a problem (an auditable link back to a specific voided
+  transaction, held-balance recalculation) an adjustment does not have.
+- **Narrow exception: a not-yet-effective adjustment (`effectiveOn` still
+  in the future) can be edited in place or removed outright** — the exact
+  same shape as the recurring-charge planned-edit exception below, just
+  simpler: an adjustment has no supersession chain or "open version"
+  concept to preserve, so *every* field (kind, amount, `effectiveOn`,
+  reason) is editable, and there is no previous version to reopen on
+  delete. `domain::adjustment::validate_planned_edit` rejects
+  `effectiveOn <= today` — checked against both the existing row's own
+  date and (on edit) the submitted new one, closing the same
+  "became-effective-while-the-dialog-was-open" race the charge version's
+  check closes. `db::adjustments::edit_planned`/`delete_planned` lock the
+  contract `FOR SHARE` then the target row `FOR UPDATE`, mirroring
+  `create`'s own lock discipline; `PATCH`/`DELETE
+  /rental-contracts/:contract_id/adjustments/:adjustment_id` are the
+  corresponding routes, returning `ApiError::AdjustmentAlreadyEffective`
+  (409) on the race and `ApiError::AdjustmentNotFound` (404) for a
+  missing/cross-workspace/cross-contract id. Once `effectiveOn` is today
+  or in the past, the adjustment is permanent history again, with no
+  further exception.
 - **A `reason` is always required**, unlike `DepositTransactionKind`'s
   reason (only required for a subset of kinds) — "auditable" for a
   one-off adjustment means every one explains itself, with no exception.
@@ -518,17 +535,43 @@ its initial implementation:
   was removed** in the contract-detail redesign (`.agents/roadmap.md`) at
   the landlord's explicit direction: a manual "Vygenerovat" action for
   something that should just happen on its own read as broken UX, and
-  there is no real automatic/background replacement yet. The Poplatky tab
-  now only shows the currently effective charges' own total (the
-  recurring-charges table's footer) and the standalone one-off-adjustments
-  list below it — nothing combines the two into a projected monthly
-  figure right now. `domain::monthly_obligation` and its
+  there is no real automatic/background replacement yet. The Poplatky
+  tab's own current-charges table footer is still the only "celkem
+  měsíčně" figure — nothing combines it with adjustments into a projected
+  monthly figure right now (see the next bullet for why adjustments stay
+  out of that total on purpose). `domain::monthly_obligation` and its
   `POST .../obligations/generate` endpoint are unchanged and still
   on-demand-only (no scheduled job); they simply have no frontend caller
   at the moment. Do not resurrect the old manual-generate button as the
   fix for this gap — a real solution needs actual automatic generation
   (e.g. triggered by a payment being recorded, once Phase 3 exists), not
   a friendlier button.
+- **There is no standalone adjustments list/section anymore.** The
+  landlord asked for one-off adjustments to live *inside* "Historie
+  změn" the same way a recurring-charge change does, so
+  `AdjustmentsSection.tsx`/its own "Jednorázové úpravy" heading were
+  deleted outright — `RecurringChargesSection.tsx` now fetches
+  adjustments itself and folds them into the same merged log
+  (`lib/chargeChangeLog.ts`'s `buildChargeChangeLog(contract, charges,
+  adjustments)`), with its own "Přidat úpravu" button next to the
+  "Historie změn" heading (mirroring "Přidat poplatek" next to
+  "Poplatky"). Each adjustment gets its own `ChargeChangeLogAdjustment`
+  line, dated to its `effectiveOn`, sharing an entry with any charge
+  changes on the same date — but its signed amount is **never** folded
+  into that entry's `totalMinor` (the strict, per-date recurring total):
+  an adjustment is a one-time event, and blending it into "celkem" would
+  make it look like a permanent change to the ongoing monthly total,
+  which it isn't. An adjustment dated exactly on the contract's own
+  `startsOn` is folded into the inception entry's own `changes` array
+  instead of getting a second, duplicate entry at the same date. A
+  planned (not-yet-effective) adjustment's line gets the same
+  "Naplánováno" badge and Upravit/Zrušit actions a planned charge change
+  gets, wired to the narrow planned-edit exception above
+  (`PlannedAdjustmentEditDialog.tsx`, reusing `CreateAdjustmentDialog`'s
+  own period-`<select>`/lookback logic via the shared
+  `lib/adjustmentEffectiveOnOptions.ts`) — once effective, the line
+  renders exactly like an already-effective charge change: muted, no
+  actions.
 - Out of scope for this slice, do not build speculatively: payment
   allocation and settlements, and recording incoming payments against an
   adjustment or obligation. These land in later, focused PRs — see
