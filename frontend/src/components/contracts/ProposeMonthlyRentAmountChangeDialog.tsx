@@ -10,6 +10,13 @@ import { Dialog } from "@/components/ui/Dialog";
 import { TextInput } from "@/components/ui/TextInput";
 import { formatMinorAsMoney, parseMoneyToMinor } from "@/lib/money";
 
+// Mirrors domain::rental_contract::MAX_AMOUNT_MINOR — see
+// recurringChargeTermsSchema.ts's identical comment on why this constant
+// is intentionally duplicated rather than imported from crates/domain
+// (frontend validation improves usability but never replaces the
+// backend's authoritative one).
+const MAX_AMOUNT_MINOR = 10_000_000_000;
+
 /** Proposes (or edits/cancels) a confirmed contract's single pending
  * `monthlyRentAmountMinor` change — see `ProposeEndsOnChangeDialog`'s doc
  * comment for the shared reasoning. Deliberately independent of the
@@ -45,7 +52,7 @@ export function ProposeMonthlyRentAmountChangeDialog({
   );
 
   const amountMinor = parseMoneyToMinor(amount);
-  const isValid = amountMinor !== null && amountMinor > 0;
+  const isValid = amountMinor !== null && amountMinor > 0 && amountMinor <= MAX_AMOUNT_MINOR;
 
   return (
     <Dialog

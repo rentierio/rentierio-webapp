@@ -213,11 +213,11 @@ fn map_party_insert_error(err: sqlx::Error) -> CreateContractError {
 /// Locks and checks whether a unit and its parent property are both
 /// active, in **property-then-unit** lock order — the same order
 /// `properties::archive` uses (property row `FOR UPDATE`, then its units'
-/// rows `FOR UPDATE`). [`create_with_parties`] and [`update`] both need
-/// this same pair of locks (`FOR SHARE`, so multiple contract operations
-/// can proceed concurrently as long as no archive is in progress) but
-/// originally acquired them via a single joined query, whose lock order is
-/// up to Postgres's query plan rather than this code — that mismatched
+/// rows `FOR UPDATE`). [`create_with_parties`] needs this same pair of
+/// locks (`FOR SHARE`, so multiple contract operations can proceed
+/// concurrently as long as no archive is in progress) but originally
+/// acquired them via a single joined query, whose lock order is up to
+/// Postgres's query plan rather than this code — that mismatched
 /// `properties::archive`'s explicit property-first order and could
 /// deadlock the two (reproduced empirically: a concurrent
 /// `properties::archive` and `create_with_parties` on the same property
@@ -669,7 +669,9 @@ pub async fn list_current_tenants_for_units(
 pub enum ProposeTermChangeError {
     /// The contract is not `confirmed` — only a signed, active contract can
     /// have a pending amendment item; a cancelled/terminated one is closed
-    /// history, the same rule [`update`] already enforces.
+    /// history, the same rule every other financial mutation on a
+    /// contract (charges, adjustments, deposit transactions) already
+    /// enforces.
     #[error("contract is not in a state that can receive a pending term change")]
     InvalidTransition,
     #[error(transparent)]
@@ -976,6 +978,14 @@ pub enum CancelContractError {
 /// contract would survive its cancellation: `generate_for_period` already
 /// refuses to touch a cancelled contract (so a later call can never clear
 /// them), and the list endpoint would keep exposing them as billable.
+///
+/// Also clears all three pending-change slots (`endsOn`/`paymentDueDay`/
+/// `monthlyRentAmountMinor`) in the same update. Proposing or cancelling a
+/// pending change is only ever allowed on a `confirmed` contract (see
+/// `propose_ends_on_change` et al.), so without this a proposal made
+/// against a since-cancelled contract could never be cleared again —
+/// stuck showing an amber "Navrženo: …" preview forever with no way to
+/// dismiss it.
 pub async fn cancel(
     pool: &PgPool,
     id: Uuid,
@@ -1016,7 +1026,10 @@ pub async fn cancel(
     }
 
     let cancelled = sqlx::query_as::<_, RentalContract>(&format!(
-        "UPDATE rental_contracts SET status = 'cancelled', updated_at = now()
+        "UPDATE rental_contracts SET status = 'cancelled', updated_at = now(),
+             pending_ends_on_is_set = FALSE, pending_ends_on = NULL, pending_ends_on_proposed_at = NULL,
+             pending_payment_due_day = NULL, pending_payment_due_day_proposed_at = NULL,
+             pending_monthly_rent_amount_minor = NULL, pending_monthly_rent_amount_minor_proposed_at = NULL
          WHERE id = $1 AND workspace_id = $2
          RETURNING {CONTRACT_COLUMNS}"
     ))
@@ -1079,6 +1092,11 @@ pub enum TerminateContractError {
 /// termination and are left untouched. This mirrors why `cancel` clears
 /// a contract's obligations outright: on-demand generation has no way to
 /// refresh a row on its own once the terms it was computed from change.
+///
+/// Also clears all three pending-change slots in the same update — see
+/// [`cancel`]'s doc comment for why: only a `confirmed` contract can ever
+/// have one proposed or cancelled, so a proposal against a since-
+/// terminated contract would otherwise be stranded forever.
 pub async fn terminate(
     pool: &PgPool,
     id: Uuid,
@@ -1110,7 +1128,10 @@ pub async fn terminate(
     .map_err(TerminateContractError::Validation)?;
 
     let terminated = sqlx::query_as::<_, RentalContract>(&format!(
-        "UPDATE rental_contracts SET status = 'terminated', terminated_on = $1, updated_at = now()
+        "UPDATE rental_contracts SET status = 'terminated', terminated_on = $1, updated_at = now(),
+             pending_ends_on_is_set = FALSE, pending_ends_on = NULL, pending_ends_on_proposed_at = NULL,
+             pending_payment_due_day = NULL, pending_payment_due_day_proposed_at = NULL,
+             pending_monthly_rent_amount_minor = NULL, pending_monthly_rent_amount_minor_proposed_at = NULL
          WHERE id = $2 AND workspace_id = $3
          RETURNING {CONTRACT_COLUMNS}"
     ))
@@ -1796,6 +1817,73 @@ mod tests {
         );
     }
 
+    /// A pending change can already exist against a still-upcoming
+    /// contract before it is ever cancelled (proposing/cancelling one only
+    /// requires `status == "confirmed"`, not that the tenancy has started)
+    /// — cancelling must clear all three slots, since a cancelled
+    /// contract can never propose or cancel a pending change again (both
+    /// paths reject a non-`confirmed` status), so a proposal left behind
+    /// would otherwise be stranded forever.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn cancel_clears_pending_changes() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let unit_id = create_unit(&pool, workspace_id).await;
+        let future_start = Utc::now().date_naive() + chrono::Duration::days(60);
+        let contract = sample_contract(unit_id, future_start, None);
+        let (created, _) =
+            create_with_parties(&pool, workspace_id, &contract, &one_new_tenant_party())
+                .await
+                .unwrap();
+
+        let ends_on_change = domain::rental_contract::validate_proposed_ends_on_change(
+            contract.starts_on,
+            contract.ends_on,
+            domain::rental_contract::ProposedEndsOnChange {
+                ends_on: Some(future_start + chrono::Duration::days(365)),
+            },
+        )
+        .unwrap();
+        propose_ends_on_change(&pool, created.id, workspace_id, &ends_on_change)
+            .await
+            .unwrap();
+        let due_day_change = domain::rental_contract::validate_proposed_payment_due_day_change(
+            contract.payment_due_day,
+            domain::rental_contract::ProposedPaymentDueDayChange {
+                payment_due_day: 20,
+            },
+        )
+        .unwrap();
+        propose_payment_due_day_change(&pool, created.id, workspace_id, &due_day_change)
+            .await
+            .unwrap();
+        let rent_change = domain::rental_contract::validate_proposed_monthly_rent_amount_change(
+            contract.monthly_rent_amount_minor,
+            domain::rental_contract::ProposedMonthlyRentAmountChange {
+                monthly_rent_amount_minor: 1_600_000,
+            },
+        )
+        .unwrap();
+        propose_monthly_rent_amount_change(&pool, created.id, workspace_id, &rent_change)
+            .await
+            .unwrap();
+
+        let cancelled = cancel(&pool, created.id, workspace_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!cancelled.pending_ends_on_is_set);
+        assert_eq!(cancelled.pending_ends_on, None);
+        assert!(cancelled.pending_ends_on_proposed_at.is_none());
+        assert_eq!(cancelled.pending_payment_due_day, None);
+        assert!(cancelled.pending_payment_due_day_proposed_at.is_none());
+        assert_eq!(cancelled.pending_monthly_rent_amount_minor, None);
+        assert!(cancelled
+            .pending_monthly_rent_amount_minor_proposed_at
+            .is_none());
+    }
+
     #[tokio::test]
     #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
     async fn a_terminated_contract_cannot_be_cancelled() {
@@ -1946,6 +2034,61 @@ mod tests {
         assert!(regenerated[0].is_prorated);
     }
 
+    /// See `cancel_clears_pending_changes`'s doc comment for why this
+    /// matters — `terminate` is the other path that can permanently lock
+    /// a contract out of `propose_*_change`/`cancel_pending_*_change`
+    /// (both require `status == "confirmed"`), so it must clear the same
+    /// three slots.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn terminate_clears_pending_changes() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let unit_id = create_unit(&pool, workspace_id).await;
+        let contract = sample_contract(unit_id, NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(), None);
+        let (created, _) =
+            create_with_parties(&pool, workspace_id, &contract, &one_new_tenant_party())
+                .await
+                .unwrap();
+
+        let due_day_change = domain::rental_contract::validate_proposed_payment_due_day_change(
+            contract.payment_due_day,
+            domain::rental_contract::ProposedPaymentDueDayChange {
+                payment_due_day: 20,
+            },
+        )
+        .unwrap();
+        propose_payment_due_day_change(&pool, created.id, workspace_id, &due_day_change)
+            .await
+            .unwrap();
+        let rent_change = domain::rental_contract::validate_proposed_monthly_rent_amount_change(
+            contract.monthly_rent_amount_minor,
+            domain::rental_contract::ProposedMonthlyRentAmountChange {
+                monthly_rent_amount_minor: 1_600_000,
+            },
+        )
+        .unwrap();
+        propose_monthly_rent_amount_change(&pool, created.id, workspace_id, &rent_change)
+            .await
+            .unwrap();
+
+        let terminated = terminate(
+            &pool,
+            created.id,
+            workspace_id,
+            NaiveDate::from_ymd_opt(2027, 6, 10).unwrap(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(terminated.pending_payment_due_day, None);
+        assert!(terminated.pending_payment_due_day_proposed_at.is_none());
+        assert_eq!(terminated.pending_monthly_rent_amount_minor, None);
+        assert!(terminated
+            .pending_monthly_rent_amount_minor_proposed_at
+            .is_none());
+    }
+
     #[tokio::test]
     #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
     async fn terminate_and_cancel_are_isolated_by_workspace() {
@@ -2062,6 +2205,42 @@ mod tests {
         assert!(!cancelled.pending_ends_on_is_set);
         assert_eq!(cancelled.pending_ends_on, None);
         assert!(cancelled.pending_ends_on_proposed_at.is_none());
+    }
+
+    /// Cancelling with nothing pending is a documented no-op (see
+    /// `cancel_pending_ends_on_change`'s doc comment) — a landlord
+    /// re-clicking "Zrušit" (or a retried request) must not error just
+    /// because the slot was already empty.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn cancelling_a_pending_change_with_nothing_pending_is_a_no_op() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let unit_id = create_unit(&pool, workspace_id).await;
+        let contract = sample_contract(unit_id, NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(), None);
+        let (created, _) =
+            create_with_parties(&pool, workspace_id, &contract, &one_new_tenant_party())
+                .await
+                .unwrap();
+
+        let ends_on_result = cancel_pending_ends_on_change(&pool, created.id, workspace_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!ends_on_result.pending_ends_on_is_set);
+
+        let due_day_result = cancel_pending_payment_due_day_change(&pool, created.id, workspace_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(due_day_result.pending_payment_due_day, None);
+
+        let rent_result =
+            cancel_pending_monthly_rent_amount_change(&pool, created.id, workspace_id)
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(rent_result.pending_monthly_rent_amount_minor, None);
     }
 
     #[tokio::test]

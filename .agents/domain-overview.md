@@ -50,8 +50,14 @@ spec.
   that is always *derived* from the lifecycle plus dates and "today" —
   never stored, never kept in sync by a scheduled job. Two contracts on
   the same unit can never overlap (enforced by a PostgreSQL exclusion
-  constraint, not just application code). *Implemented — deposit and
-  rent are recorded as terms, not as payments actually made; see
+  constraint, not just application code). Once `confirmed`, a contract's
+  own `monthly_rent_amount_minor`/`ends_on`/`payment_due_day` can never be
+  edited directly (there is no update endpoint) — each instead has a
+  single-slot **pending change** that can be proposed, edited, or
+  cancelled indefinitely while the contract stays `confirmed`, until a
+  future amendment-generation feature applies it; cancelling or
+  terminating the contract clears all three slots. *Implemented — deposit
+  and rent are recorded as terms, not as payments actually made; see
   "Payment" below.*
 - **Recurring Charge** (implemented as `RecurringCharge`) — a versioned,
   effective-dated charge term linked to a `RentalContract`: category

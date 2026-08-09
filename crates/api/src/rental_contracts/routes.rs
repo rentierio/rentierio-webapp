@@ -183,13 +183,6 @@ impl From<db::rental_contracts::PartyWithPerson> for PartySummary {
     }
 }
 
-/// The one contract-summary shape shared by every read endpoint: the list
-/// (`GET /rental-contracts`), a single unit's history (`GET
-/// /units/:unit_id/rental-contracts`), detail (`GET
-/// /rental-contracts/:contract_id`), and embedded in a person's detail
-/// (`crate::people::routes::PersonDetailResponse`). `temporal_state` is
-/// derived fresh on every read (see
-/// `domain::rental_contract::derive_temporal_state`) — it is never stored.
 /// A confirmed contract's single pending `endsOn` proposal — not yet real,
 /// see the module doc comment. `None` on `ContractSummary` means no change
 /// is currently proposed; `endsOn: None` *within* this struct means the
@@ -221,6 +214,13 @@ pub struct PendingMonthlyRentAmountChangeResponse {
     pub proposed_at: DateTime<Utc>,
 }
 
+/// The one contract-summary shape shared by every read endpoint: the list
+/// (`GET /rental-contracts`), a single unit's history (`GET
+/// /units/:unit_id/rental-contracts`), detail (`GET
+/// /rental-contracts/:contract_id`), and embedded in a person's detail
+/// (`crate::people::routes::PersonDetailResponse`). `temporal_state` is
+/// derived fresh on every read (see
+/// `domain::rental_contract::derive_temporal_state`) — it is never stored.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContractSummary {

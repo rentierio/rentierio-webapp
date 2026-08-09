@@ -134,9 +134,14 @@ initial implementation:
   landlord asked for the entire edit capability removed, including
   `contractNumber`/`startsOn`/`requiredDepositAmountMinor`/`note`, which
   an earlier version of this rule still allowed as "metadata". There is
-  no `ContractEditPage`/`ContractTermsForm`/`ContractInput` anywhere in
-  this codebase anymore — do not resurrect a narrower version of them
-  either. A landlord who needs to fix a typo in one of those fields
+  no `ContractEditPage`/`ContractTermsForm` anywhere in this codebase
+  anymore, and no `ContractInput`-shaped edit DTO on the Rust side — do
+  not resurrect a narrower version of either. (The frontend's own
+  `ContractInput`/`CreateContractRequest` types in
+  `frontend/src/api/rentalContracts.ts` still exist, but only for
+  *creating* a contract — a fundamentally different, still-supported
+  operation from editing an already-signed one.) A landlord who needs to
+  fix a typo in one of those fields
   before a contract is actually signed will get a dedicated editor once a
   "not yet signed" contract status exists — planned for a future
   Dokumenty-tab contract editor (`ContractDocumentsTab`, currently a
@@ -195,11 +200,19 @@ initial implementation:
     touches the contract's own `starts_on`/`ends_on`/`payment_due_day`/
     `monthly_rent_amount_minor` columns, and `monthly_obligations` (which
     reads the real values) is completely unaffected by one existing. It
-    just sits there, editable or cancelable indefinitely, until a
-    **future, not-yet-built PR** implements generating an amendment from
-    the pending rent-charge version(s) plus these three pending changes —
-    that PR is explicitly out of scope here; this slice only tracks and
-    displays the proposals and blocks the direct-edit bypass.
+    just sits there, editable or cancelable indefinitely **while the
+    contract stays `confirmed`**, until a **future, not-yet-built PR**
+    implements generating an amendment from the pending rent-charge
+    version(s) plus these three pending changes — that PR is explicitly
+    out of scope here; this slice only tracks and displays the proposals
+    and blocks the direct-edit bypass. `db::rental_contracts::cancel`/
+    `terminate` both clear all three pending slots in the same update as
+    their own status change — proposing or cancelling a pending change is
+    only ever allowed on a `confirmed` contract, so without this a
+    proposal against a since-cancelled/terminated contract would be
+    stranded forever with no way to dismiss it, the same "closed history
+    can't still owe/hold something live" rule already applied to
+    obligations and adjustments below.
   - The Přehled tab's "Podmínky smlouvy" card
     (`ContractTermsCard.tsx`) is where a pending change lives in the UI —
     the card has no other editing affordance at all now (see above): the

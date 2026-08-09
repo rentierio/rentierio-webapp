@@ -5,8 +5,8 @@ import { cancelPendingEndsOnChange, contractKeys, proposeEndsOnChange } from "@/
 import { useAuth } from "@/auth/useAuth";
 
 /** Proposes (or replaces) the contract's single pending `endsOn` change —
- * not yet real, so unlike `useUpdateContract` this never touches
- * `monthly_obligations` and only needs the contract detail cache updated. */
+ * not yet real, so it never touches `monthly_obligations` and only needs
+ * the contract detail cache updated. */
 export function useProposeEndsOnChange(contractId: string) {
   const { authenticatedFetch } = useAuth();
   const queryClient = useQueryClient();

@@ -44,7 +44,7 @@ const PENDING_FIELD_ERROR_MESSAGES: Record<string, Record<string, string>> = {
     unchanged: "Nový den splatnosti se musí lišit od stávajícího.",
   },
   monthlyRentAmountMinor: {
-    out_of_range: "Zadejte kladnou částku nájemného.",
+    out_of_range: "Zadejte kladnou částku nájemného v rozumné výši.",
     unchanged: "Nové nájemné se musí lišit od stávajícího.",
   },
 };

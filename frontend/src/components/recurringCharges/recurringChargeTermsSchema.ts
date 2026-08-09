@@ -5,9 +5,7 @@ import { addDaysToIsoDate } from "@/lib/date";
 import { parseMoneyToMinor } from "@/lib/money";
 
 // Frontend validation improves usability but never replaces the backend's
-// authoritative validation in crates/domain/src/recurring_charge.rs — see
-// contractTermsSchema.ts's identical constants and comment, which this
-// intentionally duplicates rather than shares.
+// authoritative validation in crates/domain/src/recurring_charge.rs.
 
 const MAX_AMOUNT_MINOR = 10_000_000_000;
 const MIN_DUE_DAY = 1;
