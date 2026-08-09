@@ -48,6 +48,99 @@ fn build_transport(config: &Config) -> Result<AsyncSmtpTransport<Tokio1Executor>
     Ok(builder.build())
 }
 
+/// Minimal HTML escaping for the two dynamic values interpolated into
+/// [`MAGIC_LINK_HTML_TEMPLATE`] (the verify URL, shown both as an `href` and
+/// as visible text, and the TTL description). Neither is expected to
+/// contain HTML-significant characters in practice, but both are escaped
+/// defensively before interpolation rather than trusted as pre-sanitized.
+/// Deliberately does not escape `'` — safe only because every attribute in
+/// the template is double-quote delimited; a template that ever introduces
+/// a single-quoted attribute would need this extended.
+fn escape_html(input: &str) -> String {
+    input
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// A self-contained HTML email (table-based layout, inline styles) so it
+/// renders consistently across mail clients that ignore `<style>` blocks:
+/// the Rentierio logo mark, a one-line instruction, and a large call-to-
+/// action button — the button's padding is done via `border` rather than
+/// `padding` because Outlook for Windows (the Word rendering engine)
+/// ignores `padding`/`display:inline-block` on an `<a>` but does honor
+/// `border`, so a border the same color as the background reads as padding
+/// there too. In case the button still doesn't render as a clickable link
+/// in some client, the same URL is spelled out as plain text at the
+/// bottom. `__VERIFY_URL__` and `__TTL__` are placeholders substituted by
+/// [`build_magic_link_message`]; using string replacement rather than
+/// `format!` avoids having to escape every literal `{`/`}` in the CSS below.
+const MAGIC_LINK_HTML_TEMPLATE: &str = r##"<!DOCTYPE html>
+<html lang="cs">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="light">
+<meta name="supported-color-schemes" content="light">
+<title>Přihlašovací odkaz do aplikace Rentierio</title>
+<style>
+  body, table, td { -webkit-text-size-adjust: 100%; -ms-text-size-adjust: 100%; }
+  table { border-collapse: collapse !important; }
+  @media (max-width: 600px) {
+    .email-container { width: 100% !important; }
+    .email-padding { padding-left: 24px !important; padding-right: 24px !important; }
+  }
+</style>
+</head>
+<body style="margin:0; padding:0; background-color:#f1f5f9;">
+  <div style="display:none; max-height:0; overflow:hidden; mso-hide:all; font-size:1px; color:#f1f5f9; line-height:1px;">
+    Klikněte na tlačítko a přihlaste se do aplikace Rentierio.
+  </div>
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#f1f5f9;">
+    <tr>
+      <td align="center" style="padding: 40px 16px;">
+        <table role="presentation" width="480" cellpadding="0" cellspacing="0" border="0" class="email-container" style="width:480px; max-width:480px;">
+          <tr>
+            <td align="center" style="padding-bottom: 24px;">
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0">
+                <tr>
+                  <td align="center" valign="middle" bgcolor="#1d4ed8" width="40" height="40" style="width:40px; height:40px; border-radius:10px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size:20px; font-weight:700; color:#ffffff;">R</td>
+                  <td style="width:10px; font-size:0;">&nbsp;</td>
+                  <td align="left" valign="middle" style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size:18px; font-weight:700; color:#0f172a;">Rentierio</td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td class="email-padding" bgcolor="#ffffff" style="padding: 40px; border-radius: 16px; border: 1px solid #e2e8f0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
+              <h1 style="margin:0 0 16px; font-size:20px; line-height:28px; font-weight:700; color:#0f172a;">Přihlášení do aplikace Rentierio</h1>
+              <p style="margin:0 0 28px; font-size:15px; line-height:24px; color:#475569;">Obdrželi jsme žádost o přihlášení k vašemu účtu. Klikněte na tlačítko níže – přihlásíte se rovnou, žádné heslo nepotřebujete.</p>
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin: 0 0 20px;">
+                <tr>
+                  <td align="center" bgcolor="#1d4ed8" style="border-radius:8px;">
+                    <a href="__VERIFY_URL__" target="_blank" style="display:inline-block; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size:16px; font-weight:600; line-height:100%; color:#ffffff; text-decoration:none; border-radius:8px; border-style:solid; border-color:#1d4ed8; border-width:16px 48px;">Přihlásit se</a>
+                  </td>
+                </tr>
+              </table>
+              <p style="margin:0 0 28px; font-size:13px; line-height:20px; color:#94a3b8;">Odkaz je platný __TTL__ a lze jej použít pouze jednou.</p>
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-top:1px solid #e2e8f0; margin-bottom:20px;"><tr><td>&nbsp;</td></tr></table>
+              <p style="margin:0 0 8px; font-size:13px; line-height:20px; color:#64748b;">Pokud tlačítko nefunguje, zkopírujte a otevřete tento odkaz ve svém prohlížeči:</p>
+              <p style="margin:0; font-size:13px; line-height:20px; word-break:break-all;"><a href="__VERIFY_URL__" style="color:#1d4ed8;">__VERIFY_URL__</a></p>
+            </td>
+          </tr>
+          <tr>
+            <td align="center" style="padding: 24px 16px 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
+              <p style="margin:0; font-size:12px; line-height:18px; color:#94a3b8;">Pokud jste o přihlášení nežádali, tento e-mail prosím ignorujte.</p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>"##;
+
 /// Builds (without sending) the magic-link email. Split out from
 /// [`send_magic_link_email`] so its content can be unit-tested without a
 /// running SMTP server.
@@ -60,19 +153,22 @@ fn build_magic_link_message(
     let text_body = format!(
         "Přihlašovací odkaz do aplikace Rentierio\n\
          \n\
-         Pro přihlášení otevřete tento odkaz:\n\
+         Klikněte na tento odkaz – přihlásíte se rovnou, žádné heslo nepotřebujete:\n\
          {verify_url}\n\
          \n\
          Odkaz je platný {ttl_description} a lze jej použít pouze jednou.\n\
          Pokud jste o přihlášení nežádali, tento e-mail prosím ignorujte.\n"
     );
 
-    let html_body = format!(
-        "<p>Přihlašovací odkaz do aplikace Rentierio</p>\
-         <p><a href=\"{verify_url}\">Přihlásit se</a></p>\
-         <p>Odkaz je platný {ttl_description} a lze jej použít pouze jednou.</p>\
-         <p>Pokud jste o přihlášení nežádali, tento e-mail prosím ignorujte.</p>"
-    );
+    // `__TTL__` substituted first: its value is always server-generated
+    // Czech text (see `format_ttl`) that can never contain `__VERIFY_URL__`,
+    // so this order can never have this second `.replace()` corrupt a URL
+    // already substituted by the first — unlike the reverse order, which
+    // could if a token's base64url alphabet ever happened to spell out
+    // `__TTL__`.
+    let html_body = MAGIC_LINK_HTML_TEMPLATE
+        .replace("__TTL__", &escape_html(ttl_description))
+        .replace("__VERIFY_URL__", &escape_html(verify_url));
 
     Message::builder()
         .from(from.parse().map_err(|_| MailerError)?)
@@ -200,6 +296,18 @@ mod tests {
         assert!(formatted.contains("text/plain"));
         assert!(formatted.contains("text/html"));
         assert!(decoded.contains("15 minut"));
+        // Guards against a typo'd placeholder name in either
+        // `MAGIC_LINK_HTML_TEMPLATE` or `build_magic_link_message`'s
+        // `.replace()` calls surviving unnoticed — a mismatch there is no
+        // longer a compile error the way a `format!` argument mismatch
+        // would be.
+        assert!(!decoded.contains("__VERIFY_URL__"));
+        assert!(!decoded.contains("__TTL__"));
+    }
+
+    #[test]
+    fn escape_html_escapes_all_html_significant_characters() {
+        assert_eq!(escape_html("a&b<c>\"d\""), "a&amp;b&lt;c&gt;&quot;d&quot;");
     }
 
     #[test]
