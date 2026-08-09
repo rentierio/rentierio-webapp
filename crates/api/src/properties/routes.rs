@@ -140,6 +140,27 @@ pub struct PropertyListResponse {
     pub properties: Vec<PropertySummary>,
 }
 
+/// A unit's currently active tenant, if any — derived on every read from
+/// its current rental contract (see `db::rental_contracts::
+/// list_current_tenants_for_units`), never stored on the unit itself.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CurrentTenantSummary {
+    pub contract_id: Uuid,
+    pub first_name: String,
+    pub last_name: String,
+}
+
+impl From<db::rental_contracts::UnitCurrentTenant> for CurrentTenantSummary {
+    fn from(tenant: db::rental_contracts::UnitCurrentTenant) -> Self {
+        CurrentTenantSummary {
+            contract_id: tenant.contract_id,
+            first_name: tenant.first_name,
+            last_name: tenant.last_name,
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UnitSummary {
@@ -156,6 +177,12 @@ pub struct UnitSummary {
     pub status: UnitStatus,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// Only ever populated by the property-detail response
+    /// (`build_property_detail`) — every other handler that builds a
+    /// `UnitSummary` (create/get/update/archive a single unit) has no
+    /// occasion to show it and leaves it `None` via this `From` impl's own
+    /// default, rather than running the extra lookup for no reason.
+    pub current_tenant: Option<CurrentTenantSummary>,
 }
 
 impl From<db::units::Unit> for UnitSummary {
@@ -176,6 +203,7 @@ impl From<db::units::Unit> for UnitSummary {
             ),
             created_at: unit.created_at,
             updated_at: unit.updated_at,
+            current_tenant: None,
         }
     }
 }
@@ -205,10 +233,32 @@ pub struct PropertyDetailResponse {
     pub units: Vec<UnitSummary>,
 }
 
-fn build_property_detail(
+/// Builds the full property-detail response, including each unit's derived
+/// `currentTenant` — a single code path used by every handler that returns
+/// `PropertyDetailResponse` (create/get/update/archive), so none of them can
+/// drift out of sync on how that's computed. For a brand-new property
+/// (`create_property`) this lookup always legitimately comes back empty
+/// (a unit that didn't exist a moment ago cannot yet have a contract) —
+/// there is no special-casing to skip it, just the same real query.
+async fn build_property_detail(
+    pool: &db::PgPool,
+    workspace_id: Uuid,
     property: db::properties::Property,
     units: Vec<db::units::Unit>,
-) -> PropertyDetailResponse {
+) -> Result<PropertyDetailResponse, ApiError> {
+    let unit_ids: Vec<Uuid> = units.iter().map(|unit| unit.id).collect();
+    let tenants =
+        db::rental_contracts::list_current_tenants_for_units(pool, &unit_ids, workspace_id)
+            .await
+            .map_err(|err| map_db_error("loading current tenants for units", err))?;
+    let mut tenants_by_unit: std::collections::HashMap<
+        Uuid,
+        db::rental_contracts::UnitCurrentTenant,
+    > = tenants
+        .into_iter()
+        .map(|tenant| (tenant.unit_id, tenant))
+        .collect();
+
     let formatted_address = domain::property::format_address_parts(
         &property.street,
         &property.house_number,
@@ -217,7 +267,7 @@ fn build_property_detail(
         &property.postal_code,
         &property.country_code,
     );
-    PropertyDetailResponse {
+    Ok(PropertyDetailResponse {
         id: property.id,
         name: property.name,
         street: property.street,
@@ -233,8 +283,19 @@ fn build_property_detail(
         formatted_address,
         created_at: property.created_at,
         updated_at: property.updated_at,
-        units: units.into_iter().map(UnitSummary::from).collect(),
-    }
+        units: units
+            .into_iter()
+            .map(|unit| {
+                let current_tenant = tenants_by_unit
+                    .remove(&unit.id)
+                    .map(CurrentTenantSummary::from);
+                UnitSummary {
+                    current_tenant,
+                    ..UnitSummary::from(unit)
+                }
+            })
+            .collect(),
+    })
 }
 
 /// Load a property's active units, ordered by floor then name — every
@@ -358,10 +419,8 @@ pub async fn create_property(
         }
     })?;
 
-    Ok((
-        StatusCode::CREATED,
-        Json(build_property_detail(property, units)),
-    ))
+    let detail = build_property_detail(&state.db_pool, ctx.workspace_id, property, units).await?;
+    Ok((StatusCode::CREATED, Json(detail)))
 }
 
 // ---------------------------------------------------------------------
@@ -381,7 +440,8 @@ pub async fn get_property(
 
     let units = load_units_for_detail(&state, property.id, ctx.workspace_id).await?;
 
-    Ok(Json(build_property_detail(property, units)))
+    let detail = build_property_detail(&state.db_pool, ctx.workspace_id, property, units).await?;
+    Ok(Json(detail))
 }
 
 // ---------------------------------------------------------------------
@@ -410,7 +470,8 @@ pub async fn update_property(
 
     let units = load_units_for_detail(&state, property.id, ctx.workspace_id).await?;
 
-    Ok(Json(build_property_detail(property, units)))
+    let detail = build_property_detail(&state.db_pool, ctx.workspace_id, property, units).await?;
+    Ok(Json(detail))
 }
 
 // ---------------------------------------------------------------------
@@ -463,7 +524,8 @@ pub async fn archive_property(
 
     let units = load_units_for_detail(&state, property.id, ctx.workspace_id).await?;
 
-    Ok(Json(build_property_detail(property, units)))
+    let detail = build_property_detail(&state.db_pool, ctx.workspace_id, property, units).await?;
+    Ok(Json(detail))
 }
 
 // ---------------------------------------------------------------------

@@ -73,7 +73,12 @@ initial implementation:
   Contract → Unit, not a foreign key on the unit itself — this stays
   true now that `Person` and `RentalContract` have landed (Phase 1b). A
   unit's "current tenant" is always derived by querying active
-  contracts, never stored on the unit.
+  contracts, never stored on the unit. `GET /properties/:id` is the first
+  concrete implementation of this: `db::rental_contracts::
+  list_current_tenants_for_units` derives each unit's current tenant the
+  same way `list_current_units_for_persons` derives occupancy, and
+  `properties::routes::build_property_detail` merges the result into each
+  `UnitSummary.currentTenant` — never persisted on `units`.
 - Every property and unit query must constrain the authenticated
   workspace ID explicitly in the SQL (never `WHERE id = $1` alone).
   Cross-workspace access must return 404, never 403 — matching the

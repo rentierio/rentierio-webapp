@@ -199,6 +199,72 @@ test.describe("property and unit management", () => {
     });
   });
 
+  test("unit edit dialog: opens over the detail page, Escape cancels, saving updates the row, and a direct URL opens it too", async ({ page }) => {
+    const email = uniqueTestEmail("properties-unit-dialog");
+    await provisionUser(email, "E2E Unit Dialog Workspace");
+    await loginViaMagicLink(page, email);
+
+    await openProperties(page);
+    await page.getByRole("link", { name: "Založit první nemovitost" }).click();
+    await expect(page.getByRole("heading", { name: "Základní informace" })).toBeVisible();
+    await page.getByLabel("Interní název nemovitosti").fill("Dům s dialogem");
+    await page.getByRole("button", { name: "Pokračovat" }).click();
+
+    await expect(page.getByRole("heading", { name: "Adresa" })).toBeVisible();
+    await page.getByLabel("Ulice").fill("Dialogová");
+    await page.getByLabel("Číslo popisné").fill("5");
+    await page.getByLabel("Město").fill("Praha");
+    await page.getByLabel("PSČ").fill("10000");
+    await page.getByRole("button", { name: "Pokračovat" }).click();
+
+    await expect(page.getByRole("heading", { name: "Počet jednotek" })).toBeVisible();
+    await page.getByLabel("Jednotky doplním později").check();
+    await page.getByRole("button", { name: "Pokračovat" }).click();
+    await expect(page.getByRole("heading", { name: "Jednotky" })).toBeVisible();
+    await page.getByRole("button", { name: "Pokračovat" }).click();
+
+    await expect(page.getByRole("heading", { name: "Kontrola a uložení" })).toBeVisible();
+    await page.getByRole("button", { name: "Uložit nemovitost" }).click();
+    await expect(page.getByRole("heading", { name: "Dům s dialogem" })).toBeVisible({ timeout: 10_000 });
+
+    // Add a unit through the dialog (via `?addUnit=1` under the hood).
+    await page.getByRole("link", { name: "Přidat jednotku" }).click();
+    await expect(page.getByRole("heading", { name: "Přidat jednotku" })).toBeVisible();
+    await page.getByLabel("Název jednotky").fill("Byt A");
+    await page.getByRole("button", { name: "Přidat jednotku" }).click();
+    await expect(page.getByText("Byt A", { exact: true })).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByRole("heading", { name: "Přidat jednotku" })).not.toBeVisible();
+
+    // "Upravit" opens the edit dialog over the still-visible detail page
+    // underneath (not a full-page navigation), with `?editUnit=<id>` in the URL.
+    await page.getByRole("link", { name: "Upravit jednotku Byt A" }).click();
+    await expect(page.getByRole("heading", { name: "Upravit jednotku" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Dům s dialogem" })).toBeVisible();
+    const editUnitUrl = new URL(page.url());
+    const unitId = editUnitUrl.searchParams.get("editUnit");
+    expect(unitId).toBeTruthy();
+
+    // Escape closes it without saving.
+    await page.getByLabel("Název jednotky").fill("Byt A (neuloženo)");
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("heading", { name: "Upravit jednotku" })).not.toBeVisible();
+    await expect(page.getByText("Byt A (neuloženo)")).not.toBeVisible();
+    await expect(page.getByText("Byt A", { exact: true })).toBeVisible();
+
+    // Saving closes the dialog and updates the row.
+    await page.getByRole("link", { name: "Upravit jednotku Byt A" }).click();
+    await expect(page.getByRole("heading", { name: "Upravit jednotku" })).toBeVisible();
+    await page.getByLabel("Název jednotky").fill("Byt A (přejmenovaný)");
+    await page.getByRole("button", { name: "Uložit změny" }).click();
+    await expect(page.getByRole("heading", { name: "Upravit jednotku" })).not.toBeVisible();
+    await expect(page.getByText("Byt A (přejmenovaný)")).toBeVisible({ timeout: 10_000 });
+
+    // A direct URL carrying `?editUnit=<id>` opens the dialog too, pre-filled.
+    await page.goto(`${editUnitUrl.origin}${editUnitUrl.pathname}?editUnit=${unitId}`);
+    await expect(page.getByRole("heading", { name: "Upravit jednotku" })).toBeVisible();
+    await expect(page.getByLabel("Název jednotky")).toHaveValue("Byt A (přejmenovaný)");
+  });
+
   test("visiting /app/properties while unauthenticated redirects to /login", async ({ page }) => {
     await page.goto("/app/properties");
     await expect(page).toHaveURL(/\/login$/);

@@ -79,7 +79,7 @@ describe("PropertiesListPage", () => {
     await waitFor(() => expect(callCount).toBeGreaterThan(callsAfterFirstLoad));
   });
 
-  it("renders each property's name, address, and active unit count, linked to its detail page", async () => {
+  it("renders each property's name, address, and unit count in a table, linked to its detail page", async () => {
     fetchSpy = mockFetchRoutes({
       ...authenticatedSessionHandlers(),
       [`${API_BASE_PATH}/properties`]: () =>
@@ -100,10 +100,46 @@ describe("PropertiesListPage", () => {
 
     expect(await screen.findByText("Dům Křižíkova")).toBeInTheDocument();
     expect(screen.getByText("Křižíkova 18, 18600 Praha")).toBeInTheDocument();
-    expect(screen.getByText("3 aktivní jednotky")).toBeInTheDocument();
+    expect(screen.getByText("3 jednotky")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Dům Křižíkova/ })).toHaveAttribute(
       "href",
       "/app/properties/33333333-3333-4333-8333-333333333333",
     );
+    expect(screen.getByText("1 nemovitost · 3 jednotky")).toBeInTheDocument();
+  });
+
+  it("shows an Archivováno badge only for an archived property, and a no-units message for one with none", async () => {
+    fetchSpy = mockFetchRoutes({
+      ...authenticatedSessionHandlers(),
+      [`${API_BASE_PATH}/properties`]: () =>
+        jsonResponse({
+          properties: [
+            {
+              id: "44444444-4444-4444-8444-444444444444",
+              name: "Vila Podolí",
+              formattedAddress: "Podolská 1, 14700 Praha",
+              activeUnitCount: 0,
+              status: "active",
+            },
+            {
+              id: "55555555-5555-4555-8555-555555555555",
+              name: "Sklad Malešice",
+              formattedAddress: "Malešická 2, 10800 Praha",
+              activeUnitCount: 1,
+              status: "archived",
+            },
+          ],
+        }),
+    });
+
+    renderApp("/app/properties");
+
+    expect(await screen.findByText("Vila Podolí")).toBeInTheDocument();
+    expect(screen.getByText("Zatím bez jednotek")).toBeInTheDocument();
+    expect(screen.getByText("Sklad Malešice")).toBeInTheDocument();
+    expect(screen.getByText("Archivováno")).toBeInTheDocument();
+    // The badge belongs only to the archived property's row, not the active one.
+    const activeRow = screen.getByRole("link", { name: /Vila Podolí/ });
+    expect(activeRow.textContent).not.toContain("Archivováno");
   });
 });

@@ -578,6 +578,55 @@ pub async fn list_current_units_for_persons(
     .await
 }
 
+/// The current tenant of a unit, if any — the primary contact on whichever
+/// contract currently occupies the unit. Mirrors
+/// [`list_current_units_for_persons`]'s own "occupies today" definition
+/// exactly (a `terminated` contract whose `terminated_on` is still in the
+/// future still counts — the tenant gave notice but hasn't moved out yet),
+/// just keyed by unit instead of by person. At most one row per unit id:
+/// `rental_contracts_no_overlapping_occupancy` guarantees a unit can never
+/// have two contracts occupying it at once, and every contract has exactly
+/// one primary contact, so — unlike that function — there is no
+/// `DISTINCT ON`/tiebreak-ordering concern here. Used by the property
+/// detail endpoint so a unit's row can show its tenant's name as a derived
+/// value, never stored on the unit itself (see CLAUDE.md's "Properties and
+/// units" rule).
+#[derive(Debug, Clone, FromRow)]
+pub struct UnitCurrentTenant {
+    pub unit_id: Uuid,
+    pub contract_id: Uuid,
+    pub first_name: String,
+    pub last_name: String,
+}
+
+pub async fn list_current_tenants_for_units(
+    pool: &PgPool,
+    unit_ids: &[Uuid],
+    workspace_id: Uuid,
+) -> Result<Vec<UnitCurrentTenant>, sqlx::Error> {
+    if unit_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_as::<_, UnitCurrentTenant>(
+        "SELECT rc.unit_id, rc.id AS contract_id, p.first_name, p.last_name
+         FROM rental_contracts rc
+         JOIN rental_contract_parties rcp
+             ON rcp.contract_id = rc.id AND rcp.workspace_id = rc.workspace_id
+         JOIN persons p ON p.id = rcp.person_id AND p.workspace_id = rcp.workspace_id
+         WHERE rc.workspace_id = $1 AND rc.unit_id = ANY($2) AND rcp.is_primary_contact = true
+           AND (
+               (rc.status = 'confirmed' AND rc.starts_on <= CURRENT_DATE
+                AND (rc.ends_on IS NULL OR rc.ends_on >= CURRENT_DATE))
+               OR (rc.status = 'terminated' AND rc.starts_on <= CURRENT_DATE
+                   AND rc.terminated_on >= CURRENT_DATE)
+           )",
+    )
+    .bind(workspace_id)
+    .bind(unit_ids)
+    .fetch_all(pool)
+    .await
+}
+
 // ---------------------------------------------------------------------
 // Update
 // ---------------------------------------------------------------------

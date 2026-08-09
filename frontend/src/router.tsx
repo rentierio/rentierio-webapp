@@ -132,15 +132,27 @@ const propertiesNewRoute = createRoute({
   component: PropertyWizardPage,
 });
 
+// `created` is a one-shot success message after the wizard's final submit;
+// `editUnit`/`addUnit` drive `UnitEditDialog` as a dialog over this page
+// instead of a standalone route (see `PropertyDetailPage.tsx` and the
+// redirects `editUnitRoute`/`addUnitRoute` below still send here) — URL
+// state so the dialog is shareable and survives a reload, the same
+// reasoning `ContractsListSearch` above already established. Everything
+// else in `search` is ignored rather than rejected, so an unrelated query
+// param on this URL never breaks navigation.
+export interface PropertyDetailSearch {
+  created?: boolean;
+  editUnit?: string;
+  addUnit?: boolean;
+}
+
 const propertyDetailRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "/properties/$propertyId",
-  // Only `created` is ever read (a one-shot success message after the
-  // wizard's final submit) — everything else in `search` is ignored
-  // rather than rejected, so an unrelated query param on this URL never
-  // breaks navigation.
-  validateSearch: (search: Record<string, unknown>): { created?: boolean } => ({
+  validateSearch: (search: Record<string, unknown>): PropertyDetailSearch => ({
     created: search.created === true ? true : undefined,
+    editUnit: typeof search.editUnit === "string" ? search.editUnit : undefined,
+    addUnit: search.addUnit === true ? true : undefined,
   }),
   component: PropertyDetailPage,
 });
@@ -151,6 +163,10 @@ const propertyEditRoute = createRoute({
   component: PropertyEditPage,
 });
 
+// Both of these are now redirect-only routes: their old standalone pages
+// were replaced by `UnitEditDialog`, opened over `propertyDetailRoute` via
+// `?addUnit=1`/`?editUnit=<unitId>` — kept around so an old bookmark or
+// external link to either URL keeps working instead of 404ing.
 const addUnitRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "/properties/$propertyId/units/new",

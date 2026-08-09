@@ -75,10 +75,37 @@ describe("PropertyDetailPage", () => {
     renderApp(`/app/properties/${PROPERTY_ID}`);
 
     expect(await screen.findByRole("heading", { name: "Dům Křižíkova" })).toBeInTheDocument();
-    expect(screen.getByText("Křižíkova 18, 18600 Praha")).toBeInTheDocument();
+    expect(screen.getByText("Křižíkova 18, 18600 Praha · 1 jednotka")).toBeInTheDocument();
     expect(screen.getByText("Klíče u sousedů.")).toBeInTheDocument();
     expect(screen.getByText("Byt 1")).toBeInTheDocument();
     expect(screen.getByText(/2\+kk/)).toBeInTheDocument();
+    expect(screen.getByText("Volné")).toBeInTheDocument();
+  });
+
+  it("links a unit's current tenant name to their contract, when one is derived by the backend", async () => {
+    const contractId = "77777777-7777-4777-8777-777777777777";
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/properties/${PROPERTY_ID}`]: {
+        GET: () =>
+          jsonResponse(
+            propertyDetail({
+              units: [
+                {
+                  ...propertyDetail().units[0],
+                  currentTenant: { contractId, firstName: "Jana", lastName: "Nováková" },
+                },
+              ],
+            }),
+          ),
+      },
+    });
+
+    renderApp(`/app/properties/${PROPERTY_ID}`);
+
+    const tenantLink = await screen.findByRole("link", { name: "Jana Nováková" });
+    expect(tenantLink).toHaveAttribute("href", `/app/contracts/${contractId}`);
+    expect(screen.queryByText("Volné")).not.toBeInTheDocument();
   });
 
   it("shows a not-found message for a property that doesn't exist in this workspace", async () => {
@@ -201,5 +228,87 @@ describe("PropertyDetailPage", () => {
       await within(dialog).findByText("Jednotku se nepodařilo archivovat."),
     ).toBeInTheDocument();
     expect(screen.getByRole("dialog", { name: "Archivovat jednotku?" })).toBeInTheDocument();
+  });
+
+  it("opens the edit-unit dialog directly from a URL carrying ?editUnit=<id>", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/properties/${PROPERTY_ID}`]: { GET: () => jsonResponse(propertyDetail()) },
+    });
+
+    renderApp(`/app/properties/${PROPERTY_ID}?editUnit=${UNIT_ID}`);
+
+    expect(await screen.findByRole("heading", { name: "Upravit jednotku" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Název jednotky")).toHaveValue("Byt 1");
+  });
+
+  it("opens the edit-unit dialog via the row's Upravit link, saves, closes, and refreshes the row", async () => {
+    let renamed = false;
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/properties/${PROPERTY_ID}`]: {
+        GET: () =>
+          jsonResponse(
+            propertyDetail(
+              renamed ? { units: [{ ...propertyDetail().units[0], name: "Byt 1A" }] } : {},
+            ),
+          ),
+      },
+      [`${API_BASE_PATH}/units/${UNIT_ID}`]: {
+        PATCH: () => {
+          renamed = true;
+          return jsonResponse({ ...propertyDetail().units[0], name: "Byt 1A" });
+        },
+      },
+    });
+    const user = userEvent.setup();
+
+    renderApp(`/app/properties/${PROPERTY_ID}`);
+    await screen.findByText("Byt 1");
+
+    await user.click(screen.getByRole("link", { name: "Upravit jednotku Byt 1" }));
+    const dialog = await screen.findByRole("dialog", { name: "Upravit jednotku" });
+    await user.click(within(dialog).getByRole("button", { name: "Uložit změny" }));
+
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Upravit jednotku" })).not.toBeInTheDocument(),
+    );
+    expect(await screen.findByText("Byt 1A")).toBeInTheDocument();
+  });
+
+  it("opens the add-unit dialog via the header button", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/properties/${PROPERTY_ID}`]: { GET: () => jsonResponse(propertyDetail()) },
+    });
+    const user = userEvent.setup();
+
+    renderApp(`/app/properties/${PROPERTY_ID}`);
+    await screen.findByText("Byt 1");
+
+    await user.click(screen.getByRole("link", { name: "Přidat jednotku" }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Přidat jednotku" });
+    expect(within(dialog).getByLabelText("Název jednotky")).toHaveValue("");
+  });
+
+  it("highlights the floor shortcut matching the form's current floor in the unit dialog", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/properties/${PROPERTY_ID}`]: { GET: () => jsonResponse(propertyDetail()) },
+    });
+    const user = userEvent.setup();
+
+    renderApp(`/app/properties/${PROPERTY_ID}?addUnit=true`);
+
+    const dialog = await screen.findByRole("dialog", { name: "Přidat jednotku" });
+    const suterenButton = within(dialog).getByRole("button", { name: "Suterén" });
+    const prizemiButton = within(dialog).getByRole("button", { name: "Přízemí" });
+    expect(prizemiButton.className).not.toMatch(/border-brand-600/);
+
+    await user.click(suterenButton);
+
+    expect(suterenButton.className).toMatch(/border-brand-600/);
+    expect(prizemiButton.className).not.toMatch(/border-brand-600/);
   });
 });

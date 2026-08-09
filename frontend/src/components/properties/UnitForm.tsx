@@ -1,5 +1,5 @@
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useForm } from "react-hook-form";
+import { useForm, useWatch } from "react-hook-form";
 
 import { Alert } from "@/components/ui/Alert";
 import { Button } from "@/components/ui/Button";
@@ -32,11 +32,14 @@ export function UnitForm({
     register,
     handleSubmit,
     setValue,
+    control,
     formState: { errors },
   } = useForm<UnitDraft>({
     resolver: zodResolver(unitDraftSchema),
     defaultValues,
   });
+  const floorNumber = useWatch({ control, name: "floorNumber" });
+  const floorLabel = useWatch({ control, name: "floorLabel" });
 
   return (
     <form onSubmit={(event) => void handleSubmit(onSubmit)(event)} noValidate className="flex flex-col gap-6">
@@ -47,6 +50,7 @@ export function UnitForm({
         <UnitFields
           bind={(field) => register(field)}
           fieldError={(field) => errors[field]?.message}
+          currentFloor={{ floorNumber, floorLabel }}
           onFloorShortcut={(floorNumber, floorLabel) => {
             setValue("floorNumber", String(floorNumber));
             setValue("floorLabel", floorLabel);
