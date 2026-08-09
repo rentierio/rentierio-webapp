@@ -2,7 +2,6 @@ import { useParams } from "@tanstack/react-router";
 
 import { useContractDetail } from "@/api/useContractDetail";
 import { Alert } from "@/components/ui/Alert";
-import { Card } from "@/components/ui/Card";
 import { ContractPartiesList } from "@/components/contracts/ContractPartiesList";
 import { ContractTermsCard } from "@/components/contracts/ContractTermsCard";
 import { DepositSummaryCard } from "@/components/contracts/DepositSummaryCard";
@@ -53,14 +52,17 @@ export function ContractOverviewTab() {
           tab="dokumenty"
           contractId={contract.id}
         />
-        <Card className="flex flex-col gap-0 p-0">
-          <div className="border-b border-slate-200 px-6 py-4">
-            <h2 className="text-[15px] font-semibold text-slate-900">Nájemníci</h2>
+        {/* A plain div here, not `Card`: passing `p-0` to override `Card`'s
+            own `p-6` doesn't actually win the cascade — see
+            RecurringChargesSection.tsx's identical comment. */}
+        <div className="flex flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
+          <div className="border-b border-slate-200 px-5 py-4">
+            <h2 className="text-base font-semibold text-slate-900">Nájemníci</h2>
           </div>
-          <div className="px-6">
+          <div className="px-5">
             <ContractPartiesList parties={contract.parties} variant="compact" />
           </div>
-        </Card>
+        </div>
         <PlaceholderSummaryCard
           title="Předání a klíče"
           subtitle="Zatím nedostupné."

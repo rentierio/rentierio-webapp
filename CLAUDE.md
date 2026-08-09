@@ -279,7 +279,12 @@ just its initial implementation:
   (`ChargesSummaryCard`'s own amber "od <date>" row) rather than waiting
   for it to take effect like the Poplatky tab now does — reusing the
   Poplatky tab's strict "today" semantics there would hide a change the
-  landlord already knows is coming.
+  landlord already knows is coming. The "Historie změn" heading sits
+  outside its own bordered table, exactly like "Poplatky" sits outside
+  the current-charges table above it — never inside a shared box with
+  it — and that table has its own column-header row (Datum/Změna/Celkem),
+  matching "Aktuální poplatky"'s header row treatment; each log entry is
+  `role="row"`/`role="cell"` accordingly, not `role="listitem"`.
 - **A narrow, explicit exception to "a version is never overwritten in
   place" (see above)**: a version whose `valid_from` is still in the future
   has never been the basis for any predicted obligation or settlement, so
@@ -574,18 +579,26 @@ the required deposit on `rental_contracts` remains only the contractual term.
   offset window.
 - `DepositLedgerSection.tsx`'s own ledger table, and `ChargesSummaryCard.tsx`
   (the Přehled tab's read-only Poplatky summary), both use the same
-  `role="table"`/`role="row"` CSS-grid-div pattern (and colors, padding,
+  `role="table"`/`role="row"` CSS-grid-div pattern (colors, `px-5` padding,
   typography) as the Poplatky tab's own "Aktuální poplatky" table
-  (`RecurringChargesSection.tsx`) — not a semantic `<table>` — so all
-  three look and feel the same. `DepositLedgerSection` mirrors the
-  outer-wrapper structure exactly (plain `overflow-hidden` div, never
-  `Card`, for the same `.p-6`/`.p-0` cascade-order reason);
-  `ChargesSummaryCard`'s table is nested inside its own `Card` instead, so
-  it keeps that Card's own `px-6` padding rhythm rather than adopting the
-  standalone tables' `px-5`, and keeps its own amber "scheduled change"
+  (`RecurringChargesSection.tsx`) — not a semantic `<table>`, and not
+  `Card` — so all three look and feel the same; every grid row that has an
+  adjacent right-aligned column followed by a left-aligned one (e.g. the
+  deposit ledger's Částka → Důvod) needs an explicit `gap-*` on the row, or
+  the two touch with no visual space at all (CSS Grid has no default
+  gutter). `ChargesSummaryCard` keeps its own amber "scheduled change"
   preview (background + struck-through old amount) — a deliberately
   different feature from the Poplatky tab's own table, not a leftover
-  inconsistency to remove.
+  inconsistency to remove. Every Přehled-tab card (`ChargesSummaryCard`,
+  `ContractTermsCard`, and the inline "Nájemníci" card in
+  `ContractOverviewTab.tsx`) is a plain bordered `<div>`, never `Card`, for
+  the same `.p-6`/`.p-0` cascade-order reason `RecurringChargesSection.tsx`
+  already documents — passing `p-0` to `Card` to zero out its own default
+  padding never actually wins the cascade, so every one of these was
+  silently rendering with an extra, unwanted 24px of padding around its
+  header and body until this was caught. Their own section headings also
+  all match "Poplatky"'s `text-base font-semibold` size exactly, not the
+  slightly-smaller `text-[15px]` a couple of them used before.
 
 ## Utility meters
 

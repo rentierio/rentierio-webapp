@@ -189,7 +189,7 @@ export function DepositLedgerSection({
             <div role="table" aria-label="Historie pohybů kauce" className="min-w-[760px]">
               <div
                 role="row"
-                className={`grid ${LEDGER_GRID_COLS} border-b border-slate-200 bg-slate-50 px-5 py-2 text-xs font-medium uppercase tracking-[0.04em] text-slate-500`}
+                className={`grid ${LEDGER_GRID_COLS} gap-4 border-b border-slate-200 bg-slate-50 px-5 py-2 text-xs font-medium uppercase tracking-[0.04em] text-slate-500`}
               >
                 <span role="columnheader">Datum</span>
                 <span role="columnheader">Pohyb</span>
@@ -208,7 +208,7 @@ export function DepositLedgerSection({
                   <div
                     key={row.id}
                     role="row"
-                    className={`grid ${LEDGER_GRID_COLS} items-start border-b border-slate-100 px-5 py-3 text-sm last:border-b-0`}
+                    className={`grid ${LEDGER_GRID_COLS} gap-4 items-start border-b border-slate-100 px-5 py-3 text-sm last:border-b-0`}
                   >
                     <span role="cell" className="whitespace-nowrap text-slate-900">
                       {formatIsoDate(row.occurredOn)}

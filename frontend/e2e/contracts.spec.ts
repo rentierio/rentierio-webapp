@@ -660,7 +660,7 @@ test.describe("rental contracts", () => {
 
     // The change log records the transition, dated to the next period,
     // with both the old and new amount.
-    const changeLog = page.getByRole("list", { name: "Historie změn" });
+    const changeLog = page.getByRole("table", { name: "Historie změn" });
     const nextPeriod = formatIsoDateCz(nextPeriodStartIso());
     await expect(changeLog.getByText(`od ${nextPeriod}`)).toBeVisible();
     await expect(changeLog.getByText(/Vodné a stočné \(záloha\) 650,00 → 700,00 Kč/)).toBeVisible();
@@ -669,7 +669,7 @@ test.describe("rental contracts", () => {
     // the "Dnes" divider with a "Naplánováno" badge and its own
     // Upravit/Zrušit actions — the narrow "edit/delete a planned change"
     // exception (see CLAUDE.md's "Recurring charges" section).
-    const plannedRow = changeLog.getByText(`od ${nextPeriod}`).locator("xpath=ancestor::*[@role='listitem']");
+    const plannedRow = changeLog.getByText(`od ${nextPeriod}`).locator("xpath=ancestor::*[@role='row']");
     await expect(plannedRow.getByText("Naplánováno")).toBeVisible();
     await expect(changeLog.getByText(/^Dnes /)).toBeVisible();
 

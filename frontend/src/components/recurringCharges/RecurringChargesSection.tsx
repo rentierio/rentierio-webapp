@@ -180,16 +180,16 @@ function ChangeLogEntryRow({
 }) {
   return (
     <div
-      role="listitem"
+      role="row"
       className={cn(
-        "grid grid-cols-[130px_1fr_150px_170px] gap-5 border-b border-slate-100 px-5 py-3 last:border-b-0",
+        "grid grid-cols-[130px_1fr_150px_170px] items-start gap-5 border-b border-slate-100 px-5 py-3 last:border-b-0",
         isPlanned ? "text-slate-900" : "text-slate-600",
       )}
     >
-      <p className={cn("text-right text-[13px] font-semibold", isPlanned ? "text-slate-900" : "text-slate-600")}>
+      <p role="cell" className={cn("text-right text-[13px] font-semibold", isPlanned ? "text-slate-900" : "text-slate-600")}>
         od {formatIsoDate(entry.effectiveFrom)}
       </p>
-      <div className="flex flex-col gap-1.5 text-sm">
+      <div role="cell" className="flex flex-col gap-1.5 text-sm">
         {entry.isInception ? (
           <p className={isPlanned ? "text-slate-900" : "text-slate-700"}>
             Zahájení nájmu · {chargeCountLabel(entry.chargeCountAtInception ?? 0)}
@@ -205,10 +205,10 @@ function ChangeLogEntryRow({
           ))
         )}
       </div>
-      <p className="whitespace-nowrap text-[13px] text-slate-500">
+      <p role="cell" className="whitespace-nowrap text-[13px] text-slate-500">
         celkem {formatMoney(entry.totalMinor, currencyCode)}
       </p>
-      <div className="flex flex-col items-end gap-1.5">
+      <div role="cell" className="flex flex-col items-end gap-1.5">
         {isPlanned
           ? entry.changes.map((change, index) =>
               change.versionId && plannedIds.has(change.versionId) ? (
@@ -497,56 +497,75 @@ export function RecurringChargesSection({ contract }: { contract: ContractSummar
         </div>
       )}
 
-      {/* Same reasoning as the table above for using a plain div instead
-          of `Card className="... p-0"`. */}
-      <div className="flex flex-col gap-0 overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-5 py-3">
-          <div>
-            <h3 className="text-base font-semibold text-slate-900">Historie změn</h3>
-            <p className="text-[13px] text-slate-500">Změna platí vždy od začátku zúčtovacího období.</p>
-          </div>
+      {/* The heading sits outside the table, exactly like "Poplatky"
+          above — not inside a shared bordered box with it. */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-base font-semibold text-slate-900">Historie změn</h2>
+          <p className="text-[13px] text-slate-500">Změna platí vždy od začátku zúčtovacího období.</p>
         </div>
-        <div role="list" aria-label="Historie změn">
-          {plannedEntries.map((entry) => (
-            <ChangeLogEntryRow
-              key={entry.effectiveFrom}
-              entry={entry}
-              currencyCode={contract.currencyCode}
-              isPlanned
-              plannedIds={plannedIds}
-              onEditVersion={(versionId) =>
-                void navigate({ search: (prev) => ({ ...prev, editVersion: versionId }) })
-              }
-              onDeleteVersion={(versionId) => {
-                const target = charges.find((charge) => charge.id === versionId);
-                if (target) {
-                  openCancelPlanned(target);
+      </div>
+
+      {/* Same role="table"/role="row" grid-div pattern (and colors,
+          padding, typography) as the "Aktuální poplatky" table above —
+          including its own column-header row — not a Card. */}
+      <div className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
+        <div className="overflow-x-auto">
+          <div role="table" aria-label="Historie změn" className="min-w-[640px]">
+            <div
+              role="row"
+              className="grid grid-cols-[130px_1fr_150px_170px] gap-5 border-b border-slate-200 bg-slate-50 px-5 py-2 text-xs font-medium uppercase tracking-[0.04em] text-slate-500"
+            >
+              <span role="columnheader" className="text-right">
+                Datum
+              </span>
+              <span role="columnheader">Změna</span>
+              <span role="columnheader" className="text-right">
+                Celkem
+              </span>
+              <span role="columnheader" aria-hidden="true" />
+            </div>
+            {plannedEntries.map((entry) => (
+              <ChangeLogEntryRow
+                key={entry.effectiveFrom}
+                entry={entry}
+                currencyCode={contract.currencyCode}
+                isPlanned
+                plannedIds={plannedIds}
+                onEditVersion={(versionId) =>
+                  void navigate({ search: (prev) => ({ ...prev, editVersion: versionId }) })
                 }
-              }}
-            />
-          ))}
-          {/* A boundary, not a group header — shown even when one side is
-              empty, so "nothing planned yet"/"everything already applied"
-              are both visible states rather than the divider only
-              appearing once there's something on both sides of it. */}
-          <div className="flex items-center gap-3 border-b border-slate-100 bg-slate-50 px-5 py-2">
-            <span className="text-xs font-medium uppercase tracking-[0.04em] text-slate-500">
-              Dnes {formatIsoDate(today)}
-            </span>
-            <span className="h-px flex-1 bg-slate-200" />
-            <span className="text-xs text-slate-400">níže už začalo platit</span>
+                onDeleteVersion={(versionId) => {
+                  const target = charges.find((charge) => charge.id === versionId);
+                  if (target) {
+                    openCancelPlanned(target);
+                  }
+                }}
+              />
+            ))}
+            {/* A boundary, not a group header — shown even when one side is
+                empty, so "nothing planned yet"/"everything already applied"
+                are both visible states rather than the divider only
+                appearing once there's something on both sides of it. */}
+            <div className="flex items-center gap-3 border-b border-slate-100 bg-slate-50 px-5 py-2">
+              <span className="text-xs font-medium uppercase tracking-[0.04em] text-slate-500">
+                Dnes {formatIsoDate(today)}
+              </span>
+              <span className="h-px flex-1 bg-slate-200" />
+              <span className="text-xs text-slate-400">níže už začalo platit</span>
+            </div>
+            {pastEntries.map((entry) => (
+              <ChangeLogEntryRow
+                key={entry.effectiveFrom}
+                entry={entry}
+                currencyCode={contract.currencyCode}
+                isPlanned={false}
+                plannedIds={plannedIds}
+                onEditVersion={() => {}}
+                onDeleteVersion={() => {}}
+              />
+            ))}
           </div>
-          {pastEntries.map((entry) => (
-            <ChangeLogEntryRow
-              key={entry.effectiveFrom}
-              entry={entry}
-              currencyCode={contract.currencyCode}
-              isPlanned={false}
-              plannedIds={plannedIds}
-              onEditVersion={() => {}}
-              onDeleteVersion={() => {}}
-            />
-          ))}
         </div>
       </div>
       <p className="text-[13px] text-slate-500">

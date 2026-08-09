@@ -479,7 +479,7 @@ describe("ContractChargesTab", () => {
     // new period. Scoped to the log's own list: the (always-mounted, just
     // closed) create-charge dialog has the same date text in a hidden
     // <option>, which an unscoped query would ambiguously also match.
-    const changeLog = screen.getByRole("list", { name: "Historie změn" });
+    const changeLog = screen.getByRole("table", { name: "Historie změn" });
     expect(within(changeLog).getByText(/Vodné a stočné \(záloha\) 650,00 → 700,00 Kč/)).toBeInTheDocument();
     expect(within(changeLog).getByText(`od ${formatIsoDate(nextPeriod)}`)).toBeInTheDocument();
   });
@@ -553,7 +553,7 @@ describe("ContractChargesTab", () => {
 
     // The change log still carries a "new" (no predecessor) entry for it —
     // that context lives here now, not in the (empty) current-charges table.
-    const changeLog = screen.getByRole("list", { name: "Historie změn" });
+    const changeLog = screen.getByRole("table", { name: "Historie změn" });
     expect(within(changeLog).getByText(/Vodné a stočné \(záloha\) nově 700,00 Kč/)).toBeInTheDocument();
     expect(within(changeLog).getByText("od 1. 2. 2027")).toBeInTheDocument();
   });
@@ -581,13 +581,13 @@ describe("ContractChargesTab", () => {
     renderApp(poplatkyUrl());
     await screen.findByRole("heading", { name: "Poplatky" });
 
-    const changeLog = screen.getByRole("list", { name: "Historie změn" });
-    const plannedRow = within(changeLog).getByText(/650,00 → 700,00 Kč/).closest('[role="listitem"]') as HTMLElement;
+    const changeLog = screen.getByRole("table", { name: "Historie změn" });
+    const plannedRow = within(changeLog).getByText(/650,00 → 700,00 Kč/).closest('[role="row"]') as HTMLElement;
     expect(within(plannedRow).getByText("Naplánováno")).toBeInTheDocument();
     expect(within(plannedRow).getByRole("button", { name: "Upravit" })).toBeInTheDocument();
     expect(within(plannedRow).getByRole("button", { name: "Zrušit" })).toBeInTheDocument();
 
-    const inceptionRow = within(changeLog).getByText("Zahájení nájmu · 1 poplatek").closest('[role="listitem"]') as HTMLElement;
+    const inceptionRow = within(changeLog).getByText("Zahájení nájmu · 1 poplatek").closest('[role="row"]') as HTMLElement;
     expect(within(inceptionRow).queryByText("Naplánováno")).not.toBeInTheDocument();
     expect(within(inceptionRow).queryByRole("button", { name: "Upravit" })).not.toBeInTheDocument();
 
@@ -631,7 +631,7 @@ describe("ContractChargesTab", () => {
     const user = userEvent.setup();
 
     renderApp(poplatkyUrl());
-    const changeLog = await screen.findByRole("list", { name: "Historie změn" });
+    const changeLog = await screen.findByRole("table", { name: "Historie změn" });
     await user.click(within(changeLog).getByRole("button", { name: "Upravit" }));
 
     const dialog = await screen.findByRole("dialog", { name: "Upravit naplánovanou změnu" });
@@ -682,7 +682,7 @@ describe("ContractChargesTab", () => {
     const user = userEvent.setup();
 
     renderApp(poplatkyUrl());
-    const changeLog = await screen.findByRole("list", { name: "Historie změn" });
+    const changeLog = await screen.findByRole("table", { name: "Historie změn" });
     await user.click(within(changeLog).getByRole("button", { name: "Upravit" }));
     const dialog = await screen.findByRole("dialog", { name: "Upravit naplánovanou změnu" });
     await user.click(within(dialog).getByRole("button", { name: "Uložit změnu" }));
@@ -717,7 +717,7 @@ describe("ContractChargesTab", () => {
     const user = userEvent.setup();
 
     renderApp(poplatkyUrl());
-    const changeLog = await screen.findByRole("list", { name: "Historie změn" });
+    const changeLog = await screen.findByRole("table", { name: "Historie změn" });
     await user.click(within(changeLog).getByRole("button", { name: "Zrušit" }));
 
     const confirmDialog = await screen.findByRole("dialog", { name: "Zrušit naplánovanou změnu?" });
@@ -752,7 +752,7 @@ describe("ContractChargesTab", () => {
     const user = userEvent.setup();
 
     renderApp(poplatkyUrl());
-    const changeLog = await screen.findByRole("list", { name: "Historie změn" });
+    const changeLog = await screen.findByRole("table", { name: "Historie změn" });
     await user.click(within(changeLog).getByRole("button", { name: "Upravit" }));
     const dialog = await screen.findByRole("dialog", { name: "Upravit naplánovanou změnu" });
     await user.click(within(dialog).getByRole("button", { name: "Zrušit naplánovanou změnu" }));
