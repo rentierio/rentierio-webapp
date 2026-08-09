@@ -665,6 +665,43 @@ test.describe("rental contracts", () => {
     await expect(changeLog.getByText(`od ${nextPeriod}`)).toBeVisible();
     await expect(changeLog.getByText(/Vodné a stočné \(záloha\) 650,00 → 700,00 Kč/)).toBeVisible();
 
+    // The scheduled change hasn't started yet, so its own log row is above
+    // the "Dnes" divider with a "Naplánováno" badge and its own
+    // Upravit/Zrušit actions — the narrow "edit/delete a planned change"
+    // exception (see CLAUDE.md's "Recurring charges" section).
+    const plannedRow = changeLog.getByText(`od ${nextPeriod}`).locator("xpath=ancestor::*[@role='listitem']");
+    await expect(plannedRow.getByText("Naplánováno")).toBeVisible();
+    await expect(changeLog.getByText(/^Dnes /)).toBeVisible();
+
+    // Correcting a mistake in the scheduled amount: edit it in place rather
+    // than superseding it again — the log must still show exactly one
+    // entry for this change afterward, now with the corrected value.
+    await plannedRow.getByRole("button", { name: "Upravit" }).click();
+    const editPlannedDialog = page.getByRole("dialog", { name: "Upravit naplánovanou změnu" });
+    await editPlannedDialog.waitFor();
+    await expect(editPlannedDialog.getByText("Vodné a stočné · zatím nezačala platit")).toBeVisible();
+    await editPlannedDialog.getByLabel("Nová částka").fill("720");
+    await editPlannedDialog.getByRole("button", { name: "Uložit změnu" }).click();
+    await editPlannedDialog.waitFor({ state: "hidden" });
+
+    await expect(waterRow.getByText("720,00 Kč")).toBeVisible({ timeout: 10_000 });
+    await expect(changeLog.getByText(/Vodné a stočné \(záloha\) 650,00 → 720,00 Kč/)).toBeVisible();
+    await expect(changeLog.getByText(/650,00 → 700,00 Kč/)).not.toBeVisible();
+    await expect(changeLog.getByText(`od ${nextPeriod}`)).toHaveCount(1);
+
+    // Cancelling it altogether reverts to whatever was already running —
+    // the entry disappears from the log entirely, with no trace left, and
+    // the table falls back to the original (now-reopened) version.
+    await plannedRow.getByRole("button", { name: "Zrušit" }).click();
+    const cancelPlannedDialog = page.getByRole("dialog", { name: "Zrušit naplánovanou změnu?" });
+    await cancelPlannedDialog.waitFor();
+    await cancelPlannedDialog.getByRole("button", { name: "Zrušit změnu" }).click();
+    await cancelPlannedDialog.waitFor({ state: "hidden" });
+
+    await expect(waterRow.getByText("650,00 Kč")).toBeVisible({ timeout: 10_000 });
+    await expect(changeLog.getByText(`od ${nextPeriod}`)).not.toBeVisible();
+    await expect(changeLog.getByText(/650,00 → 720,00 Kč/)).not.toBeVisible();
+
     // End the fixed (waste) charge with no replacement — "Platí do"
     // already defaults to the end of the currently active period.
     const wasteRow = page.getByRole("row", { name: /Odpad/ });

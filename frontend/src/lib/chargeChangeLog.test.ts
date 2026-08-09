@@ -95,6 +95,7 @@ describe("buildChargeChangeLog", () => {
         oldAmountMinor: 200_000,
         newAmountMinor: 230_000,
         participatesInSettlement: true,
+        versionId: "electricity-new",
       },
     ]);
     expect(changed?.totalMinor).toBe(1_500_000 + 230_000);
@@ -164,6 +165,7 @@ describe("buildChargeChangeLog", () => {
         oldAmountMinor: 50_000,
         newAmountMinor: null,
         participatesInSettlement: false,
+        versionId: null,
       },
     ]);
     // The rent fallback remains; the ended internet charge no longer counts.
@@ -192,6 +194,21 @@ describe("buildChargeChangeLog", () => {
     expect(changed?.effectiveFrom).toBe("2027-02-07");
     expect(changed?.changes[0]).toMatchObject({ kind: "changed", oldAmountMinor: 200_000, newAmountMinor: 230_000 });
     expect(changed?.totalMinor).toBe(1_500_000 + 230_000);
+  });
+
+  it("a 'new' change line carries the new version's own id, so it can be edited before it takes effect", () => {
+    const contract = contractSummary();
+    const log = buildChargeChangeLog(contract, [
+      charge({
+        id: "custom-parking",
+        category: "custom",
+        customLabel: "Parking",
+        amountMinor: 5_000,
+        validFrom: "2026-10-07",
+      }),
+    ]);
+    const [added] = log;
+    expect(added?.changes[0]).toMatchObject({ kind: "new", versionId: "custom-parking" });
   });
 });
 

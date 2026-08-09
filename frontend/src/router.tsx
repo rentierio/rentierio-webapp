@@ -282,9 +282,21 @@ const contractOverviewRoute = createRoute({
   component: ContractOverviewTab,
 });
 
+// `editVersion` drives `PlannedChargeEditDialog` as a dialog over this tab
+// (see `RecurringChargesSection.tsx`) — URL state so it's shareable and
+// survives a reload, the same reasoning `PropertyDetailSearch.editUnit`
+// above already established. All fields optional in the type for the same
+// "existing plain <Link>s don't have to pass search" reason.
+export interface ContractChargesSearch {
+  editVersion?: string;
+}
+
 const contractChargesRoute = createRoute({
   getParentRoute: () => contractDetailRoute,
   path: "/poplatky",
+  validateSearch: (search: Record<string, unknown>): ContractChargesSearch => ({
+    editVersion: typeof search.editVersion === "string" ? search.editVersion : undefined,
+  }),
   component: ContractChargesTab,
 });
 

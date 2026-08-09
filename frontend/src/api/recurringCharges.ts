@@ -1,5 +1,5 @@
 import type { AuthenticatedFetch } from "@/api/http";
-import { requestJson } from "@/api/http";
+import { requestJson, requestNoContent } from "@/api/http";
 
 // Stable English identifiers on the wire (see
 // crates/domain/src/recurring_charge.rs); only the label shown to the user
@@ -107,5 +107,39 @@ export function endRecurringCharge(
   return requestJson(fetcher, `/rental-contracts/${contractId}/recurring-charges/${chargeId}/end`, {
     method: "POST",
     body: JSON.stringify({ validTo }),
+  });
+}
+
+/** Only a not-yet-effective version's `amountMinor`/`validFrom` are
+ * editable this way — every other field stays whatever the version
+ * already has (see `PATCH .../recurring-charges/:chargeId`'s doc comment
+ * in `crates/api/src/recurring_charges/routes.rs`). */
+export interface EditPlannedRecurringChargeInput {
+  amountMinor: number;
+  validFrom: string;
+}
+
+export function editPlannedRecurringCharge(
+  fetcher: AuthenticatedFetch,
+  contractId: string,
+  chargeId: string,
+  input: EditPlannedRecurringChargeInput,
+): Promise<RecurringChargeSummary> {
+  return requestJson(fetcher, `/rental-contracts/${contractId}/recurring-charges/${chargeId}`, {
+    method: "PATCH",
+    body: JSON.stringify(input),
+  });
+}
+
+/** A genuine hard delete — only valid for a not-yet-effective version (see
+ * `db::recurring_charges::delete_planned`'s doc comment) — so there is no
+ * resource left to return; the backend responds `204 No Content`. */
+export function deletePlannedRecurringCharge(
+  fetcher: AuthenticatedFetch,
+  contractId: string,
+  chargeId: string,
+): Promise<void> {
+  return requestNoContent(fetcher, `/rental-contracts/${contractId}/recurring-charges/${chargeId}`, {
+    method: "DELETE",
   });
 }

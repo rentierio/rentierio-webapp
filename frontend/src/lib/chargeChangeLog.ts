@@ -16,6 +16,16 @@ export interface ChargeChangeLogChange {
    * entry (`kind: "new"`/`"changed"`) or, for `kind: "ended"`, of the
    * version that just stopped applying. */
   participatesInSettlement: boolean;
+  /** The id of the version this line is *about* — the new/changed version
+   * itself for `kind: "new"`/`"changed"`, or `null` for `kind: "ended"`
+   * (there is no longer a version to act on; ending isn't part of the
+   * planned-edit exception, see CLAUDE.md's "Recurring charges" section).
+   * Lets the Poplatky tab wire "Upravit"/"Zrušit" to a specific planned
+   * (not-yet-effective) log line without re-deriving it from `category`/
+   * `customLabel` — only meaningful for a line whose `effectiveFrom` is
+   * still in the future *and* whose `versionId` is the definition's
+   * currently open version (checked by the caller, not here). */
+  versionId: string | null;
 }
 
 export interface ChargeChangeLogEntry {
@@ -113,6 +123,7 @@ export function buildChargeChangeLog(
         oldAmountMinor: priorVersion ? priorVersion.amountMinor : null,
         newAmountMinor: version.amountMinor,
         participatesInSettlement: version.participatesInSettlement,
+        versionId: version.id,
       });
     }
 
@@ -133,6 +144,7 @@ export function buildChargeChangeLog(
         oldAmountMinor: version.amountMinor,
         newAmountMinor: null,
         participatesInSettlement: version.participatesInSettlement,
+        versionId: null,
       });
     }
   }

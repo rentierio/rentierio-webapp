@@ -538,6 +538,209 @@ describe("ContractChargesTab", () => {
     expect(within(changeLog).getByText("od 1. 2. 2027")).toBeInTheDocument();
   });
 
+  it("splits the change log at today, showing Naplánováno actions only above the divider", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [contractUrl()]: { GET: () => jsonResponse(contractSummary({ startsOn: "2020-01-01" })) },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
+        GET: () =>
+          jsonResponse({
+            charges: [
+              recurringChargeSummary({ id: "old", validFrom: "2020-01-01", validTo: "2098-12-31" }),
+              recurringChargeSummary({
+                id: "scheduled",
+                validFrom: "2099-01-01",
+                validTo: null,
+                amountMinor: 70_000,
+              }),
+            ],
+          }),
+      },
+    });
+
+    renderApp(poplatkyUrl());
+    await screen.findByRole("heading", { name: "Poplatky" });
+
+    const changeLog = screen.getByRole("list", { name: "Historie změn" });
+    const plannedRow = within(changeLog).getByText(/650,00 → 700,00 Kč/).closest('[role="listitem"]') as HTMLElement;
+    expect(within(plannedRow).getByText("Naplánováno")).toBeInTheDocument();
+    expect(within(plannedRow).getByRole("button", { name: "Upravit" })).toBeInTheDocument();
+    expect(within(plannedRow).getByRole("button", { name: "Zrušit" })).toBeInTheDocument();
+
+    const inceptionRow = within(changeLog).getByText("Zahájení nájmu · 1 poplatek").closest('[role="listitem"]') as HTMLElement;
+    expect(within(inceptionRow).queryByText("Naplánováno")).not.toBeInTheDocument();
+    expect(within(inceptionRow).queryByRole("button", { name: "Upravit" })).not.toBeInTheDocument();
+
+    expect(within(changeLog).getByText(/^Dnes /)).toBeInTheDocument();
+    expect(within(changeLog).getByText("níže už začalo platit")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Nad čarou jde změna přepsat nebo zrušit beze stopy. Pod čarou už se opravuje jen novou změnou od dalšího období.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("opens the planned-edit dialog pre-filled, saves via PATCH, and closes it", async () => {
+    let patchBody: Record<string, unknown> | undefined;
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [contractUrl()]: { GET: () => jsonResponse(contractSummary({ startsOn: "2020-01-01" })) },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
+        GET: () =>
+          jsonResponse({
+            charges: [
+              recurringChargeSummary({ id: "old", validFrom: "2020-01-01", validTo: "2098-12-31" }),
+              recurringChargeSummary({
+                id: "scheduled",
+                validFrom: "2099-01-01",
+                validTo: null,
+                amountMinor: 70_000,
+              }),
+            ],
+          }),
+      },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges/scheduled`]: {
+        PATCH: (init) => {
+          patchBody = init?.body ? (JSON.parse(init.body as string) as Record<string, unknown>) : undefined;
+          return jsonResponse(
+            recurringChargeSummary({ id: "scheduled", validFrom: "2099-01-01", validTo: null, amountMinor: 72_000 }),
+          );
+        },
+      },
+    });
+    const user = userEvent.setup();
+
+    renderApp(poplatkyUrl());
+    const changeLog = await screen.findByRole("list", { name: "Historie změn" });
+    await user.click(within(changeLog).getByRole("button", { name: "Upravit" }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Upravit naplánovanou změnu" });
+    expect(within(dialog).getByText("Vodné a stočné · zatím nezačala platit")).toBeInTheDocument();
+    expect(within(dialog).getByLabelText("Nová částka")).toHaveValue("700,00");
+
+    await user.clear(within(dialog).getByLabelText("Nová částka"));
+    await user.type(within(dialog).getByLabelText("Nová částka"), "720");
+    await user.click(within(dialog).getByRole("button", { name: "Uložit změnu" }));
+
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Upravit naplánovanou změnu" })).not.toBeInTheDocument(),
+    );
+    expect(patchBody).toMatchObject({ amountMinor: 72_000 });
+  });
+
+  it("shows a Czech message in the dialog when the version already became effective", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [contractUrl()]: { GET: () => jsonResponse(contractSummary({ startsOn: "2020-01-01" })) },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
+        GET: () =>
+          jsonResponse({
+            charges: [
+              recurringChargeSummary({ id: "old", validFrom: "2020-01-01", validTo: "2098-12-31" }),
+              recurringChargeSummary({
+                id: "scheduled",
+                validFrom: "2099-01-01",
+                validTo: null,
+                amountMinor: 70_000,
+              }),
+            ],
+          }),
+      },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges/scheduled`]: {
+        PATCH: () =>
+          jsonResponse(
+            {
+              error: {
+                code: "recurring_charge_version_already_effective",
+                message: "already effective",
+              },
+            },
+            409,
+          ),
+      },
+    });
+    const user = userEvent.setup();
+
+    renderApp(poplatkyUrl());
+    const changeLog = await screen.findByRole("list", { name: "Historie změn" });
+    await user.click(within(changeLog).getByRole("button", { name: "Upravit" }));
+    const dialog = await screen.findByRole("dialog", { name: "Upravit naplánovanou změnu" });
+    await user.click(within(dialog).getByRole("button", { name: "Uložit změnu" }));
+
+    expect(
+      await within(dialog).findByText(
+        "Tato změna už mezitím začala platit. Upravit ji jde jen novou změnou od dalšího období.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("cancels a planned change via the row's Zrušit link, calling DELETE and clearing the log entry", async () => {
+    let charges: Record<string, unknown>[] = [
+      recurringChargeSummary({ id: "old", validFrom: "2020-01-01", validTo: "2098-12-31" }),
+      recurringChargeSummary({ id: "scheduled", validFrom: "2099-01-01", validTo: null, amountMinor: 70_000 }),
+    ];
+    let deleteCalls = 0;
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [contractUrl()]: { GET: () => jsonResponse(contractSummary({ startsOn: "2020-01-01" })) },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
+        GET: () => jsonResponse({ charges }),
+      },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges/scheduled`]: {
+        DELETE: () => {
+          deleteCalls += 1;
+          charges = [recurringChargeSummary({ id: "old", validFrom: "2020-01-01", validTo: null })];
+          return new Response(null, { status: 204 });
+        },
+      },
+    });
+    const user = userEvent.setup();
+
+    renderApp(poplatkyUrl());
+    const changeLog = await screen.findByRole("list", { name: "Historie změn" });
+    await user.click(within(changeLog).getByRole("button", { name: "Zrušit" }));
+
+    const confirmDialog = await screen.findByRole("dialog", { name: "Zrušit naplánovanou změnu?" });
+    await user.click(within(confirmDialog).getByRole("button", { name: "Zrušit změnu" }));
+
+    await waitFor(() => expect(deleteCalls).toBe(1));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Zrušit naplánovanou změnu?" })).not.toBeInTheDocument(),
+    );
+    expect(await screen.findByText("Zahájení nájmu · 1 poplatek")).toBeInTheDocument();
+  });
+
+  it("opens the confirm dialog from inside the edit dialog's own Zrušit naplánovanou změnu link", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [contractUrl()]: { GET: () => jsonResponse(contractSummary({ startsOn: "2020-01-01" })) },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/recurring-charges`]: {
+        GET: () =>
+          jsonResponse({
+            charges: [
+              recurringChargeSummary({ id: "old", validFrom: "2020-01-01", validTo: "2098-12-31" }),
+              recurringChargeSummary({
+                id: "scheduled",
+                validFrom: "2099-01-01",
+                validTo: null,
+                amountMinor: 70_000,
+              }),
+            ],
+          }),
+      },
+    });
+    const user = userEvent.setup();
+
+    renderApp(poplatkyUrl());
+    const changeLog = await screen.findByRole("list", { name: "Historie změn" });
+    await user.click(within(changeLog).getByRole("button", { name: "Upravit" }));
+    const dialog = await screen.findByRole("dialog", { name: "Upravit naplánovanou změnu" });
+    await user.click(within(dialog).getByRole("button", { name: "Zrušit naplánovanou změnu" }));
+
+    expect(screen.queryByRole("dialog", { name: "Upravit naplánovanou změnu" })).not.toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: "Zrušit naplánovanou změnu?" })).toBeInTheDocument();
+  });
+
   it("shows an empty state for adjustments before any exist", async () => {
     fetchSpy = mockFetchRoutesByMethod({
       ...baseAuthHandlers(),

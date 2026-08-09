@@ -1,17 +1,24 @@
 import { useState } from "react";
 
+import { useNavigate, useSearch } from "@tanstack/react-router";
+
 import type { ContractSummary } from "@/api/rentalContracts";
 import { ApiRequestError } from "@/api/http";
 import type { RecurringChargeSummary } from "@/api/recurringCharges";
 import { useCreateRecurringCharge } from "@/api/useCreateRecurringCharge";
+import { useDeletePlannedRecurringCharge } from "@/api/useDeletePlannedRecurringCharge";
+import { useEditPlannedRecurringCharge } from "@/api/useEditPlannedRecurringCharge";
 import { useEndRecurringCharge } from "@/api/useEndRecurringCharge";
 import { useRecurringCharges } from "@/api/useRecurringCharges";
 import { useSupersedeRecurringCharge } from "@/api/useSupersedeRecurringCharge";
 import { Alert } from "@/components/ui/Alert";
 import { buttonClasses } from "@/components/ui/buttonVariants";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { EmptyState } from "@/components/ui/EmptyState";
+import { StatusBadge } from "@/components/ui/StatusBadge";
 import { CreateRecurringChargeDialog } from "@/components/recurringCharges/CreateRecurringChargeDialog";
 import { EndRecurringChargeDialog } from "@/components/recurringCharges/EndRecurringChargeDialog";
+import { PlannedChargeEditDialog } from "@/components/recurringCharges/PlannedChargeEditDialog";
 import { SupersedeRecurringChargeDialog } from "@/components/recurringCharges/SupersedeRecurringChargeDialog";
 import {
   formatChargeCategory,
@@ -35,6 +42,7 @@ import {
   periodStartsFrom,
 } from "@/lib/billingPeriods";
 import { formatIsoDate, todayIsoDate } from "@/lib/date";
+import { cn } from "@/lib/cn";
 import { formatMoney, formatMoneyWithoutCurrency } from "@/lib/money";
 
 // `field.message` on an `ApiFieldError` is English and meant for logs, not
@@ -71,6 +79,8 @@ function describeChargeActionError(error: unknown, fallback: string): string {
       return "Zvolené období se překrývá s jinou verzí tohoto poplatku.";
     case "invalid_recurring_charge_transition":
       return "Tento poplatek již nelze upravit — jeho stav se mezitím změnil.";
+    case "recurring_charge_version_already_effective":
+      return "Tato změna už mezitím začala platit. Upravit ji jde jen novou změnou od dalšího období.";
     case "recurring_charge_not_found":
     case "contract_not_found":
       return "Poplatek nebyl nalezen.";
@@ -110,6 +120,23 @@ function findOpenVersion(versions: RecurringChargeSummary[]): RecurringChargeSum
   return versions.find((version) => version.validTo === null);
 }
 
+/** The ids of every definition's open version that also hasn't started yet
+ * — exactly the set the planned-edit/-delete exception applies to (see
+ * CLAUDE.md's "Recurring charges" section). A closed-but-still-future
+ * "phantom" row from an old `Změnit`-only chain is deliberately excluded:
+ * it's no longer the open version, so the backend would reject an edit/
+ * delete on it with `invalid_recurring_charge_transition` anyway. */
+function plannedOpenVersionIds(charges: RecurringChargeSummary[], today: string): Set<string> {
+  const ids = new Set<string>();
+  for (const group of groupChargesByDefinition(charges)) {
+    const openVersion = findOpenVersion(group.versions);
+    if (openVersion && openVersion.validFrom > today) {
+      ids.add(openVersion.id);
+    }
+  }
+  return ids;
+}
+
 function chargeCountLabel(count: number): string {
   if (count === 1) {
     return "1 poplatek";
@@ -135,40 +162,95 @@ function formatChangeLine(currencyCode: string, change: ChargeChangeLogChange): 
   )}`;
 }
 
+/** A single log row, split into two visual modes: a *planned* row
+ * (`isPlanned`, `effectiveFrom` still in the future) shows a "Naplánováno"
+ * badge and, per change line whose version is still the definition's open
+ * one (`plannedIds`), "Upravit"/"Zrušit" actions; an already-effective row
+ * renders exactly as before — muted, no actions. */
 function ChangeLogEntryRow({
   entry,
   currencyCode,
+  isPlanned,
+  plannedIds,
+  onEditVersion,
+  onDeleteVersion,
 }: {
   entry: ChargeChangeLogEntry;
   currencyCode: string;
+  isPlanned: boolean;
+  plannedIds: Set<string>;
+  onEditVersion: (versionId: string) => void;
+  onDeleteVersion: (versionId: string) => void;
 }) {
   return (
     <div
       role="listitem"
-      className="grid grid-cols-[130px_1fr_auto] gap-5 border-b border-slate-100 px-5 py-3 last:border-b-0"
+      className={cn(
+        "grid grid-cols-[130px_1fr_150px_170px] gap-5 border-b border-slate-100 px-5 py-3 last:border-b-0",
+        isPlanned ? "text-slate-900" : "text-slate-600",
+      )}
     >
-      <p className="text-right text-[13px] font-semibold text-slate-900">od {formatIsoDate(entry.effectiveFrom)}</p>
-      <div className="flex flex-col gap-1 text-sm text-slate-900">
+      <p className={cn("text-right text-[13px] font-semibold", isPlanned ? "text-slate-900" : "text-slate-600")}>
+        od {formatIsoDate(entry.effectiveFrom)}
+      </p>
+      <div className="flex flex-col gap-1.5 text-sm">
         {entry.isInception ? (
-          <p>Zahájení nájmu · {chargeCountLabel(entry.chargeCountAtInception ?? 0)}</p>
+          <p className={isPlanned ? "text-slate-900" : "text-slate-700"}>
+            Zahájení nájmu · {chargeCountLabel(entry.chargeCountAtInception ?? 0)}
+          </p>
         ) : (
           entry.changes.map((change, index) => (
-            <p key={index}>{formatChangeLine(currencyCode, change)}</p>
+            <div key={index} className="flex flex-wrap items-center gap-2">
+              <p className={isPlanned ? "text-slate-900" : "text-slate-700"}>
+                {formatChangeLine(currencyCode, change)}
+              </p>
+              {isPlanned ? <StatusBadge tone="neutral">Naplánováno</StatusBadge> : null}
+            </div>
           ))
         )}
       </div>
       <p className="whitespace-nowrap text-[13px] text-slate-500">
         celkem {formatMoney(entry.totalMinor, currencyCode)}
       </p>
+      <div className="flex flex-col items-end gap-1.5">
+        {isPlanned
+          ? entry.changes.map((change, index) =>
+              change.versionId && plannedIds.has(change.versionId) ? (
+                <div key={index} className="flex gap-3">
+                  <button
+                    type="button"
+                    className="text-[13px] font-medium text-brand-600 hover:text-brand-700"
+                    onClick={() => onEditVersion(change.versionId as string)}
+                  >
+                    Upravit
+                  </button>
+                  <button
+                    type="button"
+                    className="text-[13px] font-medium text-red-600 hover:text-red-700"
+                    onClick={() => onDeleteVersion(change.versionId as string)}
+                  >
+                    Zrušit
+                  </button>
+                </div>
+              ) : (
+                <div key={index} />
+              ),
+            )
+          : null}
+      </div>
     </div>
   );
 }
 
 export function RecurringChargesSection({ contract }: { contract: ContractSummary }) {
+  const search = useSearch({ from: "/app/contracts/$contractId/poplatky" });
+  const navigate = useNavigate({ from: "/app/contracts/$contractId/poplatky" });
   const chargesQuery = useRecurringCharges(contract.id);
   const createCharge = useCreateRecurringCharge(contract.id);
   const supersedeCharge = useSupersedeRecurringCharge(contract.id);
   const endCharge = useEndRecurringCharge(contract.id);
+  const editPlannedCharge = useEditPlannedRecurringCharge(contract.id);
+  const deletePlannedCharge = useDeletePlannedRecurringCharge(contract.id);
   const today = todayIsoDate();
 
   const [createDialogKey, setCreateDialogKey] = useState(0);
@@ -185,6 +267,20 @@ export function RecurringChargesSection({ contract }: { contract: ContractSummar
   const [endValidTo, setEndValidTo] = useState("");
   const [endValidToOptions, setEndValidToOptions] = useState<string[]>([]);
   const [endError, setEndError] = useState<string | null>(null);
+
+  const [editPlannedError, setEditPlannedError] = useState<string | null>(null);
+  const [cancelPlannedTarget, setCancelPlannedTarget] = useState<RecurringChargeSummary | null>(null);
+  const [cancelPlannedError, setCancelPlannedError] = useState<string | null>(null);
+
+  function closeEditVersion() {
+    void navigate({ search: (prev) => ({ ...prev, editVersion: undefined }) });
+  }
+
+  function openCancelPlanned(target: RecurringChargeSummary) {
+    closeEditVersion();
+    setCancelPlannedError(null);
+    setCancelPlannedTarget(target);
+  }
 
   if (chargesQuery.isPending) {
     return <p className="text-sm text-slate-500">Načítáme poplatky…</p>;
@@ -231,6 +327,17 @@ export function RecurringChargesSection({ contract }: { contract: ContractSummar
   // started yet, the same "show it anyway, it just hasn't kicked in"
   // treatment the table gives a future-dated charge.
   const currentEntry = changeLog.find((entry) => entry.effectiveFrom <= today) ?? changeLog[changeLog.length - 1];
+  const plannedEntries = changeLog.filter((entry) => entry.effectiveFrom > today);
+  const pastEntries = changeLog.filter((entry) => entry.effectiveFrom <= today);
+  const plannedIds = plannedOpenVersionIds(charges, today);
+  // Only a version that's still genuinely the open, not-yet-started one
+  // (`plannedIds`) opens the dialog — a stale `?editVersion=` (already
+  // superseded/ended since the link was shared, or simply malformed)
+  // silently does nothing, the same "malformed search param" treatment
+  // every other URL-driven dialog in this app already gives.
+  const editingVersion = search.editVersion
+    ? (charges.find((charge) => charge.id === search.editVersion && plannedIds.has(charge.id)) ?? null)
+    : null;
 
   const createDefaultValidFrom = periodStartContaining(
     contract.startsOn,
@@ -387,11 +494,52 @@ export function RecurringChargesSection({ contract }: { contract: ContractSummar
           <p className="text-[13px] text-slate-500">Změna platí vždy od začátku zúčtovacího období.</p>
         </div>
         <div role="list" aria-label="Historie změn">
-          {changeLog.map((entry) => (
-            <ChangeLogEntryRow key={entry.effectiveFrom} entry={entry} currencyCode={contract.currencyCode} />
+          {plannedEntries.map((entry) => (
+            <ChangeLogEntryRow
+              key={entry.effectiveFrom}
+              entry={entry}
+              currencyCode={contract.currencyCode}
+              isPlanned
+              plannedIds={plannedIds}
+              onEditVersion={(versionId) =>
+                void navigate({ search: (prev) => ({ ...prev, editVersion: versionId }) })
+              }
+              onDeleteVersion={(versionId) => {
+                const target = charges.find((charge) => charge.id === versionId);
+                if (target) {
+                  openCancelPlanned(target);
+                }
+              }}
+            />
+          ))}
+          {/* A boundary, not a group header — shown even when one side is
+              empty, so "nothing planned yet"/"everything already applied"
+              are both visible states rather than the divider only
+              appearing once there's something on both sides of it. */}
+          <div className="flex items-center gap-3 border-b border-slate-100 bg-slate-50 px-5 py-2">
+            <span className="text-xs font-medium uppercase tracking-[0.04em] text-slate-500">
+              Dnes {formatIsoDate(today)}
+            </span>
+            <span className="h-px flex-1 bg-slate-200" />
+            <span className="text-xs text-slate-400">níže už začalo platit</span>
+          </div>
+          {pastEntries.map((entry) => (
+            <ChangeLogEntryRow
+              key={entry.effectiveFrom}
+              entry={entry}
+              currencyCode={contract.currencyCode}
+              isPlanned={false}
+              plannedIds={plannedIds}
+              onEditVersion={() => {}}
+              onDeleteVersion={() => {}}
+            />
           ))}
         </div>
       </div>
+      <p className="text-[13px] text-slate-500">
+        Nad čarou jde změna přepsat nebo zrušit beze stopy. Pod čarou už se opravuje jen novou změnou od dalšího
+        období.
+      </p>
 
       <CreateRecurringChargeDialog
         key={createDialogKey}
@@ -486,6 +634,54 @@ export function RecurringChargesSection({ contract }: { contract: ContractSummar
             );
           }}
         />
+      ) : null}
+
+      {editingVersion ? (
+        <PlannedChargeEditDialog
+          key={editingVersion.id}
+          target={editingVersion}
+          contract={contract}
+          charges={charges}
+          today={today}
+          isSubmitting={editPlannedCharge.isPending}
+          submitError={editPlannedError}
+          onCancel={closeEditVersion}
+          onRequestCancelChange={() => openCancelPlanned(editingVersion)}
+          onSubmit={({ amountMinor, validFrom }) => {
+            setEditPlannedError(null);
+            editPlannedCharge.mutate(
+              { chargeId: editingVersion.id, input: { amountMinor, validFrom } },
+              {
+                onSuccess: () => closeEditVersion(),
+                onError: (error) =>
+                  setEditPlannedError(describeChargeActionError(error, "Změnu se nepodařilo uložit.")),
+              },
+            );
+          }}
+        />
+      ) : null}
+
+      {cancelPlannedTarget ? (
+        <ConfirmDialog
+          open={cancelPlannedTarget !== null}
+          title="Zrušit naplánovanou změnu?"
+          confirmLabel="Zrušit změnu"
+          confirmingLabel="Rušíme…"
+          cancelLabel="Zavřít"
+          isConfirming={deletePlannedCharge.isPending}
+          errorMessage={cancelPlannedError}
+          onCancel={() => setCancelPlannedTarget(null)}
+          onConfirm={() => {
+            setCancelPlannedError(null);
+            deletePlannedCharge.mutate(cancelPlannedTarget.id, {
+              onSuccess: () => setCancelPlannedTarget(null),
+              onError: (error) =>
+                setCancelPlannedError(describeChargeActionError(error, "Změnu se nepodařilo zrušit.")),
+            });
+          }}
+        >
+          Opravdu zrušit naplánovanou změnu? V historii po ní nezůstane stopa.
+        </ConfirmDialog>
       ) : null}
     </div>
   );

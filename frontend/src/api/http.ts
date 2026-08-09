@@ -84,3 +84,21 @@ export async function requestJson<T>(
   }
   return (await response.json()) as T;
 }
+
+/** Same as [`requestJson`], for an endpoint that responds `204 No Content`
+ * on success (currently only a hard `DELETE` — see
+ * `db::recurring_charges::delete_planned`) — parsing a body here would
+ * throw on the empty response. */
+export async function requestNoContent(
+  fetcher: AuthenticatedFetch,
+  path: string,
+  init?: RequestInit,
+): Promise<void> {
+  const response = await fetcher(`${API_BASE_PATH}${path}`, {
+    ...init,
+    headers: { "Content-Type": "application/json", ...init?.headers },
+  });
+  if (!response.ok) {
+    throw await toApiRequestError(response);
+  }
+}
