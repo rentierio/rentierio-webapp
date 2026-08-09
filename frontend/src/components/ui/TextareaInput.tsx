@@ -25,7 +25,7 @@ export const TextareaInput = forwardRef<HTMLTextAreaElement, TextareaInputProps>
           aria-describedby={hintId}
           rows={3}
           className={cn(
-            "rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600",
+            "rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600",
             className,
           )}
           {...props}

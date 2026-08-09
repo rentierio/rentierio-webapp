@@ -1,7 +1,9 @@
 //! One-off contract adjustments API (Phase 2, PR 2.5) — a manual debit or
 //! credit against a contract's expected totals, outside the
 //! recurring-charge/obligation machinery (see `domain::adjustment`'s module
-//! doc comment). Append-only: there is no update or delete route.
+//! doc comment). Append-only history once *effective*; a not-yet-effective
+//! adjustment can still be edited or removed via `PATCH`/`DELETE` — see
+//! `routes`'s own doc comment.
 //!
 //! Every handler in [`routes`] takes the authenticated
 //! [`crate::auth::context::AuthContext`] and threads its `workspace_id`

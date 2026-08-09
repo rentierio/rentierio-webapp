@@ -27,6 +27,27 @@ pub struct Adjustment {
 const ADJUSTMENT_COLUMNS: &str =
     "id, workspace_id, contract_id, kind, amount_minor, currency_code, effective_on, reason, created_at";
 
+/// Locks the parent contract `FOR SHARE` before any adjustment write —
+/// mirrors `recurring_charges::lock_and_check_contract`'s reasoning: every
+/// adjustment write needs the same cancelled/currency/`startsOn` guard
+/// against the row locked inside its own transaction, not a stale read
+/// from before it started.
+async fn lock_contract(
+    conn: &mut sqlx::PgConnection,
+    contract_id: Uuid,
+    workspace_id: Uuid,
+) -> Result<Option<(String, String, NaiveDate)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT status, currency_code, starts_on FROM rental_contracts
+         WHERE id = $1 AND workspace_id = $2
+         FOR SHARE",
+    )
+    .bind(contract_id)
+    .bind(workspace_id)
+    .fetch_optional(conn)
+    .await
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum CreateAdjustmentError {
     #[error("contract not found in workspace")]
@@ -60,16 +81,7 @@ pub async fn create(
 ) -> Result<Adjustment, CreateAdjustmentError> {
     let mut tx = pool.begin().await?;
 
-    let contract: Option<(String, String, NaiveDate)> = sqlx::query_as(
-        "SELECT status, currency_code, starts_on FROM rental_contracts
-         WHERE id = $1 AND workspace_id = $2
-         FOR SHARE",
-    )
-    .bind(contract_id)
-    .bind(workspace_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-
+    let contract = lock_contract(&mut tx, contract_id, workspace_id).await?;
     let Some((status, contract_currency_code, contract_starts_on)) = contract else {
         return Err(CreateAdjustmentError::ContractNotFound);
     };
@@ -131,6 +143,164 @@ pub async fn list_for_contract(
     .bind(workspace_id)
     .fetch_all(pool)
     .await
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum EditPlannedAdjustmentError {
+    /// The adjustment's own `effective_on`, or the submitted new one, is
+    /// today or earlier — see `domain::adjustment::validate_planned_edit`.
+    #[error("this adjustment has already taken effect and can no longer be edited in place")]
+    AlreadyEffective,
+    #[error("one or more fields are invalid for this edit")]
+    Validation(Vec<FieldError>),
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+}
+
+/// Edits a not-yet-effective adjustment *in place* — every field may
+/// change (kind, amount, effective date, reason), unlike a recurring
+/// charge's narrower planned-edit (amount/period only): an adjustment has
+/// no supersession chain or identity any other row keys off of, so there
+/// is nothing a wholesale rewrite could break. Checked against both the
+/// existing row's own `effective_on` and the submitted new one
+/// (`domain::adjustment::validate_planned_edit`) — the latter closes off
+/// using this path to backdate an adjustment into being "already
+/// effective". `currency_code` is revalidated against the contract's
+/// current currency the same way [`create`] does, in case it changed
+/// since this adjustment was first recorded.
+pub async fn edit_planned(
+    pool: &PgPool,
+    id: Uuid,
+    workspace_id: Uuid,
+    contract_id: Uuid,
+    new_terms: &ValidatedAdjustment,
+) -> Result<Option<Adjustment>, EditPlannedAdjustmentError> {
+    let mut tx = pool.begin().await?;
+
+    let contract = lock_contract(&mut tx, contract_id, workspace_id).await?;
+
+    let existing = sqlx::query_as::<_, Adjustment>(&format!(
+        "SELECT {ADJUSTMENT_COLUMNS} FROM adjustments
+         WHERE id = $1 AND contract_id = $2 AND workspace_id = $3
+         FOR UPDATE"
+    ))
+    .bind(id)
+    .bind(contract_id)
+    .bind(workspace_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some(existing) = existing else {
+        return Ok(None);
+    };
+
+    // An adjustment's contract always exists for the same (contract_id,
+    // workspace_id) pair the adjustment itself just matched.
+    let (_, contract_currency_code, contract_starts_on) = contract.expect(
+        "an adjustment's contract always exists for the same (contract_id, workspace_id) pair \
+         the adjustment itself matched",
+    );
+
+    let today = Utc::now().date_naive();
+    if domain::adjustment::validate_planned_edit(existing.effective_on, today).is_err()
+        || domain::adjustment::validate_planned_edit(new_terms.effective_on, today).is_err()
+    {
+        return Err(EditPlannedAdjustmentError::AlreadyEffective);
+    }
+
+    let mut errors = Vec::new();
+    if let Err(currency_errors) = domain::adjustment::validate_adjustment_currency_matches_contract(
+        &contract_currency_code,
+        &new_terms.currency_code,
+    ) {
+        errors.extend(currency_errors);
+    }
+    if let Err(start_errors) = domain::adjustment::validate_effective_on_not_before_contract_start(
+        contract_starts_on,
+        new_terms.effective_on,
+    ) {
+        errors.extend(start_errors);
+    }
+    if !errors.is_empty() {
+        return Err(EditPlannedAdjustmentError::Validation(errors));
+    }
+
+    let updated = sqlx::query_as::<_, Adjustment>(&format!(
+        "UPDATE adjustments
+         SET kind = $1, amount_minor = $2, currency_code = $3, effective_on = $4, reason = $5
+         WHERE id = $6 AND contract_id = $7 AND workspace_id = $8
+         RETURNING {ADJUSTMENT_COLUMNS}"
+    ))
+    .bind(new_terms.kind.as_str())
+    .bind(new_terms.amount_minor)
+    .bind(&new_terms.currency_code)
+    .bind(new_terms.effective_on)
+    .bind(&new_terms.reason)
+    .bind(id)
+    .bind(contract_id)
+    .bind(workspace_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(Some(updated))
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum DeletePlannedAdjustmentError {
+    #[error("this adjustment has already taken effect and can no longer be removed")]
+    AlreadyEffective,
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+}
+
+/// Deletes a not-yet-effective adjustment outright (same `AlreadyEffective`
+/// check as [`edit_planned`]) — a not-yet-effective adjustment was never
+/// the basis for anything, so removing it leaves nothing worth keeping as
+/// history. Unlike a recurring charge's planned-delete, there is no
+/// previous version to reopen: an adjustment always stands alone.
+pub async fn delete_planned(
+    pool: &PgPool,
+    id: Uuid,
+    workspace_id: Uuid,
+    contract_id: Uuid,
+) -> Result<Option<Adjustment>, DeletePlannedAdjustmentError> {
+    let mut tx = pool.begin().await?;
+
+    // Locked only to serialize against a concurrent contract cancellation
+    // (which deletes every adjustment for the contract) — its own fields
+    // aren't needed here.
+    lock_contract(&mut tx, contract_id, workspace_id).await?;
+
+    let existing = sqlx::query_as::<_, Adjustment>(&format!(
+        "SELECT {ADJUSTMENT_COLUMNS} FROM adjustments
+         WHERE id = $1 AND contract_id = $2 AND workspace_id = $3
+         FOR UPDATE"
+    ))
+    .bind(id)
+    .bind(contract_id)
+    .bind(workspace_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some(existing) = existing else {
+        return Ok(None);
+    };
+
+    let today = Utc::now().date_naive();
+    if domain::adjustment::validate_planned_edit(existing.effective_on, today).is_err() {
+        return Err(DeletePlannedAdjustmentError::AlreadyEffective);
+    }
+
+    sqlx::query("DELETE FROM adjustments WHERE id = $1 AND contract_id = $2 AND workspace_id = $3")
+        .bind(existing.id)
+        .bind(contract_id)
+        .bind(workspace_id)
+        .execute(&mut *tx)
+        .await?;
+
+    tx.commit().await?;
+    Ok(Some(existing))
 }
 
 #[cfg(test)]
@@ -464,5 +634,204 @@ mod tests {
             listed[1].effective_on,
             NaiveDate::from_ymd_opt(2027, 6, 1).unwrap()
         );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn edit_planned_updates_a_not_yet_effective_adjustment_in_place() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let today = Utc::now().date_naive();
+        let contract_id =
+            create_contract_starting(&pool, workspace_id, today - chrono::Duration::days(60)).await;
+        let future = today + chrono::Duration::days(10);
+
+        let created = create(
+            &pool,
+            contract_id,
+            workspace_id,
+            &sample_adjustment(AdjustmentKind::Debit, 5_000, future),
+        )
+        .await
+        .unwrap();
+
+        let new_effective_on = future + chrono::Duration::days(5);
+        let new_terms = sample_adjustment(AdjustmentKind::Credit, 2_000, new_effective_on);
+        let updated = edit_planned(&pool, created.id, workspace_id, contract_id, &new_terms)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated.kind, "credit");
+        assert_eq!(updated.amount_minor, 2_000);
+        assert_eq!(updated.effective_on, new_effective_on);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn edit_planned_rejects_an_already_effective_adjustment() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let today = Utc::now().date_naive();
+        let contract_id =
+            create_contract_starting(&pool, workspace_id, today - chrono::Duration::days(60)).await;
+
+        let created = create(
+            &pool,
+            contract_id,
+            workspace_id,
+            &sample_adjustment(AdjustmentKind::Debit, 5_000, today),
+        )
+        .await
+        .unwrap();
+
+        let new_terms = sample_adjustment(AdjustmentKind::Debit, 6_000, today);
+        let result = edit_planned(&pool, created.id, workspace_id, contract_id, &new_terms).await;
+        assert!(matches!(
+            result,
+            Err(EditPlannedAdjustmentError::AlreadyEffective)
+        ));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn edit_planned_rejects_backdating_into_already_effective() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let today = Utc::now().date_naive();
+        let contract_id =
+            create_contract_starting(&pool, workspace_id, today - chrono::Duration::days(60)).await;
+        let future = today + chrono::Duration::days(10);
+
+        let created = create(
+            &pool,
+            contract_id,
+            workspace_id,
+            &sample_adjustment(AdjustmentKind::Debit, 5_000, future),
+        )
+        .await
+        .unwrap();
+
+        let new_terms = sample_adjustment(AdjustmentKind::Debit, 5_000, today);
+        let result = edit_planned(&pool, created.id, workspace_id, contract_id, &new_terms).await;
+        assert!(matches!(
+            result,
+            Err(EditPlannedAdjustmentError::AlreadyEffective)
+        ));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn edit_planned_returns_none_for_a_missing_adjustment() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+        let new_terms = sample_adjustment(
+            AdjustmentKind::Debit,
+            5_000,
+            NaiveDate::from_ymd_opt(2027, 6, 1).unwrap(),
+        );
+        let result = edit_planned(&pool, Uuid::new_v4(), workspace_id, contract_id, &new_terms)
+            .await
+            .unwrap();
+        assert!(result.is_none());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn delete_planned_removes_a_not_yet_effective_adjustment() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let today = Utc::now().date_naive();
+        let contract_id =
+            create_contract_starting(&pool, workspace_id, today - chrono::Duration::days(60)).await;
+        let future = today + chrono::Duration::days(10);
+
+        let created = create(
+            &pool,
+            contract_id,
+            workspace_id,
+            &sample_adjustment(AdjustmentKind::Debit, 5_000, future),
+        )
+        .await
+        .unwrap();
+
+        let deleted = delete_planned(&pool, created.id, workspace_id, contract_id)
+            .await
+            .unwrap();
+        assert!(deleted.is_some());
+
+        let listed = list_for_contract(&pool, contract_id, workspace_id)
+            .await
+            .unwrap();
+        assert!(listed.is_empty());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn delete_planned_rejects_an_already_effective_adjustment() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let today = Utc::now().date_naive();
+        let contract_id =
+            create_contract_starting(&pool, workspace_id, today - chrono::Duration::days(60)).await;
+
+        let created = create(
+            &pool,
+            contract_id,
+            workspace_id,
+            &sample_adjustment(AdjustmentKind::Debit, 5_000, today),
+        )
+        .await
+        .unwrap();
+
+        let result = delete_planned(&pool, created.id, workspace_id, contract_id).await;
+        assert!(matches!(
+            result,
+            Err(DeletePlannedAdjustmentError::AlreadyEffective)
+        ));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn delete_planned_returns_none_for_a_missing_adjustment() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+        let result = delete_planned(&pool, Uuid::new_v4(), workspace_id, contract_id)
+            .await
+            .unwrap();
+        assert!(result.is_none());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn edit_and_delete_planned_are_isolated_by_workspace() {
+        let pool = test_pool().await;
+        let workspace_a = create_workspace(&pool).await;
+        let workspace_b = create_workspace(&pool).await;
+        let today = Utc::now().date_naive();
+        let contract_id =
+            create_contract_starting(&pool, workspace_a, today - chrono::Duration::days(60)).await;
+        let future = today + chrono::Duration::days(10);
+
+        let created = create(
+            &pool,
+            contract_id,
+            workspace_a,
+            &sample_adjustment(AdjustmentKind::Debit, 5_000, future),
+        )
+        .await
+        .unwrap();
+
+        let new_terms = sample_adjustment(AdjustmentKind::Debit, 6_000, future);
+        let edit_result = edit_planned(&pool, created.id, workspace_b, contract_id, &new_terms)
+            .await
+            .unwrap();
+        assert!(edit_result.is_none());
+
+        let delete_result = delete_planned(&pool, created.id, workspace_b, contract_id)
+            .await
+            .unwrap();
+        assert!(delete_result.is_none());
     }
 }

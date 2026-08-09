@@ -35,9 +35,9 @@ export function parseMoneyToMinor(input: string): number | null {
  * decimal string (e.g. `145000` -> `"1450,00"`, `-50` -> `"-0,50"`) for
  * display and for pre-filling an edit form — the inverse of
  * `parseMoneyToMinor`. Every amount `parseMoneyToMinor` itself produces is
- * non-negative, but a *computed* total (e.g. a month's obligations netted
- * against its adjustments — see `lib/obligationTotals.ts`) can legitimately
- * go negative, so the sign is handled explicitly here rather than assuming
+ * non-negative, but a *computed* amount (e.g. a deposit transaction's own
+ * signed `balanceEffectMinor`) can legitimately go negative, so the sign is
+ * handled explicitly here rather than assuming
  * it away: `Math.trunc(-0.5)` is `-0`, which would otherwise silently drop
  * the sign for any negative amount under one major unit.
  */
@@ -50,6 +50,20 @@ export function formatMinorAsMoney(minor: number): string {
 }
 
 /**
+ * Formats an integer count of minor units with a thousands-separated whole
+ * part but no currency suffix (e.g. `145000000` -> `"1 450 000,00"`) — for
+ * the rare display spot that shows two amounts side by side with only the
+ * leading one carrying the currency (e.g. a struck-through old amount next
+ * to its replacement), so the unit isn't stated twice.
+ */
+export function formatMoneyWithoutCurrency(minor: number): string {
+  const sign = minor < 0 ? "-" : "";
+  const [wholePart, fractionalPart] = formatMinorAsMoney(Math.abs(minor)).split(",");
+  const withThousands = (wholePart ?? "").replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+  return `${sign}${withThousands},${fractionalPart}`;
+}
+
+/**
  * Formats an integer count of minor units as a display amount with a
  * thousands-separated whole part and a currency suffix (e.g. `145000000`,
  * `"CZK"` -> `"1 450 000,00 Kč"`, `-145000000` -> `"-1 450 000,00 Kč"`) —
@@ -57,9 +71,6 @@ export function formatMinorAsMoney(minor: number): string {
  * shown read-only.
  */
 export function formatMoney(minor: number, currencyCode: string): string {
-  const sign = minor < 0 ? "-" : "";
-  const [wholePart, fractionalPart] = formatMinorAsMoney(Math.abs(minor)).split(",");
-  const withThousands = (wholePart ?? "").replace(/\B(?=(\d{3})+(?!\d))/g, " ");
   const suffix = currencyCode === "CZK" ? "Kč" : currencyCode;
-  return `${sign}${withThousands},${fractionalPart} ${suffix}`;
+  return `${formatMoneyWithoutCurrency(minor)} ${suffix}`;
 }

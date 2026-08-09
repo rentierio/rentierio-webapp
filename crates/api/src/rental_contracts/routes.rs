@@ -4,15 +4,35 @@
 //! GET    /rental-contracts
 //! POST   /rental-contracts
 //! GET    /rental-contracts/:contract_id
-//! PATCH  /rental-contracts/:contract_id
 //! POST   /rental-contracts/:contract_id/cancel
 //! POST   /rental-contracts/:contract_id/terminate
+//! POST   /rental-contracts/:contract_id/pending-ends-on-change
+//! DELETE /rental-contracts/:contract_id/pending-ends-on-change
+//! POST   /rental-contracts/:contract_id/pending-payment-due-day-change
+//! DELETE /rental-contracts/:contract_id/pending-payment-due-day-change
+//! POST   /rental-contracts/:contract_id/pending-monthly-rent-amount-change
+//! DELETE /rental-contracts/:contract_id/pending-monthly-rent-amount-change
 //! GET    /units/:unit_id/rental-contracts
 //! ```
 //!
 //! [`ContractSummary`] is the one response shape shared by every read
 //! endpoint here (list, detail, and the person-detail endpoint in
 //! `crate::people::routes`) — see its doc comment.
+//!
+//! **There is no `PATCH` here at all** — a confirmed (signed) contract's
+//! own fields cannot be edited once created, full stop (see CLAUDE.md's
+//! "People and rental contracts" section). `monthlyRentAmountMinor`,
+//! `endsOn`, and `paymentDueDay` changes all go through the last six routes
+//! above — a *proposed*, single-slot pending change per field, shown on
+//! the contract but not yet real, until a future amendment-generation
+//! feature applies it. This is deliberately independent of the
+//! `rent`-category recurring charge, which remains the sole mechanism
+//! actually pricing what's billed. A landlord who needs to correct a typo
+//! in `contractNumber`/`startsOn`/`requiredDepositAmountMinor`/`note`
+//! before a contract is actually signed will get a dedicated editor once a
+//! "not yet signed" contract status exists (planned for the future
+//! Dokumenty tab) — not this endpoint, which only ever served
+//! already-signed contracts.
 
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
@@ -21,7 +41,8 @@ use chrono::{DateTime, NaiveDate, Utc};
 use domain::person::{NewPerson, NewPersonAddress, PersonStatus};
 use domain::rental_contract::{
     ContractPartyRole, ContractStatus, ContractTemporalState, NewContractParty, NewRentalContract,
-    PartyPersonRef,
+    PartyPersonRef, ProposedEndsOnChange, ProposedMonthlyRentAmountChange,
+    ProposedPaymentDueDayChange,
 };
 use domain::validation::FieldError;
 use serde::{Deserialize, Serialize};
@@ -128,36 +149,6 @@ impl PartyInput {
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ContractInput {
-    pub unit_id: Uuid,
-    pub contract_number: Option<String>,
-    pub starts_on: NaiveDate,
-    pub ends_on: Option<NaiveDate>,
-    pub monthly_rent_amount_minor: i64,
-    pub currency_code: String,
-    pub payment_due_day: i32,
-    pub required_deposit_amount_minor: i64,
-    pub note: Option<String>,
-}
-
-impl From<&ContractInput> for NewRentalContract {
-    fn from(input: &ContractInput) -> Self {
-        NewRentalContract {
-            unit_id: input.unit_id,
-            contract_number: input.contract_number.clone(),
-            starts_on: input.starts_on,
-            ends_on: input.ends_on,
-            monthly_rent_amount_minor: input.monthly_rent_amount_minor,
-            currency_code: input.currency_code.clone(),
-            payment_due_day: input.payment_due_day,
-            required_deposit_amount_minor: input.required_deposit_amount_minor,
-            note: input.note.clone(),
-        }
-    }
-}
-
 // ---------------------------------------------------------------------
 // Shared response payloads
 // ---------------------------------------------------------------------
@@ -192,6 +183,37 @@ impl From<db::rental_contracts::PartyWithPerson> for PartySummary {
     }
 }
 
+/// A confirmed contract's single pending `endsOn` proposal — not yet real,
+/// see the module doc comment. `None` on `ContractSummary` means no change
+/// is currently proposed; `endsOn: None` *within* this struct means the
+/// proposal itself is to make the contract indefinite.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingEndsOnChangeResponse {
+    pub ends_on: Option<NaiveDate>,
+    pub proposed_at: DateTime<Utc>,
+}
+
+/// A confirmed contract's single pending `paymentDueDay` proposal — see
+/// [`PendingEndsOnChangeResponse`]'s doc comment.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingPaymentDueDayChangeResponse {
+    pub payment_due_day: i32,
+    pub proposed_at: DateTime<Utc>,
+}
+
+/// A confirmed contract's single pending `monthlyRentAmountMinor`
+/// proposal — see [`PendingEndsOnChangeResponse`]'s doc comment.
+/// Deliberately independent of the `rent`-category recurring charge, which
+/// remains the sole mechanism actually pricing what's billed.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingMonthlyRentAmountChangeResponse {
+    pub monthly_rent_amount_minor: i64,
+    pub proposed_at: DateTime<Utc>,
+}
+
 /// The one contract-summary shape shared by every read endpoint: the list
 /// (`GET /rental-contracts`), a single unit's history (`GET
 /// /units/:unit_id/rental-contracts`), detail (`GET
@@ -218,6 +240,9 @@ pub struct ContractSummary {
     pub payment_due_day: i32,
     pub required_deposit_amount_minor: i64,
     pub note: Option<String>,
+    pub pending_ends_on_change: Option<PendingEndsOnChangeResponse>,
+    pub pending_payment_due_day_change: Option<PendingPaymentDueDayChangeResponse>,
+    pub pending_monthly_rent_amount_change: Option<PendingMonthlyRentAmountChangeResponse>,
     pub parties: Vec<PartySummary>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -238,6 +263,33 @@ pub fn build_contract_summary(
         contract.ends_on,
         today,
     );
+    let pending_ends_on_change = if contract.pending_ends_on_is_set {
+        Some(PendingEndsOnChangeResponse {
+            ends_on: contract.pending_ends_on,
+            proposed_at: contract
+                .pending_ends_on_proposed_at
+                .expect("pending_ends_on_is_set implies pending_ends_on_proposed_at is set"),
+        })
+    } else {
+        None
+    };
+    let pending_payment_due_day_change = contract.pending_payment_due_day.map(|payment_due_day| {
+        PendingPaymentDueDayChangeResponse {
+            payment_due_day,
+            proposed_at: contract.pending_payment_due_day_proposed_at.expect(
+                "pending_payment_due_day implies pending_payment_due_day_proposed_at is set",
+            ),
+        }
+    });
+    let pending_monthly_rent_amount_change =
+        contract
+            .pending_monthly_rent_amount_minor
+            .map(|monthly_rent_amount_minor| PendingMonthlyRentAmountChangeResponse {
+                monthly_rent_amount_minor,
+                proposed_at: contract.pending_monthly_rent_amount_minor_proposed_at.expect(
+                    "pending_monthly_rent_amount_minor implies pending_monthly_rent_amount_minor_proposed_at is set",
+                ),
+            });
     ContractSummary {
         id: contract.id,
         property_id: contract.property_id,
@@ -255,6 +307,9 @@ pub fn build_contract_summary(
         payment_due_day: contract.payment_due_day,
         required_deposit_amount_minor: contract.required_deposit_amount_minor,
         note: contract.note,
+        pending_ends_on_change,
+        pending_payment_due_day_change,
+        pending_monthly_rent_amount_change,
         parties: parties.into_iter().map(PartySummary::from).collect(),
         created_at: contract.created_at,
         updated_at: contract.updated_at,
@@ -367,15 +422,6 @@ pub async fn list_contracts_for_unit(
 // POST /rental-contracts
 // ---------------------------------------------------------------------
 
-// Deliberately NOT `#[serde(flatten)]`-ing a shared `ContractInput` into
-// this struct: serde's flatten support is documented not to mix reliably
-// with an internally tagged enum elsewhere in the same struct (`parties`'s
-// `PartyInput` uses `#[serde(tag = "type")]`) — flattening here silently
-// produced spurious "missing field" deserialization errors during testing.
-// The field list below is intentionally the same shape as `ContractInput`,
-// duplicated rather than shared, to keep the wire format flat as CLAUDE.md
-// specifies (`unitId`/`startsOn`/... as siblings of `parties`, not nested
-// under a `contract` key).
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateContractRequest {
@@ -583,87 +629,6 @@ pub async fn get_contract(
 }
 
 // ---------------------------------------------------------------------
-// PATCH /rental-contracts/:contract_id
-// ---------------------------------------------------------------------
-
-/// Updates a confirmed contract's own metadata and financial terms.
-/// Reassigning parties is out of scope for this first implementation (see
-/// CLAUDE.md) — use a new contract if the tenants themselves change.
-pub async fn update_contract(
-    State(state): State<AppState>,
-    ctx: AuthContext,
-    AppPath(contract_id): AppPath<Uuid>,
-    AppJson(body): AppJson<ContractInput>,
-) -> Result<Json<ContractSummary>, ApiError> {
-    let validated =
-        domain::rental_contract::validate_new_rental_contract(NewRentalContract::from(&body))
-            .map_err(ApiError::ValidationFailed)?;
-
-    let updated =
-        db::rental_contracts::update(&state.db_pool, contract_id, ctx.workspace_id, &validated)
-            .await
-            .map_err(|err| match err {
-                db::rental_contracts::UpdateContractError::InvalidTransition => {
-                    ApiError::InvalidContractTransition
-                }
-                db::rental_contracts::UpdateContractError::UnitArchived => ApiError::UnitArchived,
-                db::rental_contracts::UpdateContractError::PropertyArchived => {
-                    ApiError::PropertyArchived
-                }
-                db::rental_contracts::UpdateContractError::UnitMismatch => {
-                    ApiError::ValidationFailed(vec![FieldError::new(
-                        "unitId",
-                        "immutable",
-                        "unitId cannot be changed once a contract is created.",
-                    )])
-                }
-                db::rental_contracts::UpdateContractError::PeriodConflict => {
-                    ApiError::ContractPeriodConflict
-                }
-                db::rental_contracts::UpdateContractError::CurrencyLockedByDepositLedger => {
-                    ApiError::ValidationFailed(vec![FieldError::new(
-                        "currencyCode",
-                        "immutable_after_deposit",
-                        "currencyCode cannot be changed after a deposit movement exists.",
-                    )])
-                }
-                db::rental_contracts::UpdateContractError::CurrencyLockedByAdjustments => {
-                    ApiError::ValidationFailed(vec![FieldError::new(
-                        "currencyCode",
-                        "immutable_after_adjustment",
-                        "currencyCode cannot be changed after an adjustment has been recorded.",
-                    )])
-                }
-                db::rental_contracts::UpdateContractError::Database(err) => {
-                    map_db_error("updating rental contract", err)
-                }
-            })?
-            .ok_or(ApiError::ContractNotFound)?;
-
-    let detail = db::rental_contracts::find_by_id_and_workspace(
-        &state.db_pool,
-        updated.id,
-        ctx.workspace_id,
-    )
-    .await
-    .map_err(|err| map_db_error("loading updated contract", err))?
-    .expect("just-updated contract must be found in its own workspace");
-    let parties = db::rental_contracts::list_parties_with_person_for_contracts(
-        &state.db_pool,
-        &[updated.id],
-        ctx.workspace_id,
-    )
-    .await
-    .map_err(|err| map_db_error("loading rental contract parties", err))?;
-
-    Ok(Json(build_contract_summary(
-        detail,
-        parties,
-        Utc::now().date_naive(),
-    )))
-}
-
-// ---------------------------------------------------------------------
 // POST /rental-contracts/:contract_id/cancel
 // ---------------------------------------------------------------------
 
@@ -773,4 +738,294 @@ pub async fn terminate_contract(
         parties,
         Utc::now().date_naive(),
     )))
+}
+
+/// Reloads a contract's full detail (with location and parties) and
+/// rebuilds its [`ContractSummary`] — the shared tail every mutation below
+/// needs, mirroring [`cancel_contract`]/[`terminate_contract`]'s own
+/// inlined version of the same sequence.
+async fn reload_contract_summary(
+    state: &AppState,
+    contract_id: Uuid,
+    workspace_id: Uuid,
+) -> Result<Json<ContractSummary>, ApiError> {
+    let detail =
+        db::rental_contracts::find_by_id_and_workspace(&state.db_pool, contract_id, workspace_id)
+            .await
+            .map_err(|err| map_db_error("loading rental contract", err))?
+            .expect("just-mutated contract must be found in its own workspace");
+    let parties = db::rental_contracts::list_parties_with_person_for_contracts(
+        &state.db_pool,
+        &[contract_id],
+        workspace_id,
+    )
+    .await
+    .map_err(|err| map_db_error("loading rental contract parties", err))?;
+
+    Ok(Json(build_contract_summary(
+        detail,
+        parties,
+        Utc::now().date_naive(),
+    )))
+}
+
+// ---------------------------------------------------------------------
+// POST/DELETE /rental-contracts/:contract_id/pending-ends-on-change
+// ---------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProposeEndsOnChangeRequest {
+    pub ends_on: Option<NaiveDate>,
+}
+
+/// Proposes (or replaces) the contract's single pending `endsOn` change —
+/// see the module doc comment. Needs the contract's *current* `startsOn`/
+/// `endsOn` to validate against, so it loads the contract first.
+pub async fn propose_ends_on_change(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+    AppPath(contract_id): AppPath<Uuid>,
+    AppJson(body): AppJson<ProposeEndsOnChangeRequest>,
+) -> Result<Json<ContractSummary>, ApiError> {
+    let current = db::rental_contracts::find_by_id_and_workspace(
+        &state.db_pool,
+        contract_id,
+        ctx.workspace_id,
+    )
+    .await
+    .map_err(|err| map_db_error("loading rental contract for pending ends_on change", err))?
+    .ok_or(ApiError::ContractNotFound)?;
+
+    let validated = domain::rental_contract::validate_proposed_ends_on_change(
+        current.starts_on,
+        current.ends_on,
+        ProposedEndsOnChange {
+            ends_on: body.ends_on,
+        },
+    )
+    .map_err(ApiError::ValidationFailed)?;
+
+    let updated = db::rental_contracts::propose_ends_on_change(
+        &state.db_pool,
+        contract_id,
+        ctx.workspace_id,
+        &validated,
+    )
+    .await
+    .map_err(|err| match err {
+        db::rental_contracts::ProposeTermChangeError::InvalidTransition => {
+            ApiError::InvalidContractTransition
+        }
+        db::rental_contracts::ProposeTermChangeError::Database(err) => {
+            map_db_error("proposing ends_on change", err)
+        }
+    })?
+    .ok_or(ApiError::ContractNotFound)?;
+
+    reload_contract_summary(&state, updated.id, ctx.workspace_id).await
+}
+
+/// Cancels the contract's pending `endsOn` change outright — clears the
+/// slot back to "no pending change".
+pub async fn cancel_pending_ends_on_change(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+    AppPath(contract_id): AppPath<Uuid>,
+) -> Result<Json<ContractSummary>, ApiError> {
+    let updated = db::rental_contracts::cancel_pending_ends_on_change(
+        &state.db_pool,
+        contract_id,
+        ctx.workspace_id,
+    )
+    .await
+    .map_err(|err| match err {
+        db::rental_contracts::CancelTermChangeError::InvalidTransition => {
+            ApiError::InvalidContractTransition
+        }
+        db::rental_contracts::CancelTermChangeError::Database(err) => {
+            map_db_error("cancelling pending ends_on change", err)
+        }
+    })?
+    .ok_or(ApiError::ContractNotFound)?;
+
+    reload_contract_summary(&state, updated.id, ctx.workspace_id).await
+}
+
+// ---------------------------------------------------------------------
+// POST/DELETE /rental-contracts/:contract_id/pending-payment-due-day-change
+// ---------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProposePaymentDueDayChangeRequest {
+    pub payment_due_day: i32,
+}
+
+/// Proposes (or replaces) the contract's single pending `paymentDueDay`
+/// change — see [`propose_ends_on_change`]'s doc comment for the shared
+/// reasoning.
+pub async fn propose_payment_due_day_change(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+    AppPath(contract_id): AppPath<Uuid>,
+    AppJson(body): AppJson<ProposePaymentDueDayChangeRequest>,
+) -> Result<Json<ContractSummary>, ApiError> {
+    let current = db::rental_contracts::find_by_id_and_workspace(
+        &state.db_pool,
+        contract_id,
+        ctx.workspace_id,
+    )
+    .await
+    .map_err(|err| {
+        map_db_error(
+            "loading rental contract for pending payment_due_day change",
+            err,
+        )
+    })?
+    .ok_or(ApiError::ContractNotFound)?;
+
+    let validated = domain::rental_contract::validate_proposed_payment_due_day_change(
+        current.payment_due_day,
+        ProposedPaymentDueDayChange {
+            payment_due_day: body.payment_due_day,
+        },
+    )
+    .map_err(ApiError::ValidationFailed)?;
+
+    let updated = db::rental_contracts::propose_payment_due_day_change(
+        &state.db_pool,
+        contract_id,
+        ctx.workspace_id,
+        &validated,
+    )
+    .await
+    .map_err(|err| match err {
+        db::rental_contracts::ProposeTermChangeError::InvalidTransition => {
+            ApiError::InvalidContractTransition
+        }
+        db::rental_contracts::ProposeTermChangeError::Database(err) => {
+            map_db_error("proposing payment_due_day change", err)
+        }
+    })?
+    .ok_or(ApiError::ContractNotFound)?;
+
+    reload_contract_summary(&state, updated.id, ctx.workspace_id).await
+}
+
+/// Cancels the contract's pending `paymentDueDay` change — see
+/// [`cancel_pending_ends_on_change`]'s doc comment for the shared
+/// reasoning.
+pub async fn cancel_pending_payment_due_day_change(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+    AppPath(contract_id): AppPath<Uuid>,
+) -> Result<Json<ContractSummary>, ApiError> {
+    let updated = db::rental_contracts::cancel_pending_payment_due_day_change(
+        &state.db_pool,
+        contract_id,
+        ctx.workspace_id,
+    )
+    .await
+    .map_err(|err| match err {
+        db::rental_contracts::CancelTermChangeError::InvalidTransition => {
+            ApiError::InvalidContractTransition
+        }
+        db::rental_contracts::CancelTermChangeError::Database(err) => {
+            map_db_error("cancelling pending payment_due_day change", err)
+        }
+    })?
+    .ok_or(ApiError::ContractNotFound)?;
+
+    reload_contract_summary(&state, updated.id, ctx.workspace_id).await
+}
+
+// ---------------------------------------------------------------------
+// POST/DELETE /rental-contracts/:contract_id/pending-monthly-rent-amount-change
+// ---------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProposeMonthlyRentAmountChangeRequest {
+    pub monthly_rent_amount_minor: i64,
+}
+
+/// Proposes (or replaces) the contract's single pending
+/// `monthlyRentAmountMinor` change — see [`propose_ends_on_change`]'s doc
+/// comment for the shared reasoning. Deliberately independent of the
+/// `rent`-category recurring charge, which remains the sole mechanism
+/// actually pricing what's billed.
+pub async fn propose_monthly_rent_amount_change(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+    AppPath(contract_id): AppPath<Uuid>,
+    AppJson(body): AppJson<ProposeMonthlyRentAmountChangeRequest>,
+) -> Result<Json<ContractSummary>, ApiError> {
+    let current = db::rental_contracts::find_by_id_and_workspace(
+        &state.db_pool,
+        contract_id,
+        ctx.workspace_id,
+    )
+    .await
+    .map_err(|err| {
+        map_db_error(
+            "loading rental contract for pending monthly_rent_amount change",
+            err,
+        )
+    })?
+    .ok_or(ApiError::ContractNotFound)?;
+
+    let validated = domain::rental_contract::validate_proposed_monthly_rent_amount_change(
+        current.monthly_rent_amount_minor,
+        ProposedMonthlyRentAmountChange {
+            monthly_rent_amount_minor: body.monthly_rent_amount_minor,
+        },
+    )
+    .map_err(ApiError::ValidationFailed)?;
+
+    let updated = db::rental_contracts::propose_monthly_rent_amount_change(
+        &state.db_pool,
+        contract_id,
+        ctx.workspace_id,
+        &validated,
+    )
+    .await
+    .map_err(|err| match err {
+        db::rental_contracts::ProposeTermChangeError::InvalidTransition => {
+            ApiError::InvalidContractTransition
+        }
+        db::rental_contracts::ProposeTermChangeError::Database(err) => {
+            map_db_error("proposing monthly_rent_amount change", err)
+        }
+    })?
+    .ok_or(ApiError::ContractNotFound)?;
+
+    reload_contract_summary(&state, updated.id, ctx.workspace_id).await
+}
+
+/// Cancels the contract's pending `monthlyRentAmountMinor` change — see
+/// [`cancel_pending_ends_on_change`]'s doc comment for the shared
+/// reasoning.
+pub async fn cancel_pending_monthly_rent_amount_change(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+    AppPath(contract_id): AppPath<Uuid>,
+) -> Result<Json<ContractSummary>, ApiError> {
+    let updated = db::rental_contracts::cancel_pending_monthly_rent_amount_change(
+        &state.db_pool,
+        contract_id,
+        ctx.workspace_id,
+    )
+    .await
+    .map_err(|err| match err {
+        db::rental_contracts::CancelTermChangeError::InvalidTransition => {
+            ApiError::InvalidContractTransition
+        }
+        db::rental_contracts::CancelTermChangeError::Database(err) => {
+            map_db_error("cancelling pending monthly_rent_amount change", err)
+        }
+    })?
+    .ok_or(ApiError::ContractNotFound)?;
+
+    reload_contract_summary(&state, updated.id, ctx.workspace_id).await
 }

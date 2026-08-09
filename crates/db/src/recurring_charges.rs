@@ -164,6 +164,19 @@ pub async fn create(
     {
         errors.extend(start_errors);
     }
+    if let Err(period_errors) = domain::recurring_charge::validate_valid_from_is_period_start(
+        contract_starts_on,
+        charge.valid_from,
+    ) {
+        errors.extend(period_errors);
+    }
+    if let Some(valid_to) = charge.valid_to {
+        if let Err(period_errors) =
+            domain::recurring_charge::validate_valid_to_is_period_end(contract_starts_on, valid_to)
+        {
+            errors.extend(period_errors);
+        }
+    }
     if !errors.is_empty() {
         return Err(CreateChargeError::Validation(errors));
     }
@@ -295,7 +308,7 @@ pub async fn supersede(
 ) -> Result<Option<(RecurringCharge, RecurringCharge)>, SupersedeChargeError> {
     let mut tx = pool.begin().await?;
 
-    if let Some((status, contract_currency_code, _)) =
+    if let Some((status, contract_currency_code, contract_starts_on)) =
         lock_and_check_contract(&mut tx, contract_id, workspace_id).await?
     {
         if status == "cancelled" {
@@ -306,6 +319,20 @@ pub async fn supersede(
             &new_terms.currency_code,
         ) {
             return Err(SupersedeChargeError::Validation(errors));
+        }
+        if let Err(errors) = domain::recurring_charge::validate_valid_from_is_period_start(
+            contract_starts_on,
+            new_terms.valid_from,
+        ) {
+            return Err(SupersedeChargeError::Validation(errors));
+        }
+        if let Some(valid_to) = new_terms.valid_to {
+            if let Err(errors) = domain::recurring_charge::validate_valid_to_is_period_end(
+                contract_starts_on,
+                valid_to,
+            ) {
+                return Err(SupersedeChargeError::Validation(errors));
+            }
         }
     }
 
@@ -448,7 +475,7 @@ pub async fn end(
 ) -> Result<Option<RecurringCharge>, EndChargeError> {
     let mut tx = pool.begin().await?;
 
-    lock_and_check_contract(&mut tx, contract_id, workspace_id).await?;
+    let contract = lock_and_check_contract(&mut tx, contract_id, workspace_id).await?;
 
     let existing = sqlx::query_as::<_, RecurringCharge>(&format!(
         "SELECT {CHARGE_COLUMNS} FROM recurring_charges
@@ -468,8 +495,30 @@ pub async fn end(
         return Err(EndChargeError::InvalidTransition);
     }
 
-    domain::recurring_charge::validate_charge_end(existing.valid_from, ending_valid_to)
-        .map_err(EndChargeError::Validation)?;
+    // `existing` was just found under this exact `(contract_id,
+    // workspace_id)` pair (via the query above), so — per the composite
+    // foreign key `lock_and_check_contract`'s own doc comment describes —
+    // `contract` looked up with that identical pair must be `Some` too;
+    // this could only be `None` if the two queries disagreed on
+    // `(contract_id, workspace_id)`, which they don't.
+    let (_, _, contract_starts_on) = contract
+        .expect("a recurring charge's contract always exists for the same (contract_id, workspace_id) pair the charge itself matched");
+
+    let mut errors = Vec::new();
+    if let Err(end_errors) =
+        domain::recurring_charge::validate_charge_end(existing.valid_from, ending_valid_to)
+    {
+        errors.extend(end_errors);
+    }
+    if let Err(period_errors) = domain::recurring_charge::validate_valid_to_is_period_end(
+        contract_starts_on,
+        ending_valid_to,
+    ) {
+        errors.extend(period_errors);
+    }
+    if !errors.is_empty() {
+        return Err(EndChargeError::Validation(errors));
+    }
 
     let updated = sqlx::query_as::<_, RecurringCharge>(&format!(
         "UPDATE recurring_charges SET valid_to = $1, updated_at = now()
@@ -498,10 +547,455 @@ pub async fn end(
     Ok(Some(updated))
 }
 
+// ---------------------------------------------------------------------
+// Edit/delete a not-yet-effective planned version — the narrow exception
+// to "never overwritten in place" (see `domain::recurring_charge`'s module
+// doc comment, "Update PR Y").
+// ---------------------------------------------------------------------
+
+/// The previous version of the same charge definition — the row whose
+/// `valid_to` is exactly the day before `version_valid_from`, if any.
+/// `None` means `version_valid_from` belongs to a definition's very first
+/// version. Locks the row `FOR UPDATE` since both [`edit_planned`] and
+/// [`delete_planned`] go on to modify it (re-bound the boundary, or reopen
+/// it entirely).
+async fn lock_previous_version(
+    tx: &mut sqlx::PgConnection,
+    contract_id: Uuid,
+    workspace_id: Uuid,
+    category: &str,
+    custom_label: Option<&str>,
+    version_valid_from: NaiveDate,
+) -> Result<Option<RecurringCharge>, sqlx::Error> {
+    let Some(previous_valid_to) = version_valid_from.pred_opt() else {
+        return Ok(None);
+    };
+    sqlx::query_as::<_, RecurringCharge>(&format!(
+        "SELECT {CHARGE_COLUMNS} FROM recurring_charges
+         WHERE contract_id = $1 AND workspace_id = $2 AND category = $3
+           AND custom_label IS NOT DISTINCT FROM $4 AND valid_to = $5
+         FOR UPDATE"
+    ))
+    .bind(contract_id)
+    .bind(workspace_id)
+    .bind(category)
+    .bind(custom_label)
+    .bind(previous_valid_to)
+    .fetch_optional(tx)
+    .await
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum EditPlannedChargeError {
+    #[error("charge is not the currently open version")]
+    InvalidTransition,
+    /// The version has already taken effect (its own `valid_from`, or the
+    /// submitted new `valid_from`, is today or earlier) — see
+    /// `domain::recurring_charge::validate_planned_edit`.
+    #[error("this version has already taken effect and can no longer be edited in place")]
+    AlreadyEffective,
+    #[error("one or more fields are invalid for this edit")]
+    Validation(Vec<FieldError>),
+    #[error("effective period conflicts with another version of the same charge")]
+    PeriodConflict,
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+}
+
+/// New amount/period for a not-yet-effective planned version — every other
+/// field (category, `custom_label`, currency, `dueDay`,
+/// `participatesInSettlement`) stays whatever it already was, since none of
+/// those are exposed for editing (see `PlannedChargeEditDialog` on the
+/// frontend).
+pub struct PlannedChargeEdit {
+    pub amount_minor: i64,
+    pub valid_from: NaiveDate,
+}
+
+/// Edits a charge definition's currently open version *in place*, but only
+/// when it hasn't started yet ([`domain::recurring_charge::validate_planned_edit`]
+/// on both the existing row's own `valid_from` and the submitted new one —
+/// the latter closes off using this path to backdate a version into being
+/// "already effective"). Unlike [`supersede`], no new row is inserted: the
+/// target row's own `amount_minor`/`valid_from` are updated directly.
+///
+/// If a previous version of the same definition exists (the common case —
+/// a charge that started at signing, then had a change scheduled), its own
+/// `valid_to` is re-bound to stay exactly adjacent to the edited
+/// `valid_from` (mirroring [`supersede`]'s own closing logic), so moving
+/// the scheduled date never opens a gap or an overlap. Because the
+/// `recurring_charges_no_overlapping_effective_period` exclusion
+/// constraint is checked per-statement (not deferred), the two `UPDATE`s
+/// run in whichever order can never transiently overlap: widen the
+/// previous version first when the new `valid_from` moves earlier, widen
+/// the target first when it moves later. With no previous version (this is
+/// a defintion's first-ever version), the new `valid_from` is instead
+/// bound below by the contract's own `startsOn`
+/// ([`domain::recurring_charge::validate_new_charge_starts_on_or_after_contract`]).
+///
+/// Also deletes every `monthly_obligations` row for this contract from the
+/// earliest affected month onward (the smaller of the old and new
+/// `valid_from`) — same reasoning as [`create`]/[`supersede`]'s doc
+/// comments: a future period may already have had obligations generated
+/// ahead of time using the terms this edit just changed.
+pub async fn edit_planned(
+    pool: &PgPool,
+    id: Uuid,
+    workspace_id: Uuid,
+    contract_id: Uuid,
+    edit: &PlannedChargeEdit,
+) -> Result<Option<RecurringCharge>, EditPlannedChargeError> {
+    let mut tx = pool.begin().await?;
+
+    let contract = lock_and_check_contract(&mut tx, contract_id, workspace_id).await?;
+
+    let existing = sqlx::query_as::<_, RecurringCharge>(&format!(
+        "SELECT {CHARGE_COLUMNS} FROM recurring_charges
+         WHERE id = $1 AND contract_id = $2 AND workspace_id = $3
+         FOR UPDATE"
+    ))
+    .bind(id)
+    .bind(contract_id)
+    .bind(workspace_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some(existing) = existing else {
+        return Ok(None);
+    };
+    if existing.valid_to.is_some() {
+        return Err(EditPlannedChargeError::InvalidTransition);
+    }
+
+    // See `end`'s identical comment: a recurring charge's contract always
+    // exists for the same `(contract_id, workspace_id)` pair the charge
+    // itself just matched.
+    let (_, _, contract_starts_on) = contract
+        .expect("a recurring charge's contract always exists for the same (contract_id, workspace_id) pair the charge itself matched");
+
+    let today = Utc::now().date_naive();
+    if domain::recurring_charge::validate_planned_edit(existing.valid_from, today).is_err()
+        || domain::recurring_charge::validate_planned_edit(edit.valid_from, today).is_err()
+    {
+        return Err(EditPlannedChargeError::AlreadyEffective);
+    }
+
+    let previous = lock_previous_version(
+        &mut tx,
+        contract_id,
+        workspace_id,
+        &existing.category,
+        existing.custom_label.as_deref(),
+        existing.valid_from,
+    )
+    .await?;
+
+    let mut errors = Vec::new();
+    if let Err(period_errors) = domain::recurring_charge::validate_valid_from_is_period_start(
+        contract_starts_on,
+        edit.valid_from,
+    ) {
+        errors.extend(period_errors);
+    }
+    match &previous {
+        Some(previous) => {
+            if let Err(lower_bound_errors) = domain::recurring_charge::validate_supersession(
+                previous.valid_from,
+                edit.valid_from,
+            ) {
+                errors.extend(lower_bound_errors);
+            }
+        }
+        None => {
+            if let Err(lower_bound_errors) =
+                domain::recurring_charge::validate_new_charge_starts_on_or_after_contract(
+                    contract_starts_on,
+                    edit.valid_from,
+                )
+            {
+                errors.extend(lower_bound_errors);
+            }
+        }
+    }
+    let new_terms = domain::recurring_charge::validate_new_recurring_charge_version(
+        domain::recurring_charge::NewRecurringChargeVersion {
+            amount_minor: edit.amount_minor,
+            currency_code: existing.currency_code.clone(),
+            valid_from: edit.valid_from,
+            valid_to: existing.valid_to,
+            due_day: existing.due_day,
+            participates_in_settlement: existing.participates_in_settlement,
+        },
+    );
+    let new_terms = match new_terms {
+        Ok(terms) => Some(terms),
+        Err(term_errors) => {
+            errors.extend(term_errors);
+            None
+        }
+    };
+    if !errors.is_empty() {
+        return Err(EditPlannedChargeError::Validation(errors));
+    }
+    let new_terms = new_terms.expect("validated above: errors is empty");
+
+    async fn apply_target_update(
+        tx: &mut sqlx::PgConnection,
+        id: Uuid,
+        contract_id: Uuid,
+        workspace_id: Uuid,
+        amount_minor: i64,
+        valid_from: NaiveDate,
+    ) -> Result<RecurringCharge, sqlx::Error> {
+        sqlx::query_as::<_, RecurringCharge>(&format!(
+            "UPDATE recurring_charges SET amount_minor = $1, valid_from = $2, updated_at = now()
+             WHERE id = $3 AND contract_id = $4 AND workspace_id = $5
+             RETURNING {CHARGE_COLUMNS}"
+        ))
+        .bind(amount_minor)
+        .bind(valid_from)
+        .bind(id)
+        .bind(contract_id)
+        .bind(workspace_id)
+        .fetch_one(tx)
+        .await
+    }
+
+    async fn apply_previous_boundary(
+        tx: &mut sqlx::PgConnection,
+        previous_id: Uuid,
+        contract_id: Uuid,
+        workspace_id: Uuid,
+        new_valid_to: NaiveDate,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE recurring_charges SET valid_to = $1, updated_at = now()
+             WHERE id = $2 AND contract_id = $3 AND workspace_id = $4",
+        )
+        .bind(new_valid_to)
+        .bind(previous_id)
+        .bind(contract_id)
+        .bind(workspace_id)
+        .execute(tx)
+        .await?;
+        Ok(())
+    }
+
+    let updated = if let Some(previous) = &previous {
+        // `new_terms.valid_from.pred_opt()` cannot be `None` here: it is
+        // strictly after `previous.valid_from` (checked above via
+        // `validate_supersession`), so it is at worst `NaiveDate::MIN + 1`.
+        let new_boundary = new_terms
+            .valid_from
+            .pred_opt()
+            .expect("valid_from is strictly after another real date, so pred_opt() is Some");
+        if new_terms.valid_from > existing.valid_from {
+            // Moving later: widen the target forward first (away from
+            // `previous`, which is still at its old, earlier boundary —
+            // no transient overlap), then widen `previous` to fill the gap.
+            let updated = apply_target_update(
+                &mut tx,
+                existing.id,
+                contract_id,
+                workspace_id,
+                new_terms.amount_minor,
+                new_terms.valid_from,
+            )
+            .await
+            .map_err(|err| {
+                if violates(&err, NO_OVERLAP_CONSTRAINT) {
+                    EditPlannedChargeError::PeriodConflict
+                } else {
+                    EditPlannedChargeError::Database(err)
+                }
+            })?;
+            apply_previous_boundary(
+                &mut tx,
+                previous.id,
+                contract_id,
+                workspace_id,
+                new_boundary,
+            )
+            .await?;
+            updated
+        } else {
+            // Moving earlier (or unchanged): shrink `previous` first — it
+            // only ever shrinks or stays put, so it can't overlap the
+            // target's still-old, later `valid_from` — then move the
+            // target itself.
+            apply_previous_boundary(
+                &mut tx,
+                previous.id,
+                contract_id,
+                workspace_id,
+                new_boundary,
+            )
+            .await?;
+            apply_target_update(
+                &mut tx,
+                existing.id,
+                contract_id,
+                workspace_id,
+                new_terms.amount_minor,
+                new_terms.valid_from,
+            )
+            .await
+            .map_err(|err| {
+                if violates(&err, NO_OVERLAP_CONSTRAINT) {
+                    EditPlannedChargeError::PeriodConflict
+                } else {
+                    EditPlannedChargeError::Database(err)
+                }
+            })?
+        }
+    } else {
+        apply_target_update(
+            &mut tx,
+            existing.id,
+            contract_id,
+            workspace_id,
+            new_terms.amount_minor,
+            new_terms.valid_from,
+        )
+        .await
+        .map_err(|err| {
+            if violates(&err, NO_OVERLAP_CONSTRAINT) {
+                EditPlannedChargeError::PeriodConflict
+            } else {
+                EditPlannedChargeError::Database(err)
+            }
+        })?
+    };
+
+    let earliest_affected = existing.valid_from.min(new_terms.valid_from);
+    sqlx::query(
+        "DELETE FROM monthly_obligations
+         WHERE contract_id = $1 AND workspace_id = $2
+           AND period_start >= date_trunc('month', $3::date)::date",
+    )
+    .bind(contract_id)
+    .bind(workspace_id)
+    .bind(earliest_affected)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(Some(updated))
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum DeletePlannedChargeError {
+    #[error("charge is not the currently open version")]
+    InvalidTransition,
+    #[error("this version has already taken effect and can no longer be removed")]
+    AlreadyEffective,
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+}
+
+/// Deletes a charge definition's currently open version outright, but only
+/// when it hasn't started yet (same `AlreadyEffective` check as
+/// [`edit_planned`]) — a version that was never the basis for any
+/// prediction leaves nothing worth keeping as history. If a previous
+/// version of the same definition exists, it is reopened (`valid_to =
+/// NULL`) so the definition keeps covering the tenancy continuously going
+/// forward, exactly as if the planned change had never been scheduled;
+/// deleted first, so reopening it to an unbounded range can never
+/// transiently overlap the row about to disappear. With no previous
+/// version, deleting the target simply leaves the definition with no
+/// versions at all — indistinguishable from a charge that was never
+/// created.
+///
+/// Also deletes every `monthly_obligations` row for this contract from the
+/// deleted version's own `valid_from` month onward, same reasoning as
+/// [`edit_planned`].
+pub async fn delete_planned(
+    pool: &PgPool,
+    id: Uuid,
+    workspace_id: Uuid,
+    contract_id: Uuid,
+) -> Result<Option<RecurringCharge>, DeletePlannedChargeError> {
+    let mut tx = pool.begin().await?;
+
+    // Locked only to serialize against a concurrent `generate_for_period`
+    // (the same contract-before-charge lock ordering `end` documents) —
+    // its own fields aren't needed here.
+    lock_and_check_contract(&mut tx, contract_id, workspace_id).await?;
+
+    let existing = sqlx::query_as::<_, RecurringCharge>(&format!(
+        "SELECT {CHARGE_COLUMNS} FROM recurring_charges
+         WHERE id = $1 AND contract_id = $2 AND workspace_id = $3
+         FOR UPDATE"
+    ))
+    .bind(id)
+    .bind(contract_id)
+    .bind(workspace_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some(existing) = existing else {
+        return Ok(None);
+    };
+    if existing.valid_to.is_some() {
+        return Err(DeletePlannedChargeError::InvalidTransition);
+    }
+
+    let today = Utc::now().date_naive();
+    if domain::recurring_charge::validate_planned_edit(existing.valid_from, today).is_err() {
+        return Err(DeletePlannedChargeError::AlreadyEffective);
+    }
+
+    let previous = lock_previous_version(
+        &mut tx,
+        contract_id,
+        workspace_id,
+        &existing.category,
+        existing.custom_label.as_deref(),
+        existing.valid_from,
+    )
+    .await?;
+
+    sqlx::query(
+        "DELETE FROM recurring_charges WHERE id = $1 AND contract_id = $2 AND workspace_id = $3",
+    )
+    .bind(existing.id)
+    .bind(contract_id)
+    .bind(workspace_id)
+    .execute(&mut *tx)
+    .await?;
+
+    if let Some(previous) = previous {
+        sqlx::query(
+            "UPDATE recurring_charges SET valid_to = NULL, updated_at = now()
+             WHERE id = $1 AND contract_id = $2 AND workspace_id = $3",
+        )
+        .bind(previous.id)
+        .bind(contract_id)
+        .bind(workspace_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    sqlx::query(
+        "DELETE FROM monthly_obligations
+         WHERE contract_id = $1 AND workspace_id = $2
+           AND period_start >= date_trunc('month', $3::date)::date",
+    )
+    .bind(contract_id)
+    .bind(workspace_id)
+    .bind(existing.valid_from)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(Some(existing))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_support::test_pool;
+    use chrono::Datelike;
     use domain::person::{validate_new_person, NewPerson};
     use domain::property::{validate_new_property, NewProperty};
     use domain::recurring_charge::{validate_new_recurring_charge, NewRecurringCharge};
@@ -516,6 +1010,25 @@ mod tests {
     }
 
     async fn create_contract(pool: &PgPool, workspace_id: Uuid) -> Uuid {
+        create_contract_starting_on(
+            pool,
+            workspace_id,
+            NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+        )
+        .await
+    }
+
+    /// Same as [`create_contract`], but with a caller-chosen `starts_on` —
+    /// needed by the `edit_planned`/`delete_planned` tests below, which
+    /// have to construct charges on both sides of *real* "today" (these
+    /// two functions read `Utc::now()` directly, unlike the rest of this
+    /// module) rather than the fixed, comfortably-future 2027-01-01 every
+    /// other test in this file uses.
+    async fn create_contract_starting_on(
+        pool: &PgPool,
+        workspace_id: Uuid,
+        starts_on: NaiveDate,
+    ) -> Uuid {
         let property = validate_new_property(NewProperty {
             name: format!("Prop {}", Uuid::new_v4()),
             street: "Testovaci".to_string(),
@@ -557,7 +1070,7 @@ mod tests {
         let contract = validate_new_rental_contract(NewRentalContract {
             unit_id,
             contract_number: None,
-            starts_on: NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+            starts_on,
             ends_on: None,
             monthly_rent_amount_minor: 1_450_000,
             currency_code: "CZK".to_string(),
@@ -759,6 +1272,58 @@ mod tests {
         assert!(errors
             .iter()
             .any(|e| e.field == "validFrom" && e.code == "before_contract_start"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn create_rejects_a_valid_from_that_is_not_a_period_start() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        // create_contract's contract always starts 2027-01-01 (a day-1
+        // anchor), so only the 1st of a month is a period start.
+        let contract_id = create_contract(&pool, workspace_id).await;
+
+        let charge = sample_charge(
+            contract_id,
+            "water",
+            None,
+            25_000,
+            NaiveDate::from_ymd_opt(2027, 3, 15).unwrap(),
+            None,
+        );
+
+        let result = create(&pool, workspace_id, &charge).await;
+        let Err(CreateChargeError::Validation(errors)) = result else {
+            panic!("expected a Validation error, got {result:?}");
+        };
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "validFrom" && e.code == "not_period_start"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn create_rejects_a_valid_to_that_is_not_a_period_end() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+
+        let charge = sample_charge(
+            contract_id,
+            "water",
+            None,
+            25_000,
+            NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+            Some(NaiveDate::from_ymd_opt(2027, 3, 10).unwrap()),
+        );
+
+        let result = create(&pool, workspace_id, &charge).await;
+        let Err(CreateChargeError::Validation(errors)) = result else {
+            panic!("expected a Validation error, got {result:?}");
+        };
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "validTo" && e.code == "not_period_end"));
     }
 
     /// `custom_label` matching for the overlap constraint is
@@ -1226,6 +1791,51 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn supersede_rejects_a_valid_from_that_is_not_a_period_start() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        // create_contract's contract always starts 2027-01-01 (a day-1
+        // anchor), so only the 1st of a month is a period start.
+        let contract_id = create_contract(&pool, workspace_id).await;
+
+        let original = create(
+            &pool,
+            workspace_id,
+            &sample_charge(
+                contract_id,
+                "water",
+                None,
+                25_000,
+                NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+
+        let new_terms = domain::recurring_charge::validate_new_recurring_charge_version(
+            domain::recurring_charge::NewRecurringChargeVersion {
+                amount_minor: 27_500,
+                currency_code: "CZK".to_string(),
+                valid_from: NaiveDate::from_ymd_opt(2027, 7, 15).unwrap(),
+                valid_to: None,
+                due_day: 15,
+                participates_in_settlement: true,
+            },
+        )
+        .unwrap();
+
+        let result = supersede(&pool, original.id, workspace_id, contract_id, &new_terms).await;
+        let Err(SupersedeChargeError::Validation(errors)) = result else {
+            panic!("expected a Validation error, got {result:?}");
+        };
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "validFrom" && e.code == "not_period_start"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
     async fn supersede_rejects_an_already_closed_version() {
         let pool = test_pool().await;
         let workspace_id = create_workspace(&pool).await;
@@ -1389,6 +1999,46 @@ mod tests {
         )
         .await;
         assert!(matches!(result, Err(EndChargeError::Validation(_))));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn end_rejects_a_valid_to_that_is_not_a_period_end() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        // create_contract's contract always starts 2027-01-01 (a day-1
+        // anchor), so only the last day of a month is a period end.
+        let contract_id = create_contract(&pool, workspace_id).await;
+
+        let original = create(
+            &pool,
+            workspace_id,
+            &sample_charge(
+                contract_id,
+                "internet",
+                None,
+                50_000,
+                NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+
+        let result = end(
+            &pool,
+            original.id,
+            workspace_id,
+            contract_id,
+            NaiveDate::from_ymd_opt(2027, 6, 10).unwrap(),
+        )
+        .await;
+        let Err(EndChargeError::Validation(errors)) = result else {
+            panic!("expected a Validation error, got {result:?}");
+        };
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "validTo" && e.code == "not_period_end"));
     }
 
     #[tokio::test]
@@ -1650,12 +2300,16 @@ mod tests {
         .await
         .unwrap();
 
+        // `end()` now requires `ending_valid_to` to be a period end (see
+        // `domain::recurring_charge::validate_valid_to_is_period_end`) — for
+        // this day-1-anchor contract that's the last day of a month, e.g.
+        // March 31, not March 10.
         end(
             &pool,
             charge.id,
             workspace_id,
             contract_id,
-            NaiveDate::from_ymd_opt(2027, 3, 10).unwrap(),
+            NaiveDate::from_ymd_opt(2027, 3, 31).unwrap(),
         )
         .await
         .unwrap();
@@ -1671,6 +2325,73 @@ mod tests {
         assert!(remaining
             .iter()
             .all(|o| o.period_start == NaiveDate::from_ymd_opt(2027, 2, 1).unwrap()));
+
+        let regenerated = crate::monthly_obligations::generate_for_period(
+            &pool,
+            contract_id,
+            workspace_id,
+            NaiveDate::from_ymd_opt(2027, 3, 1).unwrap(),
+        )
+        .await
+        .unwrap();
+        // The water charge covers all of March (valid_to = March 31, a
+        // period end), so unlike the pre-period-alignment version of this
+        // test, nothing is prorated here — see
+        // `end_regenerates_a_prorated_obligation_for_a_pre_existing_mid_period_end`
+        // below for that scenario, which can now only happen for data
+        // already misaligned before this rule existed.
+        assert_eq!(
+            regenerated.len(),
+            2,
+            "the full-month water charge plus the full-month rent fallback"
+        );
+        let water = regenerated
+            .iter()
+            .find(|o| o.recurring_charge_id == Some(charge.id))
+            .unwrap();
+        assert!(!water.is_prorated);
+        let fallback = regenerated
+            .iter()
+            .find(|o| o.recurring_charge_id.is_none())
+            .unwrap();
+        assert!(!fallback.is_prorated);
+    }
+
+    /// `end()` itself now rejects a non-period-aligned `ending_valid_to` (see
+    /// `domain::recurring_charge::validate_valid_to_is_period_end`) — but a
+    /// row already misaligned *before* that rule existed is deliberately
+    /// left alone (see `CLAUDE.md`'s "Billing periods" note: no migration,
+    /// no backfill), and `monthly_obligation`'s proration math must still
+    /// handle it correctly. Simulates exactly that via a direct `UPDATE`
+    /// that bypasses `end()` entirely — this is the mid-period scenario the
+    /// previous test exercised via `end()` itself before this rule existed.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn generate_for_period_prorates_a_pre_existing_mid_period_valid_to() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+        let charge = create(
+            &pool,
+            workspace_id,
+            &sample_charge(
+                contract_id,
+                "water",
+                None,
+                25_000,
+                NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+
+        sqlx::query("UPDATE recurring_charges SET valid_to = $1 WHERE id = $2")
+            .bind(NaiveDate::from_ymd_opt(2027, 3, 10).unwrap())
+            .bind(charge.id)
+            .execute(&pool)
+            .await
+            .unwrap();
 
         let regenerated = crate::monthly_obligations::generate_for_period(
             &pool,
@@ -1699,5 +2420,864 @@ mod tests {
             .find(|o| o.recurring_charge_id.is_none())
             .unwrap();
         assert!(!fallback.is_prorated);
+    }
+
+    // -----------------------------------------------------------------
+    // edit_planned / delete_planned
+    //
+    // Unlike every other function in this module, these two read *real*
+    // `Utc::now()` — so, unlike every other test above, these can't use a
+    // fixed, comfortably-future 2027-01-01 contract. `contract_starts_on`
+    // is instead anchored a few months before the real "today" (so a
+    // charge starting there is already effective), with day-of-month 1 so
+    // every period start is trivially "the 1st of some month" —
+    // `first_of_month_offset` below just walks forward/back by whole
+    // months from there.
+    // -----------------------------------------------------------------
+
+    fn first_of_month_offset(base: NaiveDate, months: i32) -> NaiveDate {
+        let total_months = base.year() * 12 + (base.month() as i32 - 1) + months;
+        let year = total_months.div_euclid(12);
+        let month = (total_months.rem_euclid(12) + 1) as u32;
+        NaiveDate::from_ymd_opt(year, month, 1).unwrap()
+    }
+
+    struct PlannedEditFixture {
+        contract_id: Uuid,
+        contract_starts_on: NaiveDate,
+        /// 1st of this month — always `<= today`, so a version starting
+        /// here already counts as effective.
+        this_period: NaiveDate,
+        /// 1st of next month — always `> today`, so a version starting
+        /// here hasn't started yet.
+        next_period: NaiveDate,
+        /// 1st of the month after that — also always `> today`, and
+        /// strictly after `next_period`.
+        following_period: NaiveDate,
+    }
+
+    async fn setup_planned_edit_fixture(pool: &PgPool, workspace_id: Uuid) -> PlannedEditFixture {
+        let today = Utc::now().date_naive();
+        let contract_starts_on = first_of_month_offset(today, -6);
+        let contract_id = create_contract_starting_on(pool, workspace_id, contract_starts_on).await;
+        PlannedEditFixture {
+            contract_id,
+            contract_starts_on,
+            this_period: first_of_month_offset(today, 0),
+            next_period: first_of_month_offset(today, 1),
+            following_period: first_of_month_offset(today, 2),
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn edit_planned_moves_the_period_and_rebinds_the_previous_versions_boundary() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let fixture = setup_planned_edit_fixture(&pool, workspace_id).await;
+
+        let original = create(
+            &pool,
+            workspace_id,
+            &sample_charge(
+                fixture.contract_id,
+                "water",
+                None,
+                25_000,
+                fixture.contract_starts_on,
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+
+        let scheduled_terms = domain::recurring_charge::validate_new_recurring_charge_version(
+            domain::recurring_charge::NewRecurringChargeVersion {
+                amount_minor: 30_000,
+                currency_code: "CZK".to_string(),
+                valid_from: fixture.next_period,
+                valid_to: None,
+                due_day: 15,
+                participates_in_settlement: true,
+            },
+        )
+        .unwrap();
+        let (_, scheduled) = supersede(
+            &pool,
+            original.id,
+            workspace_id,
+            fixture.contract_id,
+            &scheduled_terms,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        let edited = edit_planned(
+            &pool,
+            scheduled.id,
+            workspace_id,
+            fixture.contract_id,
+            &PlannedChargeEdit {
+                amount_minor: 32_000,
+                valid_from: fixture.following_period,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(edited.id, scheduled.id, "edited in place, not a new row");
+        assert_eq!(edited.amount_minor, 32_000);
+        assert_eq!(edited.valid_from, fixture.following_period);
+        assert!(edited.valid_to.is_none());
+
+        let listed = list_for_contract(&pool, fixture.contract_id, workspace_id)
+            .await
+            .unwrap();
+        assert_eq!(listed.len(), 2, "no new row was inserted");
+        let reopened_original = listed.iter().find(|c| c.id == original.id).unwrap();
+        assert_eq!(
+            reopened_original.valid_to,
+            Some(fixture.following_period.pred_opt().unwrap()),
+            "the previous version's boundary follows the edited valid_from"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn edit_planned_can_change_only_the_amount_and_leave_the_period_untouched() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let fixture = setup_planned_edit_fixture(&pool, workspace_id).await;
+
+        let original = create(
+            &pool,
+            workspace_id,
+            &sample_charge(
+                fixture.contract_id,
+                "water",
+                None,
+                25_000,
+                fixture.contract_starts_on,
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+        let scheduled_terms = domain::recurring_charge::validate_new_recurring_charge_version(
+            domain::recurring_charge::NewRecurringChargeVersion {
+                amount_minor: 30_000,
+                currency_code: "CZK".to_string(),
+                valid_from: fixture.next_period,
+                valid_to: None,
+                due_day: 15,
+                participates_in_settlement: true,
+            },
+        )
+        .unwrap();
+        let (_, scheduled) = supersede(
+            &pool,
+            original.id,
+            workspace_id,
+            fixture.contract_id,
+            &scheduled_terms,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        let edited = edit_planned(
+            &pool,
+            scheduled.id,
+            workspace_id,
+            fixture.contract_id,
+            &PlannedChargeEdit {
+                amount_minor: 31_000,
+                valid_from: fixture.next_period,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(edited.amount_minor, 31_000);
+        assert_eq!(edited.valid_from, fixture.next_period);
+
+        let listed = list_for_contract(&pool, fixture.contract_id, workspace_id)
+            .await
+            .unwrap();
+        let original_row = listed.iter().find(|c| c.id == original.id).unwrap();
+        assert_eq!(
+            original_row.valid_to,
+            Some(fixture.next_period.pred_opt().unwrap()),
+            "unchanged period means the previous version's boundary is untouched"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn edit_planned_rejects_a_valid_from_not_after_the_previous_version() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let fixture = setup_planned_edit_fixture(&pool, workspace_id).await;
+
+        let original = create(
+            &pool,
+            workspace_id,
+            &sample_charge(
+                fixture.contract_id,
+                "water",
+                None,
+                25_000,
+                fixture.contract_starts_on,
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+        // First supersession: still a "phantom" once the second one below
+        // replaces it before it ever starts.
+        let (_, phantom) = supersede(
+            &pool,
+            original.id,
+            workspace_id,
+            fixture.contract_id,
+            &domain::recurring_charge::validate_new_recurring_charge_version(
+                domain::recurring_charge::NewRecurringChargeVersion {
+                    amount_minor: 30_000,
+                    currency_code: "CZK".to_string(),
+                    valid_from: fixture.next_period,
+                    valid_to: None,
+                    due_day: 15,
+                    participates_in_settlement: true,
+                },
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let (_, current) = supersede(
+            &pool,
+            phantom.id,
+            workspace_id,
+            fixture.contract_id,
+            &domain::recurring_charge::validate_new_recurring_charge_version(
+                domain::recurring_charge::NewRecurringChargeVersion {
+                    amount_minor: 33_000,
+                    currency_code: "CZK".to_string(),
+                    valid_from: fixture.following_period,
+                    valid_to: None,
+                    due_day: 15,
+                    participates_in_settlement: true,
+                },
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        // Editing `current` back onto `phantom`'s own valid_from must be
+        // rejected — it would no longer stay strictly after it.
+        let result = edit_planned(
+            &pool,
+            current.id,
+            workspace_id,
+            fixture.contract_id,
+            &PlannedChargeEdit {
+                amount_minor: 34_000,
+                valid_from: fixture.next_period,
+            },
+        )
+        .await;
+        let Err(EditPlannedChargeError::Validation(errors)) = result else {
+            panic!("expected a Validation error, got {result:?}");
+        };
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "validFrom" && e.code == "not_after_current_version"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn edit_planned_rejects_a_version_that_has_already_become_effective() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let fixture = setup_planned_edit_fixture(&pool, workspace_id).await;
+
+        // Effective immediately (contract_starts_on is well before today).
+        let already_effective = create(
+            &pool,
+            workspace_id,
+            &sample_charge(
+                fixture.contract_id,
+                "water",
+                None,
+                25_000,
+                fixture.contract_starts_on,
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+
+        let result = edit_planned(
+            &pool,
+            already_effective.id,
+            workspace_id,
+            fixture.contract_id,
+            &PlannedChargeEdit {
+                amount_minor: 26_000,
+                valid_from: fixture.next_period,
+            },
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(EditPlannedChargeError::AlreadyEffective)
+        ));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn edit_planned_rejects_a_submitted_valid_from_that_is_not_in_the_future() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let fixture = setup_planned_edit_fixture(&pool, workspace_id).await;
+
+        let original = create(
+            &pool,
+            workspace_id,
+            &sample_charge(
+                fixture.contract_id,
+                "water",
+                None,
+                25_000,
+                fixture.contract_starts_on,
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+        let (_, scheduled) = supersede(
+            &pool,
+            original.id,
+            workspace_id,
+            fixture.contract_id,
+            &domain::recurring_charge::validate_new_recurring_charge_version(
+                domain::recurring_charge::NewRecurringChargeVersion {
+                    amount_minor: 30_000,
+                    currency_code: "CZK".to_string(),
+                    valid_from: fixture.next_period,
+                    valid_to: None,
+                    due_day: 15,
+                    participates_in_settlement: true,
+                },
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        // `this_period` (the 1st of the current month) is never in the
+        // future — attempting to move the scheduled change back onto (or
+        // before) it must be rejected the same way an already-effective
+        // *existing* row is, so this path can never backdate a version
+        // into being retroactively "already effective".
+        let result = edit_planned(
+            &pool,
+            scheduled.id,
+            workspace_id,
+            fixture.contract_id,
+            &PlannedChargeEdit {
+                amount_minor: 30_500,
+                valid_from: fixture.this_period,
+            },
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(EditPlannedChargeError::AlreadyEffective)
+        ));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn edit_planned_rejects_an_already_closed_version() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let fixture = setup_planned_edit_fixture(&pool, workspace_id).await;
+
+        let original = create(
+            &pool,
+            workspace_id,
+            &sample_charge(
+                fixture.contract_id,
+                "water",
+                None,
+                25_000,
+                fixture.contract_starts_on,
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+        supersede(
+            &pool,
+            original.id,
+            workspace_id,
+            fixture.contract_id,
+            &domain::recurring_charge::validate_new_recurring_charge_version(
+                domain::recurring_charge::NewRecurringChargeVersion {
+                    amount_minor: 30_000,
+                    currency_code: "CZK".to_string(),
+                    valid_from: fixture.next_period,
+                    valid_to: None,
+                    due_day: 15,
+                    participates_in_settlement: true,
+                },
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let result = edit_planned(
+            &pool,
+            original.id,
+            workspace_id,
+            fixture.contract_id,
+            &PlannedChargeEdit {
+                amount_minor: 26_000,
+                valid_from: fixture.following_period,
+            },
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(EditPlannedChargeError::InvalidTransition)
+        ));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn edit_planned_returns_none_for_a_charge_in_a_different_contract_or_workspace() {
+        let pool = test_pool().await;
+        let workspace_a = create_workspace(&pool).await;
+        let workspace_b = create_workspace(&pool).await;
+        let fixture = setup_planned_edit_fixture(&pool, workspace_a).await;
+        let other_contract_id = create_contract(&pool, workspace_a).await;
+
+        let scheduled = create(
+            &pool,
+            workspace_a,
+            &sample_charge(
+                fixture.contract_id,
+                "water",
+                None,
+                25_000,
+                fixture.next_period,
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+
+        let edit = PlannedChargeEdit {
+            amount_minor: 26_000,
+            valid_from: fixture.following_period,
+        };
+        assert!(
+            edit_planned(&pool, scheduled.id, workspace_a, other_contract_id, &edit)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            edit_planned(&pool, scheduled.id, workspace_b, fixture.contract_id, &edit)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn edit_planned_clears_obligations_from_the_earliest_affected_month_onward() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let fixture = setup_planned_edit_fixture(&pool, workspace_id).await;
+
+        let original = create(
+            &pool,
+            workspace_id,
+            &sample_charge(
+                fixture.contract_id,
+                "water",
+                None,
+                25_000,
+                fixture.contract_starts_on,
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+        let (_, scheduled) = supersede(
+            &pool,
+            original.id,
+            workspace_id,
+            fixture.contract_id,
+            &domain::recurring_charge::validate_new_recurring_charge_version(
+                domain::recurring_charge::NewRecurringChargeVersion {
+                    amount_minor: 30_000,
+                    currency_code: "CZK".to_string(),
+                    valid_from: fixture.next_period,
+                    valid_to: None,
+                    due_day: 15,
+                    participates_in_settlement: true,
+                },
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        crate::monthly_obligations::generate_for_period(
+            &pool,
+            fixture.contract_id,
+            workspace_id,
+            fixture.this_period,
+        )
+        .await
+        .unwrap();
+        crate::monthly_obligations::generate_for_period(
+            &pool,
+            fixture.contract_id,
+            workspace_id,
+            fixture.next_period,
+        )
+        .await
+        .unwrap();
+
+        edit_planned(
+            &pool,
+            scheduled.id,
+            workspace_id,
+            fixture.contract_id,
+            &PlannedChargeEdit {
+                amount_minor: 31_000,
+                valid_from: fixture.following_period,
+            },
+        )
+        .await
+        .unwrap();
+
+        let remaining =
+            crate::monthly_obligations::list_for_contract(&pool, fixture.contract_id, workspace_id)
+                .await
+                .unwrap();
+        assert!(
+            remaining
+                .iter()
+                .all(|o| o.period_start == fixture.this_period),
+            "only the period before the earliest affected month should survive"
+        );
+        assert!(!remaining.is_empty());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn delete_planned_reopens_the_previous_version() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let fixture = setup_planned_edit_fixture(&pool, workspace_id).await;
+
+        let original = create(
+            &pool,
+            workspace_id,
+            &sample_charge(
+                fixture.contract_id,
+                "water",
+                None,
+                25_000,
+                fixture.contract_starts_on,
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+        let (_, scheduled) = supersede(
+            &pool,
+            original.id,
+            workspace_id,
+            fixture.contract_id,
+            &domain::recurring_charge::validate_new_recurring_charge_version(
+                domain::recurring_charge::NewRecurringChargeVersion {
+                    amount_minor: 30_000,
+                    currency_code: "CZK".to_string(),
+                    valid_from: fixture.next_period,
+                    valid_to: None,
+                    due_day: 15,
+                    participates_in_settlement: true,
+                },
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        let deleted = delete_planned(&pool, scheduled.id, workspace_id, fixture.contract_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(deleted.id, scheduled.id);
+
+        let listed = list_for_contract(&pool, fixture.contract_id, workspace_id)
+            .await
+            .unwrap();
+        assert_eq!(
+            listed.len(),
+            1,
+            "the cancelled planned change leaves no trace"
+        );
+        assert_eq!(listed[0].id, original.id);
+        assert!(
+            listed[0].valid_to.is_none(),
+            "the previous version is reopened, exactly as if the change had never been scheduled"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn delete_planned_of_the_only_version_removes_it_entirely() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let fixture = setup_planned_edit_fixture(&pool, workspace_id).await;
+
+        let scheduled = create(
+            &pool,
+            workspace_id,
+            &sample_charge(
+                fixture.contract_id,
+                "water",
+                None,
+                25_000,
+                fixture.next_period,
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+
+        delete_planned(&pool, scheduled.id, workspace_id, fixture.contract_id)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let listed = list_for_contract(&pool, fixture.contract_id, workspace_id)
+            .await
+            .unwrap();
+        assert!(listed.is_empty());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn delete_planned_rejects_a_version_that_has_already_become_effective() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let fixture = setup_planned_edit_fixture(&pool, workspace_id).await;
+
+        let already_effective = create(
+            &pool,
+            workspace_id,
+            &sample_charge(
+                fixture.contract_id,
+                "water",
+                None,
+                25_000,
+                fixture.contract_starts_on,
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+
+        let result = delete_planned(
+            &pool,
+            already_effective.id,
+            workspace_id,
+            fixture.contract_id,
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(DeletePlannedChargeError::AlreadyEffective)
+        ));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn delete_planned_rejects_an_already_closed_version() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let fixture = setup_planned_edit_fixture(&pool, workspace_id).await;
+
+        let original = create(
+            &pool,
+            workspace_id,
+            &sample_charge(
+                fixture.contract_id,
+                "water",
+                None,
+                25_000,
+                fixture.contract_starts_on,
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+        supersede(
+            &pool,
+            original.id,
+            workspace_id,
+            fixture.contract_id,
+            &domain::recurring_charge::validate_new_recurring_charge_version(
+                domain::recurring_charge::NewRecurringChargeVersion {
+                    amount_minor: 30_000,
+                    currency_code: "CZK".to_string(),
+                    valid_from: fixture.next_period,
+                    valid_to: None,
+                    due_day: 15,
+                    participates_in_settlement: true,
+                },
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let result = delete_planned(&pool, original.id, workspace_id, fixture.contract_id).await;
+        assert!(matches!(
+            result,
+            Err(DeletePlannedChargeError::InvalidTransition)
+        ));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn delete_planned_returns_none_for_a_charge_in_a_different_contract_or_workspace() {
+        let pool = test_pool().await;
+        let workspace_a = create_workspace(&pool).await;
+        let workspace_b = create_workspace(&pool).await;
+        let fixture = setup_planned_edit_fixture(&pool, workspace_a).await;
+        let other_contract_id = create_contract(&pool, workspace_a).await;
+
+        let scheduled = create(
+            &pool,
+            workspace_a,
+            &sample_charge(
+                fixture.contract_id,
+                "water",
+                None,
+                25_000,
+                fixture.next_period,
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+
+        assert!(
+            delete_planned(&pool, scheduled.id, workspace_a, other_contract_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            delete_planned(&pool, scheduled.id, workspace_b, fixture.contract_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn delete_planned_clears_obligations_from_the_deleted_versions_valid_from_month_onward() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let fixture = setup_planned_edit_fixture(&pool, workspace_id).await;
+
+        let original = create(
+            &pool,
+            workspace_id,
+            &sample_charge(
+                fixture.contract_id,
+                "water",
+                None,
+                25_000,
+                fixture.contract_starts_on,
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+        let (_, scheduled) = supersede(
+            &pool,
+            original.id,
+            workspace_id,
+            fixture.contract_id,
+            &domain::recurring_charge::validate_new_recurring_charge_version(
+                domain::recurring_charge::NewRecurringChargeVersion {
+                    amount_minor: 30_000,
+                    currency_code: "CZK".to_string(),
+                    valid_from: fixture.next_period,
+                    valid_to: None,
+                    due_day: 15,
+                    participates_in_settlement: true,
+                },
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        crate::monthly_obligations::generate_for_period(
+            &pool,
+            fixture.contract_id,
+            workspace_id,
+            fixture.this_period,
+        )
+        .await
+        .unwrap();
+        crate::monthly_obligations::generate_for_period(
+            &pool,
+            fixture.contract_id,
+            workspace_id,
+            fixture.next_period,
+        )
+        .await
+        .unwrap();
+
+        delete_planned(&pool, scheduled.id, workspace_id, fixture.contract_id)
+            .await
+            .unwrap();
+
+        let remaining =
+            crate::monthly_obligations::list_for_contract(&pool, fixture.contract_id, workspace_id)
+                .await
+                .unwrap();
+        assert!(
+            remaining
+                .iter()
+                .all(|o| o.period_start == fixture.this_period),
+            "only the period before the deleted version's own valid_from should survive"
+        );
+        assert!(!remaining.is_empty());
     }
 }

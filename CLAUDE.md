@@ -73,7 +73,12 @@ initial implementation:
   Contract → Unit, not a foreign key on the unit itself — this stays
   true now that `Person` and `RentalContract` have landed (Phase 1b). A
   unit's "current tenant" is always derived by querying active
-  contracts, never stored on the unit.
+  contracts, never stored on the unit. `GET /properties/:id` is the first
+  concrete implementation of this: `db::rental_contracts::
+  list_current_tenants_for_units` derives each unit's current tenant the
+  same way `list_current_units_for_persons` derives occupancy, and
+  `properties::routes::build_property_detail` merges the result into each
+  `UnitSummary.currentTenant` — never persisted on `units`.
 - Every property and unit query must constrain the authenticated
   workspace ID explicitly in the SQL (never `WHERE id = $1` alone).
   Cross-workspace access must return 404, never 403 — matching the
@@ -121,6 +126,104 @@ initial implementation:
 - Archiving a person never touches its rental-contract history —
   archiving only removes it from the active new-contract selector, the
   same "archived, never deleted" rule as properties/units.
+- **Once confirmed (signed), a contract cannot be edited at all — there is
+  no `PATCH /rental-contracts/:contract_id` route, full stop.** A signed
+  contract is a document; any change to what was agreed must go through a
+  future amendment (dodatek), not a silent rewrite of the original. This
+  is deliberately not scoped down to "only the locked fields" — the
+  landlord asked for the entire edit capability removed, including
+  `contractNumber`/`startsOn`/`requiredDepositAmountMinor`/`note`, which
+  an earlier version of this rule still allowed as "metadata". There is
+  no `ContractEditPage`/`ContractTermsForm` anywhere in this codebase
+  anymore, and no `ContractInput`-shaped edit DTO on the Rust side — do
+  not resurrect a narrower version of either. (The frontend's own
+  `ContractInput`/`CreateContractRequest` types in
+  `frontend/src/api/rentalContracts.ts` still exist, but only for
+  *creating* a contract — a fundamentally different, still-supported
+  operation from editing an already-signed one.) A landlord who needs to
+  fix a typo in one of those fields
+  before a contract is actually signed will get a dedicated editor once a
+  "not yet signed" contract status exists — planned for a future
+  Dokumenty-tab contract editor (`ContractDocumentsTab`, currently a
+  placeholder) — not a return of this endpoint, which only ever served
+  already-signed contracts. `monthlyRentAmountMinor`/`endsOn`/
+  `paymentDueDay` specifically get their own narrower story below, since
+  those need to be *proposable* even on an already-signed contract (an
+  amendment starts from a real, signed document); `currencyCode` has no
+  editing story at all now that `update` is gone.
+  - **None of the three fields has an existing versioning mechanism that
+    already covers this**, so each gets a narrow, single-slot **pending
+    change** directly on the contract row
+    (`pending_ends_on_is_set`/`pending_ends_on`/
+    `pending_ends_on_proposed_at`; `pending_payment_due_day`/
+    `pending_payment_due_day_proposed_at` using `pending_payment_due_day
+    IS NOT NULL` as its own presence signal; and
+    `pending_monthly_rent_amount_minor`/
+    `pending_monthly_rent_amount_minor_proposed_at` the same way) — not a
+    history/list table: a contract only ever has one live proposal per
+    field at a time. There is deliberately no `note`/reason column on any
+    of the three — an earlier version of this feature required one, but
+    the landlord found typing a reason just to propose a change to be
+    unwanted friction, so the columns were dropped outright rather than
+    left as an always-empty field (CLAUDE.md's own "no speculative
+    fields" rule applies just as much to a field nobody will ever fill in
+    as to one that was never built). Proposing a new value replaces
+    whatever was already pending, via `db::rental_contracts::
+    propose_ends_on_change`/`propose_payment_due_day_change`/
+    `propose_monthly_rent_amount_change` (each behind
+    `domain::rental_contract::validate_proposed_ends_on_change`/
+    `validate_proposed_payment_due_day_change`/
+    `validate_proposed_monthly_rent_amount_change`, rejecting a value
+    identical to the contract's current one — a proposal that changes
+    nothing is meaningless) — exposed as `POST`/`DELETE
+    /rental-contracts/:contract_id/pending-ends-on-change`,
+    `.../pending-payment-due-day-change`, and
+    `.../pending-monthly-rent-amount-change`. Only a `confirmed` contract
+    can have a pending change proposed or cancelled
+    (`ProposeTermChangeError`/`CancelTermChangeError::InvalidTransition`
+    otherwise) — a cancelled/terminated contract is closed history and
+    can never receive one, the same status check every other financial
+    mutation on a contract (charges, adjustments, deposit transactions)
+    already makes.
+  - **The rent pending change is deliberately independent of the
+    `rent`-category recurring charge** (see "Recurring charges" below),
+    which remains the sole mechanism actually pricing what's billed —
+    already versioned, already shows up in the Poplatky tab's "Historie
+    změn" with its own planned-edit/cancel support, and unaffected by
+    this mechanism in any way. `pending_monthly_rent_amount_minor` only
+    ever records a landlord's declared intent for the next amendment,
+    exactly like the other two fields, and never feeds into billing on
+    its own — changing what's actually charged going forward still goes
+    exclusively through "Změnit" on the `rent` charge row in Poplatky.
+  - **Unlike a recurring charge's planned-edit, nothing here is
+    date-gated or auto-applies.** A proposal isn't real — it never
+    touches the contract's own `starts_on`/`ends_on`/`payment_due_day`/
+    `monthly_rent_amount_minor` columns, and `monthly_obligations` (which
+    reads the real values) is completely unaffected by one existing. It
+    just sits there, editable or cancelable indefinitely **while the
+    contract stays `confirmed`**, until a **future, not-yet-built PR**
+    implements generating an amendment from the pending rent-charge
+    version(s) plus these three pending changes — that PR is explicitly
+    out of scope here; this slice only tracks and displays the proposals
+    and blocks the direct-edit bypass. `db::rental_contracts::cancel`/
+    `terminate` both clear all three pending slots in the same update as
+    their own status change — proposing or cancelling a pending change is
+    only ever allowed on a `confirmed` contract, so without this a
+    proposal against a since-cancelled/terminated contract would be
+    stranded forever with no way to dismiss it, the same "closed history
+    can't still owe/hold something live" rule already applied to
+    obligations and adjustments below.
+  - The Přehled tab's "Podmínky smlouvy" card
+    (`ContractTermsCard.tsx`) is where a pending change lives in the UI —
+    the card has no other editing affordance at all now (see above): the
+    "Doba nájmu"/"Smluvní měsíční nájemné"/"Den splatnosti" rows each show
+    an amber preview (mirroring `ChargesSummaryCard`'s own "scheduled
+    change" treatment) with the proposed value, plus "Upravit"/"Zrušit"
+    text links; with nothing pending, a plain "Navrhnout změnu" link opens
+    the matching dialog (`ProposeEndsOnChangeDialog.tsx`/
+    `ProposeMonthlyRentAmountChangeDialog.tsx`/
+    `ProposePaymentDueDayChangeDialog.tsx`) to propose one. These actions
+    only show for a `confirmed` contract.
 - Out of scope for this slice, do not build speculatively: rent
   prescriptions/indexation, service advances, tracking whether a deposit
   was actually received or returned, contract PDFs/amendments/
@@ -210,18 +313,111 @@ just its initial implementation:
   itself already on or after the contract's `startsOn`). The *upper*
   bound (the contract's `endsOn`/`terminatedOn`) is deliberately left
   unbounded for now — see `.agents/roadmap.md`'s PR 2.4.
+- **Billing periods: a charge's rate never changes partway through a
+  period.** A billing period is one calendar month, starting on the same
+  day-of-month as the contract's own `starts_on` (clamped to a shorter
+  month's last day, exactly the same clamping
+  `monthly_obligation::clamp_due_day` already does for `due_day`, just
+  anchored to the contract's start day instead —
+  `domain::recurring_charge::period_start_in_month`/`is_period_start`).
+  Every new write enforces this: `valid_from` must be a period start
+  (`validate_valid_from_is_period_start`) and `valid_to`, when set, must be
+  a period end — the day before the next period's start
+  (`validate_valid_to_is_period_end`) — checked on `create` (both fields),
+  `supersede` (both, on the new version), and `end` (`ending_valid_to`
+  only). **Existing rows written before this rule existed are deliberately
+  left as-is** — no migration, no backfill; the UI just displays whatever
+  date they actually have. The frontend mirrors this in
+  `lib/billingPeriods.ts` (`isPeriodStart`/`periodEndFor`/
+  `periodStartContaining`/`nextPeriodStart`/`periodStartsFrom`) — kept in
+  sync with the domain functions if either changes — and the create/
+  supersede/end dialogs offer a `<select>` of period options instead of a
+  free date, so a user cannot even attempt a misaligned date through the
+  UI (the equivalent server-side rejection codes, `not_period_start`/
+  `not_period_end`, exist as defense-in-depth for any other path).
 - The contract-level charge management UI
-  (`frontend/src/components/recurringCharges/`, wired into
-  `ContractDetailPage`) never shows a currency field on the create/edit
-  forms — a charge's currency is always the contract's own
-  (`validate_charge_currency_matches_contract` leaves no other valid
-  choice), so the frontend sends it automatically instead of asking the
-  user to pick a value that could only ever be wrong. Its "currently
-  effective" total (split into fixed vs settleable, by
-  `participatesInSettlement`) is computed client-side with
-  `lib/date.ts`'s `isEffectiveOnDate`, the frontend mirror of
-  `domain::recurring_charge::is_effective_on` — keep the two in sync if
-  either changes.
+  (`frontend/src/components/recurringCharges/`, wired into the Poplatky tab
+  as `ContractChargesTab`/`RecurringChargesSection`, and summarized
+  read-only on the Přehled tab as `ChargesSummaryCard`) never shows a
+  currency field on the create/edit forms — a charge's currency is always
+  the contract's own (`validate_charge_currency_matches_contract` leaves no
+  other valid choice), so the frontend sends it automatically instead of
+  asking the user to pick a value that could only ever be wrong. The
+  Poplatky tab's own current-charges table shows one row per charge
+  definition that has a version genuinely effective *today*
+  (`RecurringChargesSection.tsx` filters `chargeCategoryOptions.ts`'s
+  `groupChargesByDefinition` groups directly via `lib/date.ts`'s
+  `isEffectiveOnDate`, the frontend mirror of
+  `domain::recurring_charge::is_effective_on`) with plain text-link
+  actions — a fully-ended definition with no successor, a brand-new
+  definition that hasn't started yet, and a definition whose only change
+  is still scheduled all stay out of this table entirely until their own
+  `validFrom` actually arrives, even though "Změnit"/"Ukončit" on an
+  already-listed row still act on the definition's currently *open*
+  version regardless of its own date (unchanged — those actions must
+  target the row the backend's `/supersede`/`/end` would actually affect).
+  A single merged **"Historie změn" change log** (`lib/chargeChangeLog.ts`'s
+  `buildChargeChangeLog`) replaces what used to be a per-charge "Zobrazit
+  historii" disclosure — one entry per billing period in which *any*
+  charge changed, newest first, the oldest always being the contract's own
+  "Zahájení nájmu", split at a "Dnes …" divider into planned (not yet
+  effective) and already-effective halves (see the planned-edit exception
+  below) — this is where a not-yet-effective charge's own existence is
+  still visible, even though it no longer gets a row in the table above.
+  A log entry's own total, and the Poplatky tab's own header caption
+  ("Platné od …") and table footer, are all computed strictly as of a
+  given date (`chargeChangeLog.ts`'s `computeChargeTotalMinorOnDate`) — so
+  they can never disagree with each other or with what the table itself
+  lists. This is deliberately **not** the same function as
+  `lib/chargeTotals.ts`'s `computeCurrentChargeTotals`, which always
+  prefers a definition's *open* version regardless of the probed date —
+  still used, on purpose, by the contract header banner and
+  `ChargesSummaryCard` on the Přehled tab, both of which intentionally
+  preview a scheduled-but-not-yet-effective replacement ahead of time
+  (`ChargesSummaryCard`'s own amber "od <date>" row) rather than waiting
+  for it to take effect like the Poplatky tab now does — reusing the
+  Poplatky tab's strict "today" semantics there would hide a change the
+  landlord already knows is coming. The "Historie změn" heading sits
+  outside its own bordered table, exactly like "Poplatky" sits outside
+  the current-charges table above it — never inside a shared box with
+  it — and that table has its own column-header row (Datum/Změna/Celkem),
+  matching "Aktuální poplatky"'s header row treatment; each log entry is
+  `role="row"`/`role="cell"` accordingly, not `role="listitem"`.
+- **A narrow, explicit exception to "a version is never overwritten in
+  place" (see above)**: a version whose `valid_from` is still in the future
+  has never been the basis for any predicted obligation or settlement, so
+  it may be edited in place or deleted outright instead of only ever
+  superseded — `domain::recurring_charge::validate_planned_edit`,
+  `db::recurring_charges::edit_planned`/`delete_planned`, and
+  `PATCH`/`DELETE .../recurring-charges/:charge_id` (this codebase's first
+  real `DELETE` route — every other "removal" elsewhere is an
+  archive/end-style `POST`, deliberately, since those target rows *were*
+  real history; a never-effective planned version has none to preserve).
+  This only ever applies to a charge definition's *currently open* version
+  (`valid_to IS NULL`) that also hasn't started yet (`valid_from > today`,
+  checked under the row's lock against *both* the existing row's own
+  `valid_from` and the submitted new one, closing the race where it became
+  effective while the edit dialog was open, and the path that would
+  otherwise let a caller backdate a version into being retroactively
+  "already effective"). A version that has already become effective
+  remains supersede-only, forever — the ordinary rule, unchanged. If an
+  earlier version of the same definition exists, editing re-binds its
+  `valid_to` to stay exactly adjacent to the edited `valid_from` (mirroring
+  `supersede`'s own closing logic — the two `UPDATE`s run in whichever
+  order can never transiently overlap under the exclusion constraint, which
+  is not deferred), and deleting reopens it (`valid_to = NULL`) so
+  cancelling a planned change reverts to exactly what was already running,
+  never leaving a gap or a permanent "phantom" log entry for something that
+  never actually took effect. The Poplatky tab's "Historie změn" log splits
+  at a "Dnes …" divider into planned changes (above, `StatusBadge`
+  "Naplánováno", with "Upravit"/"Zrušit" actions) and already-effective
+  ones (below, unchanged, no actions) — only a log entry backed by the
+  currently open version gets those actions; a closed-but-still-future
+  "phantom" row from an old `Změnit`-only chain (still possible, since
+  `Změnit`/`Ukončit` are otherwise unchanged) shows with no actions, the
+  same as any other historical entry. `PlannedChargeEditDialog.tsx`
+  (`?editVersion=<id>` on the contract detail route) is the dialog this
+  drives.
 ## Monthly obligations
 
 The fourth tenant-management domain slice (`.agents/roadmap.md`'s Phase
@@ -256,18 +452,22 @@ its initial implementation:
   those rows again — `db::rental_contracts::cancel` deletes them in the
   same transaction as the status change, so a cancelled contract's
   tenancy (which never started) can never still appear to owe one.
-- **Terminating or editing a contract clears the obligations its old
-  terms computed** — generation is on-demand only (no scheduled job
-  refreshes a row when the terms it was computed from change), so
-  something has to invalidate a now-wrong row instead. `terminate`
-  deletes every obligation from the termination month onward (the
-  termination month itself needs re-proration to the shorter window;
-  every later month is now entirely outside it); `update` deletes all of
-  a contract's obligations whenever it changes a field
-  `domain::monthly_obligation` actually reads (`startsOn`, `endsOn`,
-  `monthlyRentAmountMinor`, `currencyCode`, `paymentDueDay`) — a
-  metadata-only edit (note, contract number, deposit) leaves them alone.
-  Both run in the same transaction as the status/field change.
+- **Terminating a contract clears the obligations its old terms
+  computed** — generation is on-demand only (no scheduled job refreshes a
+  row when the terms it was computed from change), so something has to
+  invalidate a now-wrong row instead. `terminate` deletes every
+  obligation from the termination month onward (the termination month
+  itself needs re-proration to the shorter window; every later month is
+  now entirely outside it), in the same transaction as the status
+  change. There is no `update` to worry about here anymore — a confirmed
+  contract can no longer be edited at all (see "People and rental
+  contracts" above), so none of the five fields
+  `domain::monthly_obligation` reads (`startsOn`, `endsOn`,
+  `monthlyRentAmountMinor`, `currencyCode`, `paymentDueDay`) can change
+  outside of `terminate` itself, or of a `rent`-category recurring
+  charge/pending-change proposal, neither of which touches these
+  obligation-invalidation rules (a proposal isn't real yet; a recurring
+  charge has its own, separate invalidation rule below).
 - **Creating, superseding, or ending a recurring charge clears the
   obligations its old coverage computed, from the earliest affected month
   onward** — the same rule as the previous bullet, since a charge's own
@@ -350,16 +550,33 @@ its initial implementation:
   monthly-obligation machinery: it is never priced, prorated, or
   generated, and never feeds into `monthly_obligations` rows.
 - **Deliberately simpler than the security-deposit ledger: there is no
-  reversal or correction kind, ever.** An adjustment is immutable,
-  append-only history — there is no `PATCH`/`DELETE` route on
-  `/rental-contracts/:contract_id/adjustments`, only `POST`/`GET`. A
-  mistake is corrected by recording a new, opposite adjustment with a
-  reason explaining the correction, not a dedicated reversal action tied
-  back to the original row. Do not add a reversal/correction kind later
-  without a concrete requirement that actually needs one — the deposit
-  ledger's reversal machinery solves a problem (an auditable link back to
-  a specific voided transaction, held-balance recalculation) an
-  adjustment does not have.
+  reversal or correction kind, ever.** An *already-effective* adjustment
+  is immutable, append-only history. A mistake against one is corrected
+  by recording a new, opposite adjustment with a reason explaining the
+  correction, not a dedicated reversal action tied back to the original
+  row. Do not add a reversal/correction kind later without a concrete
+  requirement that actually needs one — the deposit ledger's reversal
+  machinery solves a problem (an auditable link back to a specific voided
+  transaction, held-balance recalculation) an adjustment does not have.
+- **Narrow exception: a not-yet-effective adjustment (`effectiveOn` still
+  in the future) can be edited in place or removed outright** — the exact
+  same shape as the recurring-charge planned-edit exception below, just
+  simpler: an adjustment has no supersession chain or "open version"
+  concept to preserve, so *every* field (kind, amount, `effectiveOn`,
+  reason) is editable, and there is no previous version to reopen on
+  delete. `domain::adjustment::validate_planned_edit` rejects
+  `effectiveOn <= today` — checked against both the existing row's own
+  date and (on edit) the submitted new one, closing the same
+  "became-effective-while-the-dialog-was-open" race the charge version's
+  check closes. `db::adjustments::edit_planned`/`delete_planned` lock the
+  contract `FOR SHARE` then the target row `FOR UPDATE`, mirroring
+  `create`'s own lock discipline; `PATCH`/`DELETE
+  /rental-contracts/:contract_id/adjustments/:adjustment_id` are the
+  corresponding routes, returning `ApiError::AdjustmentAlreadyEffective`
+  (409) on the race and `ApiError::AdjustmentNotFound` (404) for a
+  missing/cross-workspace/cross-contract id. Once `effectiveOn` is today
+  or in the past, the adjustment is permanent history again, with no
+  further exception.
 - **A `reason` is always required**, unlike `DepositTransactionKind`'s
   reason (only required for a subset of kinds) — "auditable" for a
   one-off adjustment means every one explains itself, with no exception.
@@ -402,26 +619,61 @@ its initial implementation:
   for the tenancy's final days is still meaningful to record shortly
   after it ends, and an adjustment is never priced against a coverage
   window that an unbounded upper end could cause to double-count or omit
-  days from.
-- **"Expected totals by month" and "as of a selected date" are computed
-  entirely client-side** (`frontend/src/lib/obligationTotals.ts`'s
-  `computeMonthlyTotals`/`computeTotalAsOfDate`), combining the
-  monthly-obligations list (PR 2.4) and the adjustments list (PR 2.5)
-  the contract detail page already fetches — there is no backend
-  aggregation endpoint, and none should be added for this without a
-  concrete need this client-side computation can't meet. This follows
-  `.agents/architecture.md`'s "small system, boring architecture"
-  principle: a sum over two already-small, already-fetched lists doesn't
-  justify a new API surface. A "by month" row's total combines every
-  generated obligation for that `periodStart` with every adjustment whose
-  `effectiveOn` falls in that calendar month (a debit adds, a credit
-  subtracts); an "as of date" total instead counts every obligation whose
-  `dueOn` and every adjustment whose `effectiveOn` falls on or before the
-  chosen date. A month nobody has generated obligations for yet
-  contributes nothing to either — this reflects what has actually been
-  computed, not a promise about what a contract will eventually owe (the
-  same on-demand-only philosophy `domain::monthly_obligation` itself
-  follows).
+  days from. The create form's own "Datum účinnosti" field is a period
+  `<select>` (`CreateAdjustmentDialog.tsx`, `lib/billingPeriods.ts`),
+  matching the recurring-charge dialogs' own widget for UI consistency —
+  this is **not** a new domain rule: an adjustment's `effectiveOn` has no
+  period-alignment requirement of its own, so every option offered is
+  already legal on its own terms, just conveniently pre-aligned to a
+  billing-period boundary instead of a free date picker. Unlike the
+  charge dialogs (which only ever offer periods forward from today), this
+  one also looks a few periods into the past (`previousPeriodStart`,
+  `EFFECTIVE_ON_LOOKBACK_PERIODS`) — the most common one-off adjustment
+  (e.g. a late-payment penalty) is for something that already happened,
+  not something being scheduled ahead.
+- **The "expected totals by month"/"as of a selected date" UI (once built
+  in PR 2.5 as `ObligationTimelineSection`, combining the monthly-
+  obligations list with the adjustments list into a client-side rollup)
+  was removed** in the contract-detail redesign (`.agents/roadmap.md`) at
+  the landlord's explicit direction: a manual "Vygenerovat" action for
+  something that should just happen on its own read as broken UX, and
+  there is no real automatic/background replacement yet. The Poplatky
+  tab's own current-charges table footer is still the only "celkem
+  měsíčně" figure — nothing combines it with adjustments into a projected
+  monthly figure right now (see the next bullet for why adjustments stay
+  out of that total on purpose). `domain::monthly_obligation` and its
+  `POST .../obligations/generate` endpoint are unchanged and still
+  on-demand-only (no scheduled job); they simply have no frontend caller
+  at the moment. Do not resurrect the old manual-generate button as the
+  fix for this gap — a real solution needs actual automatic generation
+  (e.g. triggered by a payment being recorded, once Phase 3 exists), not
+  a friendlier button.
+- **There is no standalone adjustments list/section anymore.** The
+  landlord asked for one-off adjustments to live *inside* "Historie
+  změn" the same way a recurring-charge change does, so
+  `AdjustmentsSection.tsx`/its own "Jednorázové úpravy" heading were
+  deleted outright — `RecurringChargesSection.tsx` now fetches
+  adjustments itself and folds them into the same merged log
+  (`lib/chargeChangeLog.ts`'s `buildChargeChangeLog(contract, charges,
+  adjustments)`), with its own "Přidat úpravu" button next to the
+  "Historie změn" heading (mirroring "Přidat poplatek" next to
+  "Poplatky"). Each adjustment gets its own `ChargeChangeLogAdjustment`
+  line, dated to its `effectiveOn`, sharing an entry with any charge
+  changes on the same date — but its signed amount is **never** folded
+  into that entry's `totalMinor` (the strict, per-date recurring total):
+  an adjustment is a one-time event, and blending it into "celkem" would
+  make it look like a permanent change to the ongoing monthly total,
+  which it isn't. An adjustment dated exactly on the contract's own
+  `startsOn` is folded into the inception entry's own `changes` array
+  instead of getting a second, duplicate entry at the same date. A
+  planned (not-yet-effective) adjustment's line gets the same
+  "Naplánováno" badge and Upravit/Zrušit actions a planned charge change
+  gets, wired to the narrow planned-edit exception above
+  (`PlannedAdjustmentEditDialog.tsx`, reusing `CreateAdjustmentDialog`'s
+  own period-`<select>`/lookback logic via the shared
+  `lib/adjustmentEffectiveOnOptions.ts`) — once effective, the line
+  renders exactly like an already-effective charge change: muted, no
+  actions.
 - Out of scope for this slice, do not build speculatively: payment
   allocation and settlements, and recording incoming payments against an
   adjustment or obligation. These land in later, focused PRs — see
@@ -470,6 +722,28 @@ the required deposit on `rental_contracts` remains only the contractual term.
   check is UTC (`Utc::now().date_naive()`) — using the browser's local date
   here would disagree with the server by a day during the UTC-to-Prague
   offset window.
+- `DepositLedgerSection.tsx`'s own ledger table, and `ChargesSummaryCard.tsx`
+  (the Přehled tab's read-only Poplatky summary), both use the same
+  `role="table"`/`role="row"` CSS-grid-div pattern (colors, `px-5` padding,
+  typography) as the Poplatky tab's own "Aktuální poplatky" table
+  (`RecurringChargesSection.tsx`) — not a semantic `<table>`, and not
+  `Card` — so all three look and feel the same; every grid row that has an
+  adjacent right-aligned column followed by a left-aligned one (e.g. the
+  deposit ledger's Částka → Důvod) needs an explicit `gap-*` on the row, or
+  the two touch with no visual space at all (CSS Grid has no default
+  gutter). `ChargesSummaryCard` keeps its own amber "scheduled change"
+  preview (background + struck-through old amount) — a deliberately
+  different feature from the Poplatky tab's own table, not a leftover
+  inconsistency to remove. Every Přehled-tab card (`ChargesSummaryCard`,
+  `ContractTermsCard`, and the inline "Nájemníci" card in
+  `ContractOverviewTab.tsx`) is a plain bordered `<div>`, never `Card`, for
+  the same `.p-6`/`.p-0` cascade-order reason `RecurringChargesSection.tsx`
+  already documents — passing `p-0` to `Card` to zero out its own default
+  padding never actually wins the cascade, so every one of these was
+  silently rendering with an extra, unwanted 24px of padding around its
+  header and body until this was caught. Their own section headings also
+  all match "Poplatky"'s `text-base font-semibold` size exactly, not the
+  slightly-smaller `text-[15px]` a couple of them used before.
 
 ## Utility meters
 

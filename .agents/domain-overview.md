@@ -50,8 +50,14 @@ spec.
   that is always *derived* from the lifecycle plus dates and "today" —
   never stored, never kept in sync by a scheduled job. Two contracts on
   the same unit can never overlap (enforced by a PostgreSQL exclusion
-  constraint, not just application code). *Implemented — deposit and
-  rent are recorded as terms, not as payments actually made; see
+  constraint, not just application code). Once `confirmed`, a contract's
+  own `monthly_rent_amount_minor`/`ends_on`/`payment_due_day` can never be
+  edited directly (there is no update endpoint) — each instead has a
+  single-slot **pending change** that can be proposed, edited, or
+  cancelled indefinitely while the contract stays `confirmed`, until a
+  future amendment-generation feature applies it; cancelling or
+  terminating the contract clears all three slots. *Implemented — deposit
+  and rent are recorded as terms, not as payments actually made; see
   "Payment" below.*
 - **Recurring Charge** (implemented as `RecurringCharge`) — a versioned,
   effective-dated charge term linked to a `RentalContract`: category
@@ -279,12 +285,13 @@ used to show — see "Resolved questions" below.
   transaction, held-balance recalculation) an adjustment doesn't have.
 - **Where should "expected totals by month" and "as of a selected date"
   be computed — a new backend aggregation endpoint, or client-side?**
-  Resolved: entirely client-side (`frontend/src/lib/obligationTotals.ts`),
-  combining the already-fetched monthly-obligations list (PR 2.4) and
-  adjustments list (PR 2.5) with no new API surface. Justified by
-  `.agents/architecture.md`'s explicit "small system" philosophy — a
-  single-workspace-at-a-time sum over two lists that are already small
-  doesn't need a dedicated backend computation.
+  Originally resolved as entirely client-side (`obligationTotals.ts`,
+  combining the monthly-obligations and adjustments lists), but the UI
+  built on top of it required a manual "Vygenerovat" action to populate
+  monthly obligations in the first place — rejected as broken UX in the
+  contract-detail redesign and removed outright (see CLAUDE.md's "One-off
+  adjustments" section). No replacement exists yet; this question is open
+  again pending real automatic generation.
 - **Should an adjustment's `effectiveOn` be bounded above by the
   contract's `endsOn`/`terminatedOn`, the way a monthly obligation's
   charge period is?** Resolved: no, deliberately left unbounded — a late

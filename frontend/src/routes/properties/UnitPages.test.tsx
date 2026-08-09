@@ -60,6 +60,11 @@ function baseAuthHandlers() {
   };
 }
 
+// Both `AddUnitPage` and `EditUnitPage` are now redirect-only routes: the
+// actual add/edit UI is `UnitEditDialog`, opened over `PropertyDetailPage`
+// via `?addUnit=1`/`?editUnit=<unitId>`. These tests exercise the redirect
+// landing on that dialog, not a standalone page — see UnitEditDialog.test.tsx
+// for dialog behavior exercised directly from PropertyDetailPage.
 describe("AddUnitPage", () => {
   let fetchSpy: ReturnType<typeof mockFetchRoutesByMethod> | undefined;
 
@@ -67,7 +72,7 @@ describe("AddUnitPage", () => {
     fetchSpy?.mockRestore();
   });
 
-  it("derives the parent property from the route and creates a unit under it", async () => {
+  it("redirects to the property detail page and opens the add-unit dialog there", async () => {
     let capturedUrl: string | undefined;
     fetchSpy = mockFetchRoutesByMethod({
       ...baseAuthHandlers(),
@@ -83,11 +88,14 @@ describe("AddUnitPage", () => {
     const { router } = renderApp(`/app/properties/${PROPERTY_ID}/units/new`);
 
     await screen.findByRole("heading", { name: "Přidat jednotku" });
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/app/properties/${PROPERTY_ID}`));
+    expect(router.state.location.search).toMatchObject({ addUnit: true });
+
     await user.type(screen.getByLabelText("Název jednotky"), "Garáž");
     await user.click(screen.getByRole("button", { name: "Přidat jednotku" }));
 
     await waitFor(() =>
-      expect(router.state.location.pathname).toBe(`/app/properties/${PROPERTY_ID}`),
+      expect(screen.queryByRole("heading", { name: "Přidat jednotku" })).not.toBeInTheDocument(),
     );
     expect(capturedUrl).toBe(`${API_BASE_PATH}/properties/${PROPERTY_ID}/units`);
   });
@@ -124,9 +132,12 @@ describe("EditUnitPage", () => {
     fetchSpy?.mockRestore();
   });
 
-  it("pre-fills the unit's current values and saves changes", async () => {
+  it("redirects to the unit's property and opens the edit-unit dialog pre-filled", async () => {
     fetchSpy = mockFetchRoutesByMethod({
       ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/properties/${PROPERTY_ID}`]: {
+        GET: () => jsonResponse(propertyDetail({ units: [unitSummary()] })),
+      },
       [`${API_BASE_PATH}/units/${UNIT_ID}`]: {
         GET: () => jsonResponse(unitSummary()),
         PATCH: () => jsonResponse(unitSummary({ name: "Byt 1 (renovovaný)" })),
@@ -136,6 +147,8 @@ describe("EditUnitPage", () => {
     const { router } = renderApp(`/app/units/${UNIT_ID}/edit`);
 
     const nameInput = await screen.findByLabelText("Název jednotky");
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/app/properties/${PROPERTY_ID}`));
+    expect(router.state.location.search).toMatchObject({ editUnit: UNIT_ID });
     expect(nameInput).toHaveValue("Byt 1");
     expect(screen.getByLabelText("Dispozice (nepovinné)")).toHaveValue("2+kk");
 
@@ -144,7 +157,7 @@ describe("EditUnitPage", () => {
     await user.click(screen.getByRole("button", { name: "Uložit změny" }));
 
     await waitFor(() =>
-      expect(router.state.location.pathname).toBe(`/app/properties/${PROPERTY_ID}`),
+      expect(screen.queryByRole("heading", { name: "Upravit jednotku" })).not.toBeInTheDocument(),
     );
   });
 

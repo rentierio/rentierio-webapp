@@ -16,6 +16,12 @@ export interface PropertySummary {
   status: PropertyStatus;
 }
 
+export interface CurrentTenantSummary {
+  contractId: string;
+  firstName: string;
+  lastName: string;
+}
+
 export interface UnitSummary {
   id: string;
   propertyId: string;
@@ -30,6 +36,14 @@ export interface UnitSummary {
   status: UnitStatus;
   createdAt: string;
   updatedAt: string;
+  /**
+   * Only ever populated on units returned from a property-detail response
+   * (`fetchPropertyDetail`, and the property mutation endpoints that return
+   * `PropertyDetail`) — endpoints that return a bare `UnitSummary`
+   * (`fetchUnit`, `createUnit`, `updateUnit`, `archiveUnit`) always send
+   * `null` here since they have no occasion to compute it.
+   */
+  currentTenant: CurrentTenantSummary | null;
 }
 
 export interface PropertyDetail {

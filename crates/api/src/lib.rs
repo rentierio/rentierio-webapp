@@ -24,7 +24,7 @@ pub mod utility_meters;
 use std::sync::Arc;
 
 use axum::http::HeaderName;
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use axum::Router;
 use tower_governor::GovernorLayer;
 use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
@@ -134,8 +134,7 @@ pub fn build_router(state: AppState, auth_governor_config: Arc<AuthGovernorConfi
         )
         .route(
             "/rental-contracts/:contract_id",
-            get(rental_contracts_routes::get_contract)
-                .patch(rental_contracts_routes::update_contract),
+            get(rental_contracts_routes::get_contract),
         )
         .route(
             "/rental-contracts/:contract_id/cancel",
@@ -144,6 +143,21 @@ pub fn build_router(state: AppState, auth_governor_config: Arc<AuthGovernorConfi
         .route(
             "/rental-contracts/:contract_id/terminate",
             post(rental_contracts_routes::terminate_contract),
+        )
+        .route(
+            "/rental-contracts/:contract_id/pending-ends-on-change",
+            post(rental_contracts_routes::propose_ends_on_change)
+                .delete(rental_contracts_routes::cancel_pending_ends_on_change),
+        )
+        .route(
+            "/rental-contracts/:contract_id/pending-payment-due-day-change",
+            post(rental_contracts_routes::propose_payment_due_day_change)
+                .delete(rental_contracts_routes::cancel_pending_payment_due_day_change),
+        )
+        .route(
+            "/rental-contracts/:contract_id/pending-monthly-rent-amount-change",
+            post(rental_contracts_routes::propose_monthly_rent_amount_change)
+                .delete(rental_contracts_routes::cancel_pending_monthly_rent_amount_change),
         )
         .route(
             "/rental-contracts/:contract_id/deposit-transactions",
@@ -169,6 +183,11 @@ pub fn build_router(state: AppState, auth_governor_config: Arc<AuthGovernorConfi
         .route(
             "/rental-contracts/:contract_id/recurring-charges/:charge_id/end",
             post(recurring_charges_routes::end_recurring_charge),
+        )
+        .route(
+            "/rental-contracts/:contract_id/recurring-charges/:charge_id",
+            patch(recurring_charges_routes::edit_planned_recurring_charge)
+                .delete(recurring_charges_routes::delete_planned_recurring_charge),
         );
 
     // Monthly obligations (Phase 2, PR 2.4) — calculation-only, on-demand
@@ -185,10 +204,16 @@ pub fn build_router(state: AppState, auth_governor_config: Arc<AuthGovernorConfi
 
     // One-off contract adjustments (Phase 2, PR 2.5) — always nested under
     // their parent contract; see `adjustments`'s module doc comment.
-    let adjustments_router = Router::new().route(
-        "/rental-contracts/:contract_id/adjustments",
-        get(adjustments_routes::list_adjustments).post(adjustments_routes::create_adjustment),
-    );
+    let adjustments_router = Router::new()
+        .route(
+            "/rental-contracts/:contract_id/adjustments",
+            get(adjustments_routes::list_adjustments).post(adjustments_routes::create_adjustment),
+        )
+        .route(
+            "/rental-contracts/:contract_id/adjustments/:adjustment_id",
+            patch(adjustments_routes::edit_planned_adjustment)
+                .delete(adjustments_routes::delete_planned_adjustment),
+        );
 
     // Utility meter registry (Phase 5, PR 5.1) — a meter belongs to a
     // property (main meter) or one of its units (sub-meter); see

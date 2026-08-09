@@ -11,9 +11,16 @@ import { LoginPage } from "@/routes/LoginPage";
 import { RegisterPage } from "@/routes/RegisterPage";
 import { RootNotFound } from "@/routes/NotFoundPage";
 import { VerifyPage } from "@/routes/VerifyPage";
-import { ContractDetailPage } from "@/routes/contracts/ContractDetailPage";
-import { ContractEditPage } from "@/routes/contracts/ContractEditPage";
+import { ContractChargesTab } from "@/routes/contracts/ContractChargesTab";
+import { ContractDepositTab } from "@/routes/contracts/ContractDepositTab";
+import { ContractDetailLayout } from "@/routes/contracts/ContractDetailLayout";
+import { ContractDocumentsTab } from "@/routes/contracts/ContractDocumentsTab";
+import { ContractHandoverTab } from "@/routes/contracts/ContractHandoverTab";
+import { ContractOverviewTab } from "@/routes/contracts/ContractOverviewTab";
+import { ContractTenantsTab } from "@/routes/contracts/ContractTenantsTab";
 import { ContractsListPage } from "@/routes/contracts/ContractsListPage";
+import type { ContractStateFilter } from "@/routes/contracts/contractsListFilters";
+import { DEFAULT_PAGE_SIZE, PAGE_SIZE_OPTIONS, STATE_FILTER_VALUES } from "@/routes/contracts/contractsListFilters";
 import { NewContractPage } from "@/routes/contracts/NewContractPage";
 import { NewUnitContractPage } from "@/routes/contracts/NewUnitContractPage";
 import { AddPersonPage } from "@/routes/people/AddPersonPage";
@@ -124,15 +131,27 @@ const propertiesNewRoute = createRoute({
   component: PropertyWizardPage,
 });
 
+// `created` is a one-shot success message after the wizard's final submit;
+// `editUnit`/`addUnit` drive `UnitEditDialog` as a dialog over this page
+// instead of a standalone route (see `PropertyDetailPage.tsx` and the
+// redirects `editUnitRoute`/`addUnitRoute` below still send here) — URL
+// state so the dialog is shareable and survives a reload, the same
+// reasoning `ContractsListSearch` above already established. Everything
+// else in `search` is ignored rather than rejected, so an unrelated query
+// param on this URL never breaks navigation.
+export interface PropertyDetailSearch {
+  created?: boolean;
+  editUnit?: string;
+  addUnit?: boolean;
+}
+
 const propertyDetailRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "/properties/$propertyId",
-  // Only `created` is ever read (a one-shot success message after the
-  // wizard's final submit) — everything else in `search` is ignored
-  // rather than rejected, so an unrelated query param on this URL never
-  // breaks navigation.
-  validateSearch: (search: Record<string, unknown>): { created?: boolean } => ({
+  validateSearch: (search: Record<string, unknown>): PropertyDetailSearch => ({
     created: search.created === true ? true : undefined,
+    editUnit: typeof search.editUnit === "string" ? search.editUnit : undefined,
+    addUnit: search.addUnit === true ? true : undefined,
   }),
   component: PropertyDetailPage,
 });
@@ -143,6 +162,10 @@ const propertyEditRoute = createRoute({
   component: PropertyEditPage,
 });
 
+// Both of these are now redirect-only routes: their old standalone pages
+// were replaced by `UnitEditDialog`, opened over `propertyDetailRoute` via
+// `?addUnit=1`/`?editUnit=<unitId>` — kept around so an old bookmark or
+// external link to either URL keeps working instead of 404ing.
 const addUnitRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "/properties/$propertyId/units/new",
@@ -191,9 +214,48 @@ const editPersonRoute = createRoute({
   component: EditPersonPage,
 });
 
+// All fields are optional in the *type* (even though the function below
+// always fills in a concrete value for each) — the same trick
+// `propertyDetailRoute`'s `created?: boolean` above uses, so a plain
+// `<Link to="/app/contracts">` elsewhere in the app (e.g. a "back to list"
+// link that doesn't care about filter state) never has to pass a `search`
+// object at all. Read via `useSearch` in ContractsListPage.tsx, which
+// applies its own `?? default` fallbacks to work with fully-normalized
+// values.
+export interface ContractsListSearch {
+  properties?: string[];
+  states?: ContractStateFilter[];
+  page?: number;
+  pageSize?: number;
+}
+
+// Filter/pagination state lives in the URL (not component state) so a
+// filtered view is shareable and survives a reload — see
+// ContractsListPage.tsx's own doc comment. Anything malformed (a stale
+// bookmark, a hand-edited URL) silently falls back to "no filter"/page 1
+// rather than rejecting navigation.
+function validateContractsListSearch(search: Record<string, unknown>): ContractsListSearch {
+  const properties = Array.isArray(search.properties)
+    ? search.properties.filter((value): value is string => typeof value === "string")
+    : [];
+  const states = Array.isArray(search.states)
+    ? search.states.filter((value): value is ContractStateFilter =>
+        STATE_FILTER_VALUES.includes(value as ContractStateFilter),
+      )
+    : [];
+  const page =
+    typeof search.page === "number" && Number.isInteger(search.page) && search.page >= 1 ? search.page : 1;
+  const pageSize =
+    typeof search.pageSize === "number" && PAGE_SIZE_OPTIONS.includes(search.pageSize as (typeof PAGE_SIZE_OPTIONS)[number])
+      ? search.pageSize
+      : DEFAULT_PAGE_SIZE;
+  return { properties, states, page, pageSize };
+}
+
 const contractsListRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "/contracts",
+  validateSearch: validateContractsListSearch,
   component: ContractsListPage,
 });
 
@@ -203,16 +265,62 @@ const newContractRoute = createRoute({
   component: NewContractPage,
 });
 
+// A parent layout route: it renders the breadcrumb/title row/tab bar once
+// via `ContractDetailLayout`, and every tab below is a child rendered
+// through its `<Outlet/>` — the first genuinely nested (non-`appRoute`)
+// parent/child pair in this router.
 const contractDetailRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "/contracts/$contractId",
-  component: ContractDetailPage,
+  component: ContractDetailLayout,
 });
 
-const contractEditRoute = createRoute({
-  getParentRoute: () => appRoute,
-  path: "/contracts/$contractId/edit",
-  component: ContractEditPage,
+const contractOverviewRoute = createRoute({
+  getParentRoute: () => contractDetailRoute,
+  path: "/",
+  component: ContractOverviewTab,
+});
+
+// `editVersion` drives `PlannedChargeEditDialog` as a dialog over this tab
+// (see `RecurringChargesSection.tsx`) — URL state so it's shareable and
+// survives a reload, the same reasoning `PropertyDetailSearch.editUnit`
+// above already established. All fields optional in the type for the same
+// "existing plain <Link>s don't have to pass search" reason.
+export interface ContractChargesSearch {
+  editVersion?: string;
+}
+
+const contractChargesRoute = createRoute({
+  getParentRoute: () => contractDetailRoute,
+  path: "/poplatky",
+  validateSearch: (search: Record<string, unknown>): ContractChargesSearch => ({
+    editVersion: typeof search.editVersion === "string" ? search.editVersion : undefined,
+  }),
+  component: ContractChargesTab,
+});
+
+const contractDepositRoute = createRoute({
+  getParentRoute: () => contractDetailRoute,
+  path: "/kauce",
+  component: ContractDepositTab,
+});
+
+const contractTenantsRoute = createRoute({
+  getParentRoute: () => contractDetailRoute,
+  path: "/najemnici",
+  component: ContractTenantsTab,
+});
+
+const contractDocumentsRoute = createRoute({
+  getParentRoute: () => contractDetailRoute,
+  path: "/dokumenty",
+  component: ContractDocumentsTab,
+});
+
+const contractHandoverRoute = createRoute({
+  getParentRoute: () => contractDetailRoute,
+  path: "/predani-a-klice",
+  component: ContractHandoverTab,
 });
 
 const routeTree = rootRoute.addChildren([
@@ -239,8 +347,14 @@ const routeTree = rootRoute.addChildren([
     editPersonRoute,
     contractsListRoute,
     newContractRoute,
-    contractDetailRoute,
-    contractEditRoute,
+    contractDetailRoute.addChildren([
+      contractOverviewRoute,
+      contractChargesRoute,
+      contractDepositRoute,
+      contractTenantsRoute,
+      contractDocumentsRoute,
+      contractHandoverRoute,
+    ]),
   ]),
 ]);
 

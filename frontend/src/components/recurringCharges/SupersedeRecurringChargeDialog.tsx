@@ -4,20 +4,28 @@ import { useForm, useWatch } from "react-hook-form";
 import { Alert } from "@/components/ui/Alert";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
+import { SelectInput } from "@/components/ui/SelectInput";
 import { TextInput } from "@/components/ui/TextInput";
 import type { ChargeTermsDraft } from "@/components/recurringCharges/recurringChargeTermsModel";
-import { chargeTermsSchema } from "@/components/recurringCharges/recurringChargeTermsSchema";
+import { buildChargeTermsSchema } from "@/components/recurringCharges/recurringChargeTermsSchema";
+import { PERIOD_OPTIONS_COUNT, periodEndFor, periodStartsFrom } from "@/lib/billingPeriods";
+import { formatIsoDate } from "@/lib/date";
 
 /** Edits a charge definition's currently open version going forward. This
  * is the `/supersede` action, never a `PATCH`: submitting closes the
  * existing version and opens a new one with these terms — the old amount
  * and period stay in history unchanged (see
  * `domain::recurring_charge`'s module doc comment). Category and custom
- * label are a charge definition's fixed identity and are not edited here. */
+ * label are a charge definition's fixed identity and are not edited here.
+ * `validFrom`/`validTo` are period `<select>`s, not free dates — see
+ * `CreateRecurringChargeDialog`'s identical comment — populated from
+ * `defaultValues.validFrom` onward (the caller already defaults that to the
+ * nearest period that hasn't started yet). */
 export function SupersedeRecurringChargeDialog({
   open,
   title,
   currencyCode,
+  contractStartsOn,
   defaultValues,
   isSubmitting,
   submitError,
@@ -28,6 +36,7 @@ export function SupersedeRecurringChargeDialog({
   open: boolean;
   title: string;
   currencyCode: string;
+  contractStartsOn: string;
   defaultValues: ChargeTermsDraft;
   isSubmitting: boolean;
   submitError: string | null;
@@ -45,11 +54,18 @@ export function SupersedeRecurringChargeDialog({
     handleSubmit,
     formState: { errors },
   } = useForm<ChargeTermsDraft>({
-    resolver: zodResolver(chargeTermsSchema),
+    resolver: zodResolver(buildChargeTermsSchema(contractStartsOn)),
     defaultValues,
   });
   const noEndDate = useWatch({ control, name: "noEndDate" });
+  const validFrom = useWatch({ control, name: "validFrom" });
   const amountLabel = `Částka (${currencyCode === "CZK" ? "Kč" : currencyCode})`;
+  const validFromOptions = periodStartsFrom(contractStartsOn, defaultValues.validFrom, PERIOD_OPTIONS_COUNT);
+  const validToOptions = periodStartsFrom(
+    contractStartsOn,
+    validFrom || defaultValues.validFrom,
+    PERIOD_OPTIONS_COUNT,
+  ).map((periodStart) => periodEndFor(contractStartsOn, periodStart));
 
   return (
     <Dialog open={open} onClose={onCancel} title={title} className="max-w-lg">
@@ -63,25 +79,35 @@ export function SupersedeRecurringChargeDialog({
           aria-invalid={errors.amount ? true : undefined}
           {...register("amount")}
         />
-        <TextInput
+        <SelectInput
           label="Platí od"
-          type="date"
           hint={errors.validFrom?.message ?? fieldErrors?.validFrom}
           aria-invalid={errors.validFrom ? true : undefined}
           {...register("validFrom")}
-        />
+        >
+          {validFromOptions.map((periodStart) => (
+            <option key={periodStart} value={periodStart}>
+              od {formatIsoDate(periodStart)}
+            </option>
+          ))}
+        </SelectInput>
         <label className="flex items-center gap-2 text-sm text-slate-800">
           <input type="checkbox" {...register("noEndDate")} />
           Bez data ukončení
         </label>
         {!noEndDate ? (
-          <TextInput
+          <SelectInput
             label="Platí do"
-            type="date"
             hint={errors.validTo?.message}
             aria-invalid={errors.validTo ? true : undefined}
             {...register("validTo")}
-          />
+          >
+            {validToOptions.map((periodEnd) => (
+              <option key={periodEnd} value={periodEnd}>
+                do {formatIsoDate(periodEnd)}
+              </option>
+            ))}
+          </SelectInput>
         ) : null}
         <TextInput
           label="Den splatnosti"

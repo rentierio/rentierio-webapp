@@ -9,6 +9,7 @@ import { usePropertyDetail } from "@/api/usePropertyDetail";
 import { useUpdateProperty } from "@/api/useUpdateProperty";
 import { Alert } from "@/components/ui/Alert";
 import { Button } from "@/components/ui/Button";
+import { Card } from "@/components/ui/Card";
 import { PageHeading } from "@/components/ui/PageHeading";
 import { TextareaInput } from "@/components/ui/TextareaInput";
 import { TextInput } from "@/components/ui/TextInput";
@@ -100,13 +101,28 @@ function PropertyEditForm({ property }: { property: PropertyDetail }) {
 
   return (
     <div className="mx-auto flex max-w-2xl flex-col gap-6">
+      <nav className="text-sm text-slate-500">
+        <Link to="/app/properties" className="hover:text-slate-700 hover:underline">
+          Nemovitosti
+        </Link>
+        <span> · </span>
+        <Link
+          to="/app/properties/$propertyId"
+          params={{ propertyId: property.id }}
+          className="hover:text-slate-700 hover:underline"
+        >
+          {property.name}
+        </Link>
+        <span> · Upravit</span>
+      </nav>
+
       <PageHeading title="Upravit nemovitost" description={property.name} />
 
       {errors.root ? <Alert tone="warning">{errors.root.message}</Alert> : null}
 
       <form onSubmit={(event) => void handleSubmit(onSubmit)(event)} noValidate className="flex flex-col gap-6">
-        <fieldset className="flex flex-col gap-4">
-          <legend className="text-sm font-semibold text-slate-900">Základní informace</legend>
+        <Card className="flex flex-col gap-4">
+          <p className="text-sm font-semibold text-slate-900">Základní informace</p>
           <TextInput
             label="Interní název nemovitosti"
             hint={errors.name?.message}
@@ -118,10 +134,10 @@ function PropertyEditForm({ property }: { property: PropertyDetail }) {
             hint={errors.note?.message}
             {...register("note")}
           />
-        </fieldset>
+        </Card>
 
-        <fieldset className="grid gap-4 sm:grid-cols-2">
-          <legend className="text-sm font-semibold text-slate-900 sm:col-span-2">Adresa</legend>
+        <Card className="grid gap-4 sm:grid-cols-2">
+          <p className="text-sm font-semibold text-slate-900 sm:col-span-2">Adresa</p>
           <TextInput label="Ulice" hint={errors.street?.message} {...register("street")} />
           <TextInput
             label="Číslo popisné"
@@ -142,7 +158,7 @@ function PropertyEditForm({ property }: { property: PropertyDetail }) {
             hint={errors.countryCode?.message}
             {...register("countryCode")}
           />
-        </fieldset>
+        </Card>
 
         <div className="flex justify-between gap-3">
           <Link

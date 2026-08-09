@@ -1,5 +1,6 @@
 import type { UseFormRegisterReturn } from "react-hook-form";
 
+import { cn } from "@/lib/cn";
 import { SelectInput } from "@/components/ui/SelectInput";
 import { TextareaInput } from "@/components/ui/TextareaInput";
 import { TextInput } from "@/components/ui/TextInput";
@@ -21,10 +22,15 @@ export function UnitFields({
   bind,
   fieldError,
   onFloorShortcut,
+  currentFloor,
 }: {
   bind: (field: keyof UnitDraft) => UseFormRegisterReturn;
   fieldError: (field: keyof UnitDraft) => string | undefined;
   onFloorShortcut: (floorNumber: number, floorLabel: string) => void;
+  /** The form's current `floorNumber`/`floorLabel` values, so the matching
+   * shortcut button (if any) can render as visibly selected — optional
+   * since the wizard's per-unit array form doesn't watch these fields. */
+  currentFloor?: { floorNumber: string; floorLabel: string };
 }) {
   return (
     <>
@@ -83,16 +89,27 @@ export function UnitFields({
 
       <div className="flex flex-wrap gap-2">
         <span className="text-xs font-medium text-slate-500">Zkratky patra:</span>
-        {FLOOR_SHORTCUTS.map((shortcut) => (
-          <button
-            key={shortcut.label}
-            type="button"
-            className="rounded-full border border-slate-300 px-2.5 py-1 text-xs text-slate-700 hover:bg-slate-50"
-            onClick={() => onFloorShortcut(shortcut.floorNumber, shortcut.floorLabel)}
-          >
-            {shortcut.label}
-          </button>
-        ))}
+        {FLOOR_SHORTCUTS.map((shortcut) => {
+          const isActive =
+            currentFloor !== undefined &&
+            currentFloor.floorNumber === String(shortcut.floorNumber) &&
+            currentFloor.floorLabel === shortcut.floorLabel;
+          return (
+            <button
+              key={shortcut.label}
+              type="button"
+              className={cn(
+                "rounded-full border px-2.5 py-1 text-xs",
+                isActive
+                  ? "border-brand-600 bg-brand-50 text-brand-700"
+                  : "border-slate-300 text-slate-700 hover:bg-slate-50",
+              )}
+              onClick={() => onFloorShortcut(shortcut.floorNumber, shortcut.floorLabel)}
+            >
+              {shortcut.label}
+            </button>
+          );
+        })}
       </div>
     </>
   );

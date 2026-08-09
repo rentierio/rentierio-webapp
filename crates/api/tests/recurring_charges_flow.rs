@@ -166,6 +166,21 @@ fn new_tenant_party(first_name: &str, is_primary: bool) -> Value {
 /// the real HTTP API, returning the contract's id — the parent every
 /// recurring-charge test needs.
 async fn create_contract_via_http(app: &axum::Router, token: &str) -> String {
+    create_contract_via_http_starting_on(app, token, "2027-01-01").await
+}
+
+/// Same as [`create_contract_via_http`], but with a caller-chosen
+/// `starts_on` — needed by the planned-edit/-delete tests below, which
+/// (unlike every other test in this file) have to construct a charge on
+/// both sides of *real* "today": `edit_planned`/`delete_planned` read
+/// `Utc::now()` directly, so a version's "hasn't started yet" status can't
+/// be tested against the fixed, comfortably-future 2027-01-01 every other
+/// test here uses.
+async fn create_contract_via_http_starting_on(
+    app: &axum::Router,
+    token: &str,
+    starts_on: &str,
+) -> String {
     let unit_id = create_unit_via_http(app, token).await;
     let response = app
         .clone()
@@ -176,7 +191,7 @@ async fn create_contract_via_http(app: &axum::Router, token: &str) -> String {
             Some(json!({
                 "unitId": unit_id,
                 "contractNumber": "2027-001",
-                "startsOn": "2027-01-01",
+                "startsOn": starts_on,
                 "endsOn": null,
                 "monthlyRentAmountMinor": 1_450_000,
                 "currencyCode": "CZK",
@@ -281,6 +296,58 @@ async fn end_charge(
         ))
         .await
         .unwrap()
+}
+
+async fn edit_planned_charge(
+    app: &axum::Router,
+    token: &str,
+    contract_id: &str,
+    charge_id: &str,
+    amount_minor: i64,
+    valid_from: &str,
+) -> axum::response::Response {
+    app.clone()
+        .oneshot(request(
+            "PATCH",
+            &format!("/rental-contracts/{contract_id}/recurring-charges/{charge_id}"),
+            token,
+            Some(json!({ "amountMinor": amount_minor, "validFrom": valid_from })),
+        ))
+        .await
+        .unwrap()
+}
+
+async fn delete_planned_charge(
+    app: &axum::Router,
+    token: &str,
+    contract_id: &str,
+    charge_id: &str,
+) -> axum::response::Response {
+    app.clone()
+        .oneshot(request(
+            "DELETE",
+            &format!("/rental-contracts/{contract_id}/recurring-charges/{charge_id}"),
+            token,
+            None,
+        ))
+        .await
+        .unwrap()
+}
+
+/// 1st of the month `months` away from *real* "today" — every contract
+/// this file's planned-edit/-delete tests anchor on `starts_on = 1` (the
+/// same day-of-month `create_contract_via_http`'s fixed 2027-01-01 already
+/// uses), so every period start is trivially "the 1st of some month".
+fn first_of_month_offset(months: i32) -> String {
+    use chrono::Datelike;
+    let today = Utc::now().date_naive();
+    let total_months = today.year() * 12 + (today.month() as i32 - 1) + months;
+    let year = total_months.div_euclid(12);
+    let month = (total_months.rem_euclid(12) + 1) as u32;
+    chrono::NaiveDate::from_ymd_opt(year, month, 1)
+        .unwrap()
+        .format("%Y-%m-%d")
+        .to_string()
 }
 
 // ---------------------------------------------------------------------
@@ -484,6 +551,34 @@ async fn create_rejects_a_valid_from_before_the_contracts_starts_on() {
     let body = json_body(response).await;
     assert_eq!(body["error"]["code"], "validation_failed");
     assert_eq!(body["error"]["details"]["fields"][0]["field"], "validFrom");
+}
+
+/// `create_contract_via_http`'s contract always starts `2027-01-01` (a
+/// day-1 anchor), so a billing period only ever starts on the 1st of a
+/// month — a charge cannot change its rate partway through one (see
+/// `domain::recurring_charge`'s "billing periods" doc section).
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn create_rejects_a_valid_from_that_is_not_a_period_start() {
+    let (app, state) = test_app().await;
+    let (_workspace, token) = provision_workspace(&state, "charges-not-period-start").await;
+    let contract_id = create_contract_via_http(&app, &token).await;
+
+    let response = create_charge(
+        &app,
+        &token,
+        &contract_id,
+        sample_charge_payload("water", None, 25_000, "2027-03-15", None),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = json_body(response).await;
+    assert_eq!(body["error"]["code"], "validation_failed");
+    assert_eq!(body["error"]["details"]["fields"][0]["field"], "validFrom");
+    assert_eq!(
+        body["error"]["details"]["fields"][0]["code"],
+        "not_period_start"
+    );
 }
 
 #[tokio::test]
@@ -931,6 +1026,14 @@ async fn every_recurring_charge_endpoint_requires_authentication() {
             "POST",
             format!("/rental-contracts/{contract_id}/recurring-charges/{charge_id}/end"),
         ),
+        (
+            "PATCH",
+            format!("/rental-contracts/{contract_id}/recurring-charges/{charge_id}"),
+        ),
+        (
+            "DELETE",
+            format!("/rental-contracts/{contract_id}/recurring-charges/{charge_id}"),
+        ),
     ] {
         let response = app
             .clone()
@@ -949,4 +1052,458 @@ async fn every_recurring_charge_endpoint_requires_authentication() {
             "authentication_required"
         );
     }
+}
+
+// ---------------------------------------------------------------------
+// PATCH/DELETE .../recurring-charges/:charge_id — editing/deleting a
+// not-yet-effective planned version in place.
+// ---------------------------------------------------------------------
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn edit_planned_updates_amount_and_period_of_a_not_yet_started_version() {
+    let (app, state) = test_app().await;
+    let (_workspace, token) = provision_workspace(&state, "charges-edit-planned").await;
+    let contract_id = create_contract_via_http(&app, &token).await;
+
+    let original = json_body(
+        create_charge(
+            &app,
+            &token,
+            &contract_id,
+            sample_charge_payload("water", None, 25_000, "2027-01-01", None),
+        )
+        .await,
+    )
+    .await;
+    let scheduled = json_body(
+        supersede_charge(
+            &app,
+            &token,
+            &contract_id,
+            original["id"].as_str().unwrap(),
+            json!({
+                "amountMinor": 30_000,
+                "currencyCode": "CZK",
+                "validFrom": "2027-07-01",
+                "validTo": null,
+                "dueDay": 15,
+                "participatesInSettlement": true,
+            }),
+        )
+        .await,
+    )
+    .await["current"]
+        .clone();
+
+    let response = edit_planned_charge(
+        &app,
+        &token,
+        &contract_id,
+        scheduled["id"].as_str().unwrap(),
+        32_000,
+        "2027-08-01",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let edited = json_body(response).await;
+    assert_eq!(edited["id"], scheduled["id"]);
+    assert_eq!(edited["amountMinor"], 32_000);
+    assert_eq!(edited["validFrom"], "2027-08-01");
+    assert!(edited["validTo"].is_null());
+
+    let listed = json_body(list_charges(&app, &token, &contract_id).await).await;
+    let charges = listed["charges"].as_array().unwrap();
+    assert_eq!(charges.len(), 2, "no new row was inserted");
+    let original_row = charges.iter().find(|c| c["id"] == original["id"]).unwrap();
+    assert_eq!(
+        original_row["validTo"], "2027-07-31",
+        "the previous version's boundary follows the edited validFrom"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn edit_planned_rejects_an_already_closed_version_with_409() {
+    let (app, state) = test_app().await;
+    let (_workspace, token) = provision_workspace(&state, "charges-edit-closed").await;
+    let contract_id = create_contract_via_http(&app, &token).await;
+
+    let original = json_body(
+        create_charge(
+            &app,
+            &token,
+            &contract_id,
+            sample_charge_payload("water", None, 25_000, "2027-01-01", None),
+        )
+        .await,
+    )
+    .await;
+    supersede_charge(
+        &app,
+        &token,
+        &contract_id,
+        original["id"].as_str().unwrap(),
+        json!({
+            "amountMinor": 30_000,
+            "currencyCode": "CZK",
+            "validFrom": "2027-07-01",
+            "validTo": null,
+            "dueDay": 15,
+            "participatesInSettlement": true,
+        }),
+    )
+    .await;
+
+    let response = edit_planned_charge(
+        &app,
+        &token,
+        &contract_id,
+        original["id"].as_str().unwrap(),
+        26_000,
+        "2027-09-01",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        json_body(response).await["error"]["code"],
+        "invalid_recurring_charge_transition"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn edit_planned_returns_404_for_a_charge_belonging_to_a_different_contract() {
+    let (app, state) = test_app().await;
+    let (_workspace, token) = provision_workspace(&state, "charges-edit-wrong-contract").await;
+    let contract_a = create_contract_via_http(&app, &token).await;
+    let contract_b = create_contract_via_http(&app, &token).await;
+
+    let created = json_body(
+        create_charge(
+            &app,
+            &token,
+            &contract_a,
+            sample_charge_payload("water", None, 25_000, "2027-07-01", None),
+        )
+        .await,
+    )
+    .await;
+
+    let response = edit_planned_charge(
+        &app,
+        &token,
+        &contract_b,
+        created["id"].as_str().unwrap(),
+        26_000,
+        "2027-08-01",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        json_body(response).await["error"]["code"],
+        "recurring_charge_not_found"
+    );
+}
+
+/// `edit_planned`/`delete_planned` read *real* `Utc::now()`, so — unlike
+/// every other test in this file — this one needs a contract that started
+/// well before real "today", so a charge effective from its very start is
+/// genuinely already effective.
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn edit_planned_rejects_a_version_that_has_already_become_effective() {
+    let (app, state) = test_app().await;
+    let (_workspace, token) = provision_workspace(&state, "charges-edit-effective").await;
+    let contract_starts_on = first_of_month_offset(-6);
+    let contract_id = create_contract_via_http_starting_on(&app, &token, &contract_starts_on).await;
+
+    let already_effective = json_body(
+        create_charge(
+            &app,
+            &token,
+            &contract_id,
+            sample_charge_payload("water", None, 25_000, &contract_starts_on, None),
+        )
+        .await,
+    )
+    .await;
+
+    let response = edit_planned_charge(
+        &app,
+        &token,
+        &contract_id,
+        already_effective["id"].as_str().unwrap(),
+        26_000,
+        &first_of_month_offset(1),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        json_body(response).await["error"]["code"],
+        "recurring_charge_version_already_effective"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn edit_planned_rejects_a_submitted_valid_from_that_is_not_in_the_future() {
+    let (app, state) = test_app().await;
+    let (_workspace, token) = provision_workspace(&state, "charges-edit-backdate").await;
+    let contract_starts_on = first_of_month_offset(-6);
+    let contract_id = create_contract_via_http_starting_on(&app, &token, &contract_starts_on).await;
+
+    let original = json_body(
+        create_charge(
+            &app,
+            &token,
+            &contract_id,
+            sample_charge_payload("water", None, 25_000, &contract_starts_on, None),
+        )
+        .await,
+    )
+    .await;
+    let scheduled = json_body(
+        supersede_charge(
+            &app,
+            &token,
+            &contract_id,
+            original["id"].as_str().unwrap(),
+            json!({
+                "amountMinor": 30_000,
+                "currencyCode": "CZK",
+                "validFrom": first_of_month_offset(1),
+                "validTo": null,
+                "dueDay": 15,
+                "participatesInSettlement": true,
+            }),
+        )
+        .await,
+    )
+    .await["current"]
+        .clone();
+
+    // The 1st of the current month is never in the future.
+    let response = edit_planned_charge(
+        &app,
+        &token,
+        &contract_id,
+        scheduled["id"].as_str().unwrap(),
+        30_500,
+        &first_of_month_offset(0),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        json_body(response).await["error"]["code"],
+        "recurring_charge_version_already_effective"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn delete_planned_reopens_the_previous_version() {
+    let (app, state) = test_app().await;
+    let (_workspace, token) = provision_workspace(&state, "charges-delete-planned").await;
+    let contract_id = create_contract_via_http(&app, &token).await;
+
+    let original = json_body(
+        create_charge(
+            &app,
+            &token,
+            &contract_id,
+            sample_charge_payload("water", None, 25_000, "2027-01-01", None),
+        )
+        .await,
+    )
+    .await;
+    let scheduled = json_body(
+        supersede_charge(
+            &app,
+            &token,
+            &contract_id,
+            original["id"].as_str().unwrap(),
+            json!({
+                "amountMinor": 30_000,
+                "currencyCode": "CZK",
+                "validFrom": "2027-07-01",
+                "validTo": null,
+                "dueDay": 15,
+                "participatesInSettlement": true,
+            }),
+        )
+        .await,
+    )
+    .await["current"]
+        .clone();
+
+    let response = delete_planned_charge(
+        &app,
+        &token,
+        &contract_id,
+        scheduled["id"].as_str().unwrap(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    let listed = json_body(list_charges(&app, &token, &contract_id).await).await;
+    let charges = listed["charges"].as_array().unwrap();
+    assert_eq!(
+        charges.len(),
+        1,
+        "the cancelled planned change leaves no trace"
+    );
+    assert_eq!(charges[0]["id"], original["id"]);
+    assert!(
+        charges[0]["validTo"].is_null(),
+        "the previous version is reopened, as if the change had never been scheduled"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn delete_planned_of_the_only_version_removes_it_entirely() {
+    let (app, state) = test_app().await;
+    let (_workspace, token) = provision_workspace(&state, "charges-delete-only").await;
+    let contract_id = create_contract_via_http(&app, &token).await;
+
+    let scheduled = json_body(
+        create_charge(
+            &app,
+            &token,
+            &contract_id,
+            sample_charge_payload("water", None, 25_000, "2027-07-01", None),
+        )
+        .await,
+    )
+    .await;
+
+    let response = delete_planned_charge(
+        &app,
+        &token,
+        &contract_id,
+        scheduled["id"].as_str().unwrap(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    let listed = json_body(list_charges(&app, &token, &contract_id).await).await;
+    assert!(listed["charges"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn delete_planned_rejects_an_already_closed_version_with_409() {
+    let (app, state) = test_app().await;
+    let (_workspace, token) = provision_workspace(&state, "charges-delete-closed").await;
+    let contract_id = create_contract_via_http(&app, &token).await;
+
+    let original = json_body(
+        create_charge(
+            &app,
+            &token,
+            &contract_id,
+            sample_charge_payload("water", None, 25_000, "2027-01-01", None),
+        )
+        .await,
+    )
+    .await;
+    supersede_charge(
+        &app,
+        &token,
+        &contract_id,
+        original["id"].as_str().unwrap(),
+        json!({
+            "amountMinor": 30_000,
+            "currencyCode": "CZK",
+            "validFrom": "2027-07-01",
+            "validTo": null,
+            "dueDay": 15,
+            "participatesInSettlement": true,
+        }),
+    )
+    .await;
+
+    let response =
+        delete_planned_charge(&app, &token, &contract_id, original["id"].as_str().unwrap()).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        json_body(response).await["error"]["code"],
+        "invalid_recurring_charge_transition"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn delete_planned_rejects_a_version_that_has_already_become_effective() {
+    let (app, state) = test_app().await;
+    let (_workspace, token) = provision_workspace(&state, "charges-delete-effective").await;
+    let contract_starts_on = first_of_month_offset(-6);
+    let contract_id = create_contract_via_http_starting_on(&app, &token, &contract_starts_on).await;
+
+    let already_effective = json_body(
+        create_charge(
+            &app,
+            &token,
+            &contract_id,
+            sample_charge_payload("water", None, 25_000, &contract_starts_on, None),
+        )
+        .await,
+    )
+    .await;
+
+    let response = delete_planned_charge(
+        &app,
+        &token,
+        &contract_id,
+        already_effective["id"].as_str().unwrap(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        json_body(response).await["error"]["code"],
+        "recurring_charge_version_already_effective"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn workspace_a_cannot_edit_or_delete_workspace_bs_planned_charge() {
+    let (app, state) = test_app().await;
+    let (_workspace_a, token_a) = provision_workspace(&state, "charges-cross-edit-a").await;
+    let (_workspace_b, token_b) = provision_workspace(&state, "charges-cross-edit-b").await;
+    let contract_id = create_contract_via_http(&app, &token_b).await;
+    let created = json_body(
+        create_charge(
+            &app,
+            &token_b,
+            &contract_id,
+            sample_charge_payload("water", None, 25_000, "2027-07-01", None),
+        )
+        .await,
+    )
+    .await;
+    let charge_id = created["id"].as_str().unwrap();
+
+    let edit_response = edit_planned_charge(
+        &app,
+        &token_a,
+        &contract_id,
+        charge_id,
+        26_000,
+        "2027-08-01",
+    )
+    .await;
+    assert_eq!(edit_response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        json_body(edit_response).await["error"]["code"],
+        "contract_not_found"
+    );
+
+    let delete_response = delete_planned_charge(&app, &token_a, &contract_id, charge_id).await;
+    assert_eq!(delete_response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        json_body(delete_response).await["error"]["code"],
+        "contract_not_found"
+    );
 }

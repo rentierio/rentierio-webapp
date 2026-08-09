@@ -1,18 +1,31 @@
 //! Recurring charge HTTP handlers:
 //!
 //! ```text
-//! GET  /rental-contracts/:contract_id/recurring-charges
-//! POST /rental-contracts/:contract_id/recurring-charges
-//! POST /rental-contracts/:contract_id/recurring-charges/:charge_id/supersede
-//! POST /rental-contracts/:contract_id/recurring-charges/:charge_id/end
+//! GET    /rental-contracts/:contract_id/recurring-charges
+//! POST   /rental-contracts/:contract_id/recurring-charges
+//! POST   /rental-contracts/:contract_id/recurring-charges/:charge_id/supersede
+//! POST   /rental-contracts/:contract_id/recurring-charges/:charge_id/end
+//! PATCH  /rental-contracts/:contract_id/recurring-charges/:charge_id
+//! DELETE /rental-contracts/:contract_id/recurring-charges/:charge_id
 //! ```
 //!
-//! There is no `PATCH`/`PUT` on a single charge: the roadmap's "update"
-//! operation never overwrites an effective version's terms in place (see
-//! `domain::recurring_charge`'s module doc comment), so it is exposed as
-//! the explicit `/supersede` action instead — the same "action verb"
-//! convention `/rental-contracts/:contract_id/cancel` and `/terminate`
-//! already use for a state transition that isn't a plain in-place edit.
+//! There is no general `PATCH`/`PUT`/`DELETE` on an *effective* charge: the
+//! roadmap's "update" operation never overwrites an effective version's
+//! terms in place (see `domain::recurring_charge`'s module doc comment), so
+//! it is exposed as the explicit `/supersede` action instead — the same
+//! "action verb" convention `/rental-contracts/:contract_id/cancel` and
+//! `/terminate` already use for a state transition that isn't a plain
+//! in-place edit.
+//!
+//! The `PATCH`/`DELETE` above are the one narrow, explicit exception (see
+//! the domain module's "Update PR Y" doc section): a version whose
+//! `valid_from` is still in the future has never been effective, so
+//! [`edit_planned_recurring_charge`]/[`delete_planned_recurring_charge`]
+//! genuinely mutate/remove that row in place rather than versioning it —
+//! this codebase's first real `DELETE` route (every other "removal"
+//! elsewhere is an archive/end-style `POST`, deliberately, since those
+//! target rows *were* real history; a never-effective planned version has
+//! none to preserve).
 
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -294,5 +307,106 @@ fn map_end_error(err: db::recurring_charges::EndChargeError) -> ApiError {
         EndChargeError::InvalidTransition => ApiError::InvalidRecurringChargeTransition,
         EndChargeError::Validation(errors) => ApiError::ValidationFailed(errors),
         EndChargeError::Database(err) => map_db_error("ending recurring charge", err),
+    }
+}
+
+// ---------------------------------------------------------------------
+// PATCH /rental-contracts/:contract_id/recurring-charges/:charge_id
+// ---------------------------------------------------------------------
+
+/// Only `amountMinor`/`validFrom` are accepted — every other field
+/// (category, `customLabel`, currency, `dueDay`,
+/// `participatesInSettlement`) stays whatever the targeted version already
+/// has, since none of those are exposed on the planned-edit dialog this
+/// endpoint serves.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditPlannedRecurringChargeRequest {
+    pub amount_minor: i64,
+    pub valid_from: NaiveDate,
+}
+
+/// Edits a charge definition's currently open version in place — but only
+/// while it hasn't started yet. See the module doc comment and
+/// `domain::recurring_charge::validate_planned_edit`.
+pub async fn edit_planned_recurring_charge(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+    AppPath((contract_id, charge_id)): AppPath<(Uuid, Uuid)>,
+    AppJson(body): AppJson<EditPlannedRecurringChargeRequest>,
+) -> Result<Json<RecurringChargeSummary>, ApiError> {
+    require_contract(&state, contract_id, ctx.workspace_id).await?;
+
+    let edit = db::recurring_charges::PlannedChargeEdit {
+        amount_minor: body.amount_minor,
+        valid_from: body.valid_from,
+    };
+
+    let updated = db::recurring_charges::edit_planned(
+        &state.db_pool,
+        charge_id,
+        ctx.workspace_id,
+        contract_id,
+        &edit,
+    )
+    .await
+    .map_err(map_edit_planned_error)?
+    .ok_or(ApiError::RecurringChargeNotFound)?;
+
+    Ok(Json(RecurringChargeSummary::from(updated)))
+}
+
+fn map_edit_planned_error(err: db::recurring_charges::EditPlannedChargeError) -> ApiError {
+    use db::recurring_charges::EditPlannedChargeError;
+    match err {
+        EditPlannedChargeError::InvalidTransition => ApiError::InvalidRecurringChargeTransition,
+        EditPlannedChargeError::AlreadyEffective => {
+            ApiError::RecurringChargeVersionAlreadyEffective
+        }
+        EditPlannedChargeError::Validation(errors) => ApiError::ValidationFailed(errors),
+        EditPlannedChargeError::PeriodConflict => ApiError::RecurringChargePeriodConflict,
+        EditPlannedChargeError::Database(err) => {
+            map_db_error("editing planned recurring charge", err)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------
+// DELETE /rental-contracts/:contract_id/recurring-charges/:charge_id
+// ---------------------------------------------------------------------
+
+/// Deletes a charge definition's currently open version outright — but
+/// only while it hasn't started yet, same guard as
+/// [`edit_planned_recurring_charge`]. If an earlier version of the same
+/// definition exists, it is reopened so the definition keeps covering the
+/// tenancy exactly as if the planned change had never been scheduled (see
+/// `db::recurring_charges::delete_planned`'s doc comment). `204 No
+/// Content` on success — a genuine hard delete, so there is no resource
+/// left to echo back.
+pub async fn delete_planned_recurring_charge(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+    AppPath((contract_id, charge_id)): AppPath<(Uuid, Uuid)>,
+) -> Result<StatusCode, ApiError> {
+    require_contract(&state, contract_id, ctx.workspace_id).await?;
+
+    db::recurring_charges::delete_planned(&state.db_pool, charge_id, ctx.workspace_id, contract_id)
+        .await
+        .map_err(map_delete_planned_error)?
+        .ok_or(ApiError::RecurringChargeNotFound)?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn map_delete_planned_error(err: db::recurring_charges::DeletePlannedChargeError) -> ApiError {
+    use db::recurring_charges::DeletePlannedChargeError;
+    match err {
+        DeletePlannedChargeError::InvalidTransition => ApiError::InvalidRecurringChargeTransition,
+        DeletePlannedChargeError::AlreadyEffective => {
+            ApiError::RecurringChargeVersionAlreadyEffective
+        }
+        DeletePlannedChargeError::Database(err) => {
+            map_db_error("deleting planned recurring charge", err)
+        }
     }
 }

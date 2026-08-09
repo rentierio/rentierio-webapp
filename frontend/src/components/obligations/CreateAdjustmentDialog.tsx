@@ -7,7 +7,9 @@ import { Dialog } from "@/components/ui/Dialog";
 import { SelectInput } from "@/components/ui/SelectInput";
 import { TextareaInput } from "@/components/ui/TextareaInput";
 import { TextInput } from "@/components/ui/TextInput";
-import { todayIsoDate } from "@/lib/date";
+import { EFFECTIVE_ON_LOOKBACK_PERIODS, earliestEffectiveOnOption } from "@/lib/adjustmentEffectiveOnOptions";
+import { PERIOD_OPTIONS_COUNT, periodStartContaining, periodStartsFrom } from "@/lib/billingPeriods";
+import { formatIsoDate, todayIsoDate } from "@/lib/date";
 import { parseMoneyToMinor } from "@/lib/money";
 
 const KIND_EXPLANATIONS: Record<AdjustmentKind, string> = {
@@ -18,6 +20,7 @@ const KIND_EXPLANATIONS: Record<AdjustmentKind, string> = {
 export function CreateAdjustmentDialog({
   open,
   currencyCode,
+  contractStartsOn,
   isSubmitting,
   submitError,
   fieldErrors,
@@ -26,15 +29,32 @@ export function CreateAdjustmentDialog({
 }: {
   open: boolean;
   currencyCode: string;
+  contractStartsOn: string;
   isSubmitting: boolean;
   submitError: string | null;
   fieldErrors: Record<string, string> | null;
   onCancel: () => void;
   onSubmit: (input: CreateAdjustmentInput) => void;
 }) {
+  const today = todayIsoDate();
+  // An adjustment's `effectiveOn` has no domain-level period-alignment rule
+  // of its own (unlike a recurring charge's `validFrom`/`validTo` — see
+  // CLAUDE.md's "Billing periods" note) — the backend only requires
+  // `effectiveOn >= contract.startsOn`. Offering a period `<select>` here
+  // anyway is a deliberate UI-consistency choice with the charge dialogs,
+  // not a new backend constraint: every option is already a legal date on
+  // its own, just conveniently pre-aligned to a billing period boundary
+  // instead of a free date picker.
+  const defaultEffectiveOn = periodStartContaining(
+    contractStartsOn,
+    today > contractStartsOn ? today : contractStartsOn,
+  );
+  const effectiveOnOptionsStart = earliestEffectiveOnOption(contractStartsOn, today, EFFECTIVE_ON_LOOKBACK_PERIODS);
+  const effectiveOnOptions = periodStartsFrom(contractStartsOn, effectiveOnOptionsStart, PERIOD_OPTIONS_COUNT);
+
   const [kind, setKind] = useState<AdjustmentKind>("debit");
   const [amount, setAmount] = useState("");
-  const [effectiveOn, setEffectiveOn] = useState(todayIsoDate());
+  const [effectiveOn, setEffectiveOn] = useState(defaultEffectiveOn);
   const [reason, setReason] = useState("");
 
   const amountMinor = parseMoneyToMinor(amount);
@@ -82,14 +102,19 @@ export function CreateAdjustmentDialog({
             hint={fieldErrors?.amountMinor ?? `Měna se přebírá ze smlouvy (${currencyCode}).`}
             aria-invalid={fieldErrors?.amountMinor ? true : undefined}
           />
-          <TextInput
+          <SelectInput
             label="Datum účinnosti"
-            type="date"
             value={effectiveOn}
             onChange={(event) => setEffectiveOn(event.target.value)}
             hint={fieldErrors?.effectiveOn}
             aria-invalid={fieldErrors?.effectiveOn ? true : undefined}
-          />
+          >
+            {effectiveOnOptions.map((periodStart) => (
+              <option key={periodStart} value={periodStart}>
+                od {formatIsoDate(periodStart)}
+              </option>
+            ))}
+          </SelectInput>
           <TextareaInput
             label="Důvod (povinný)"
             value={reason}

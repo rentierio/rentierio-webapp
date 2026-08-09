@@ -119,6 +119,27 @@ pub enum ApiError {
     /// `cancelled` — a tenancy that never started, and so can never owe
     /// (or receive) a charge.
     ContractCancelled,
+    /// A planned-edit or planned-delete action (see
+    /// `db::recurring_charges::edit_planned`/`delete_planned`) was
+    /// requested against a version whose `valid_from` — its own, or the
+    /// submitted new one — is today or earlier. Once a version has taken
+    /// effect it is supersede-only, forever; this is the race where it
+    /// became effective between the client loading the edit dialog and
+    /// submitting it.
+    RecurringChargeVersionAlreadyEffective,
+    /// No adjustment with the requested id exists on the requested contract
+    /// in the authenticated workspace — including one that exists but
+    /// belongs to a *different* contract or workspace, which must be
+    /// indistinguishable from "does not exist at all".
+    AdjustmentNotFound,
+    /// A planned-edit or planned-delete action (see
+    /// `db::adjustments::edit_planned`/`delete_planned`) was requested
+    /// against an adjustment whose `effectiveOn` — its own, or the
+    /// submitted new one — is today or earlier. Once an adjustment has
+    /// taken effect it is permanent history, forever; this is the race
+    /// where it became effective between the client loading the edit
+    /// dialog and submitting it.
+    AdjustmentAlreadyEffective,
     /// No deposit transaction exists on the requested contract in this
     /// workspace. This also covers a transaction from another contract or
     /// workspace, which must remain indistinguishable from a missing row.
@@ -166,6 +187,7 @@ impl ApiError {
             | ApiError::PersonNotFound
             | ApiError::ContractNotFound
             | ApiError::RecurringChargeNotFound
+            | ApiError::AdjustmentNotFound
             | ApiError::DepositTransactionNotFound
             | ApiError::UtilityMeterNotFound => StatusCode::NOT_FOUND,
             ApiError::InvalidCredentials
@@ -188,6 +210,8 @@ impl ApiError {
             | ApiError::RecurringChargePeriodConflict
             | ApiError::InvalidRecurringChargeTransition
             | ApiError::ContractCancelled
+            | ApiError::RecurringChargeVersionAlreadyEffective
+            | ApiError::AdjustmentAlreadyEffective
             | ApiError::DepositTransactionAlreadyReversed
             | ApiError::InvalidDepositReversal
             | ApiError::DepositReturnExceedsHeld
@@ -232,6 +256,11 @@ impl ApiError {
             ApiError::RecurringChargePeriodConflict => "recurring_charge_period_conflict",
             ApiError::InvalidRecurringChargeTransition => "invalid_recurring_charge_transition",
             ApiError::ContractCancelled => "contract_cancelled",
+            ApiError::RecurringChargeVersionAlreadyEffective => {
+                "recurring_charge_version_already_effective"
+            }
+            ApiError::AdjustmentNotFound => "adjustment_not_found",
+            ApiError::AdjustmentAlreadyEffective => "adjustment_already_effective",
             ApiError::DepositTransactionNotFound => "deposit_transaction_not_found",
             ApiError::DepositTransactionAlreadyReversed => "deposit_transaction_already_reversed",
             ApiError::InvalidDepositReversal => "invalid_deposit_reversal",
@@ -301,6 +330,13 @@ impl ApiError {
             }
             ApiError::ContractCancelled => {
                 "This contract is cancelled and cannot receive new financial records."
+            }
+            ApiError::RecurringChargeVersionAlreadyEffective => {
+                "This version has already taken effect and can no longer be edited or removed directly."
+            }
+            ApiError::AdjustmentNotFound => "The requested adjustment was not found.",
+            ApiError::AdjustmentAlreadyEffective => {
+                "This adjustment has already taken effect and can no longer be edited or removed directly."
             }
             ApiError::DepositTransactionNotFound => "The requested deposit transaction was not found.",
             ApiError::DepositTransactionAlreadyReversed => {
@@ -498,6 +534,7 @@ mod tests {
             ApiError::RecurringChargePeriodConflict,
             ApiError::InvalidRecurringChargeTransition,
             ApiError::ContractCancelled,
+            ApiError::RecurringChargeVersionAlreadyEffective,
             ApiError::UtilityMeterNotFound,
             ApiError::UtilityMeterDuplicateSerialNumber,
         ] {
@@ -577,6 +614,10 @@ mod tests {
                 "invalid_recurring_charge_transition",
             ),
             (ApiError::ContractCancelled, "contract_cancelled"),
+            (
+                ApiError::RecurringChargeVersionAlreadyEffective,
+                "recurring_charge_version_already_effective",
+            ),
         ] {
             let response = err.into_response();
             assert_eq!(response.status(), StatusCode::CONFLICT);

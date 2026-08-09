@@ -1,4 +1,5 @@
 import type { ChargeCategory, RecurringChargeSummary } from "@/api/recurringCharges";
+import { isEffectiveOnDate } from "@/lib/date";
 
 // Stable English identifiers on the wire (see
 // crates/domain/src/recurring_charge.rs); only the label shown to the user
@@ -79,4 +80,68 @@ export function groupChargesByDefinition(
   return Array.from(groups.values()).sort(
     (a, b) => CATEGORY_ORDER[a.category] - CATEGORY_ORDER[b.category],
   );
+}
+
+export interface ChargeGroupDisplay {
+  /** The version to show as this definition's "current" row: the open
+   * (`validTo === null`) version whenever one exists — even if it hasn't
+   * started yet, since an open version is this definition's own future,
+   * not just one possible outcome — else whichever version is effective
+   * today, else the most recent version on record (the fallback chain a
+   * fully-ended definition needs to still show *something*). */
+  version: RecurringChargeSummary;
+  /** Whether `version` hasn't started yet (`validFrom` is after `today`) —
+   * either a brand-new charge with no predecessor, or a scheduled
+   * replacement (see `replacedVersion`). */
+  isFutureDated: boolean;
+  /** The version `version` will replace, when `version` is future-dated
+   * *and* something is effective today — i.e. an actual scheduled change,
+   * not just a charge that hasn't started yet. `undefined` for a brand-new
+   * charge (nothing to strike through) and whenever `version` isn't
+   * future-dated at all. */
+  replacedVersion: RecurringChargeSummary | undefined;
+  /** Whether `version` is genuinely in effect today — `false` for both a
+   * future-dated version and a fully-ended one with no successor. */
+  isEffectiveToday: boolean;
+}
+
+/** The single per-group resolution every rendering and totalling surface
+ * shares (Přehled's summary card, the Poplatky tab's own table, and
+ * `computeCurrentChargeTotals`) — previously each reimplemented its own
+ * version of "which version do I show/count", which is exactly how the
+ * amount, settlement type, and total for the same charge ended up
+ * disagreeing with each other. Purely derived from already-fetched charge
+ * data (no document/snapshot backend involved). */
+export function resolveChargeGroupDisplay(
+  group: { versions: RecurringChargeSummary[] },
+  today: string,
+): ChargeGroupDisplay {
+  const effectiveVersion = group.versions.find((version) =>
+    isEffectiveOnDate(version.validFrom, version.validTo, today),
+  );
+  const openVersion = group.versions.find((version) => version.validTo === null);
+  // The backend orders a contract's flat charge list by
+  // category/custom_label/valid_from (see `groupChargesByDefinition`'s own
+  // comment), so `[length - 1]` is normally the most recent version — but
+  // that ordering is only guaranteed *within* one raw category/custom_label
+  // key, and `groupChargesByDefinition` merges custom labels
+  // case-insensitively (`"Parking"`/`"parking"`), which the backend's own
+  // ORDER BY does not. Sorting by `validFrom` here removes that assumption
+  // rather than relying on backend order surviving the merge.
+  const mostRecentVersion = [...group.versions].sort((a, b) =>
+    a.validFrom < b.validFrom ? -1 : a.validFrom > b.validFrom ? 1 : 0,
+  )[group.versions.length - 1] as RecurringChargeSummary;
+  const version = openVersion ?? effectiveVersion ?? mostRecentVersion;
+  const isFutureDated = version.validFrom > today;
+  return {
+    version,
+    isFutureDated,
+    // Only meaningful when `version` is future-dated: `effectiveVersion`
+    // is then necessarily a *different* version than `version` (an open
+    // version that's already effective today would make `isFutureDated`
+    // false), so this is genuinely "what's being replaced", not `version`
+    // itself.
+    replacedVersion: isFutureDated ? effectiveVersion : undefined,
+    isEffectiveToday: version.id === effectiveVersion?.id,
+  };
 }

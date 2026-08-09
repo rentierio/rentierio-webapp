@@ -387,6 +387,126 @@ async fn workspace_a_cannot_list_or_read_workspace_bs_property() {
     assert_eq!(owner_response.status(), StatusCode::OK);
 }
 
+fn new_tenant_party(first_name: &str, is_primary: bool) -> Value {
+    json!({
+        "type": "new",
+        "person": {
+            "firstName": first_name,
+            "lastName": "Nováková",
+            "email": format!("{first_name}-{}@example.test", Uuid::new_v4()),
+            "phone": null,
+            "dateOfBirth": null,
+            "address": null,
+            "note": null,
+        },
+        "isPrimaryContact": is_primary,
+    })
+}
+
+fn sample_contract_request(unit_id: &str, starts_on: &str, parties: Value) -> Value {
+    json!({
+        "unitId": unit_id,
+        "contractNumber": "2027-001",
+        "startsOn": starts_on,
+        "endsOn": null,
+        "monthlyRentAmountMinor": 1_450_000,
+        "currencyCode": "CZK",
+        "paymentDueDay": 15,
+        "requiredDepositAmountMinor": 2_900_000,
+        "note": null,
+        "parties": parties,
+    })
+}
+
+async fn create_contract(
+    app: &axum::Router,
+    token: &str,
+    unit_id: &str,
+    starts_on: &str,
+    parties: Value,
+) -> axum::response::Response {
+    app.clone()
+        .oneshot(request(
+            "POST",
+            "/rental-contracts",
+            token,
+            Some(sample_contract_request(unit_id, starts_on, parties)),
+        ))
+        .await
+        .unwrap()
+}
+
+/// The property-detail endpoint's `units[].currentTenant` is derived on
+/// every read from whichever contract currently occupies the unit — never
+/// stored on the unit itself (see CLAUDE.md's "Properties and units" rule).
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn property_detail_derives_each_units_current_tenant() {
+    let (app, state) = test_app().await;
+    let (_workspace, token) = provision_workspace(&state, "current-tenant").await;
+
+    let created = create_property(
+        &app,
+        &token,
+        sample_property_payload("Dům Křižíkova"),
+        json!([
+            sample_unit_payload("Byt 1", 0),
+            sample_unit_payload("Byt 2", 1)
+        ]),
+    )
+    .await;
+    let created_body = json_body(created).await;
+    let property_id = created_body["id"].as_str().unwrap().to_string();
+    let occupied_unit_id = created_body["units"][0]["id"].as_str().unwrap().to_string();
+    let vacant_unit_id = created_body["units"][1]["id"].as_str().unwrap().to_string();
+
+    // Freshly created units have no contract yet, so no tenant either.
+    for unit in created_body["units"].as_array().unwrap() {
+        assert!(unit["currentTenant"].is_null());
+    }
+
+    let today = Utc::now().date_naive().to_string();
+    let contract_response = create_contract(
+        &app,
+        &token,
+        &occupied_unit_id,
+        &today,
+        json!([new_tenant_party("Jana", true)]),
+    )
+    .await;
+    assert_eq!(contract_response.status(), StatusCode::CREATED);
+    let contract_id = json_body(contract_response).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let detail_response = app
+        .clone()
+        .oneshot(request(
+            "GET",
+            &format!("/properties/{property_id}"),
+            &token,
+            None,
+        ))
+        .await
+        .unwrap();
+    let detail_body = json_body(detail_response).await;
+    let units = detail_body["units"].as_array().unwrap();
+    let occupied = units
+        .iter()
+        .find(|unit| unit["id"] == occupied_unit_id)
+        .unwrap();
+    let vacant = units
+        .iter()
+        .find(|unit| unit["id"] == vacant_unit_id)
+        .unwrap();
+
+    assert_eq!(occupied["currentTenant"]["contractId"], contract_id);
+    assert_eq!(occupied["currentTenant"]["firstName"], "Jana");
+    assert_eq!(occupied["currentTenant"]["lastName"], "Nováková");
+    assert!(vacant["currentTenant"].is_null());
+}
+
 #[tokio::test]
 #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
 async fn workspace_a_cannot_update_or_archive_workspace_bs_property() {

@@ -169,8 +169,11 @@ pub fn validate_period_start(period_start: NaiveDate) -> Result<(), Vec<FieldErr
     Ok(())
 }
 
-/// The last day of the calendar month `date` falls in.
-fn end_of_month(date: NaiveDate) -> NaiveDate {
+/// The last day of the calendar month `date` falls in. `pub(crate)` so
+/// `recurring_charge`'s billing-period alignment check can reuse the exact
+/// same short-month clamping this module already established for `due_day`,
+/// rather than duplicating it.
+pub(crate) fn end_of_month(date: NaiveDate) -> NaiveDate {
     let (next_year, next_month) = if date.month() == 12 {
         (date.year() + 1, 1)
     } else {
@@ -184,7 +187,8 @@ fn end_of_month(date: NaiveDate) -> NaiveDate {
 
 /// The number of days in the calendar month `period_start` (which must be
 /// the first of that month — see [`validate_period_start`]) falls in.
-fn days_in_month(period_start: NaiveDate) -> i64 {
+/// `pub(crate)` for the same reason as [`end_of_month`].
+pub(crate) fn days_in_month(period_start: NaiveDate) -> i64 {
     (end_of_month(period_start) - period_start).num_days() + 1
 }
 

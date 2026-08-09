@@ -243,6 +243,14 @@ was split into smaller implementation units.
   elsewhere.
 - Out of scope, as planned: recording incoming payments — a later, focused
   PR.
+- **Later removed** (contract-detail redesign): `ObligationTimelineSection`
+  and `lib/obligationTotals.ts` no longer exist. The manual "Vygenerovat"
+  action this UI depended on was rejected as broken UX — obligations
+  should populate on their own, not by a button click — and no automatic
+  replacement exists yet. `AdjustmentsSection` and the PR 2.4 backend
+  (`domain::monthly_obligation`, `POST .../obligations/generate`) are
+  unaffected and still exist; only this specific frontend combination was
+  removed. See CLAUDE.md's "One-off adjustments" section.
 
 ## Phase 3 — Payments, allocation, and arrears
 

@@ -88,7 +88,7 @@ export function StepUnitCount({
               value={count}
               onChange={(event) => setCount(clamp(Number(event.target.value) || 0))}
               aria-label="Počet jednotek"
-              className="w-20 rounded-md border border-slate-300 px-3 py-2 text-center text-sm text-slate-900"
+              className="w-20 rounded-md border border-slate-300 bg-white px-3 py-2 text-center text-sm text-slate-900"
             />
             <Button
               type="button"
