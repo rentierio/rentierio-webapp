@@ -348,7 +348,7 @@ test.describe("rental contracts", () => {
     await endsOnDialog.getByLabel("Nové datum ukončení").fill("2028-12-31");
     await endsOnDialog.getByRole("button", { name: "Navrhnout změnu" }).click();
     await endsOnDialog.waitFor({ state: "hidden" });
-    await expect(page.getByText("Návrh do 31. 12. 2028 · prodloužení nájmu")).toBeVisible();
+    await expect(page.getByText("Návrh do 31. 12. 2028 · změna doby nájmu")).toBeVisible();
     // The contract's own real "Doba nájmu" stays indefinite, still shown
     // in full — untouched by the proposal, which isn't real until a
     // future amendment applies it.
@@ -390,7 +390,7 @@ test.describe("rental contracts", () => {
     // plural form and no leftover propose link.
     await page.reload();
     await page.getByRole("heading", { name: "Dům Dodatky · Byt 1" }).waitFor({ timeout: 10_000 });
-    await expect(page.getByText("Návrh do 31. 12. 2028 · prodloužení nájmu")).toBeVisible();
+    await expect(page.getByText("Návrh do 31. 12. 2028 · změna doby nájmu")).toBeVisible();
     await expect(page.getByText("Návrh 13 500,00 Kč · navýšení nájemného")).toBeVisible();
     await expect(page.getByText("Návrh 20. den v měsíci · změna dne splatnosti")).toBeVisible();
     await expect(termsCard.getByText(/^3 navržené změny ·/)).toBeVisible();
@@ -404,7 +404,7 @@ test.describe("rental contracts", () => {
     await cancelDialog.waitFor();
     await cancelDialog.getByRole("button", { name: "Zrušit návrh" }).click();
     await cancelDialog.waitFor({ state: "hidden" });
-    await expect(page.getByText("Návrh do 31. 12. 2028 · prodloužení nájmu")).not.toBeVisible();
+    await expect(page.getByText("Návrh do 31. 12. 2028 · změna doby nájmu")).not.toBeVisible();
     // The other, independent proposals are unaffected, and the header
     // link comes back once "doby nájmu" has no pending change again.
     await expect(page.getByText("Návrh 13 500,00 Kč · navýšení nájemného")).toBeVisible();
@@ -736,7 +736,12 @@ test.describe("rental contracts", () => {
 
     // Change the water charge, effective from the next period — "Platí od"
     // already defaults to "the nearest period that hasn't started yet".
-    const waterRow = page.getByRole("row", { name: /Vodné a stočné/ });
+    // Scoped to the current-charges table specifically: "Historie změn"'s
+    // own rows share the same `role="row"` and also mention "Vodné a
+    // stočné" (its transition line embeds both the old and new amount),
+    // so an unscoped page-wide lookup would ambiguously match both tables.
+    const currentChargesTable = page.getByRole("table", { name: "Aktuální poplatky" });
+    const waterRow = currentChargesTable.getByRole("row", { name: /Vodné a stočné/ });
     await waterRow.getByRole("button", { name: "Změnit" }).click();
     const supersedeDialog = page.getByRole("dialog", { name: "Upravit poplatek: Vodné a stočné" });
     await supersedeDialog.waitFor();
@@ -796,8 +801,9 @@ test.describe("rental contracts", () => {
     await expect(changeLog.getByText(/650,00 → 720,00 Kč/)).not.toBeVisible();
 
     // End the fixed (waste) charge with no replacement — "Platí do"
-    // already defaults to the end of the currently active period.
-    const wasteRow = page.getByRole("row", { name: /Odpad/ });
+    // already defaults to the end of the currently active period. Scoped
+    // to the current-charges table for the same reason `waterRow` is above.
+    const wasteRow = currentChargesTable.getByRole("row", { name: /Odpad/ });
     await wasteRow.getByRole("button", { name: "Ukončit" }).click();
     const endDialog = page.getByRole("dialog", { name: "Ukončit poplatek: Odpad?" });
     await endDialog.waitFor();
