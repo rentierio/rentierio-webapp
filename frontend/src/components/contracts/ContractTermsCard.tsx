@@ -1,7 +1,11 @@
 import { useState } from "react";
+import { Link } from "@tanstack/react-router";
 
 import type {
   ContractSummary,
+  PendingEndsOnChange,
+  PendingMonthlyRentAmountChange,
+  PendingPaymentDueDayChange,
   ProposeEndsOnChangeInput,
   ProposeMonthlyRentAmountChangeInput,
   ProposePaymentDueDayChangeInput,
@@ -63,6 +67,112 @@ function extractPendingFieldErrors(error: unknown): Record<string, string> | nul
   return mapped;
 }
 
+/** `Návrh {value} · {kind}` — the amber-free inline preview a proposed
+ * change renders as, directly under the condition it targets. `Upravit`/
+ * `Zrušit` act on this specific proposal, not on the card as a whole —
+ * `fieldLabel` (e.g. "doby nájmu", matching the propose/confirm dialogs'
+ * own title wording) only drives each button's `aria-label`, so multiple
+ * simultaneous proposals stay independently targetable for assistive tech
+ * and tests without changing either button's visible text. */
+function PendingChangeRow({
+  valueText,
+  kindText,
+  fieldLabel,
+  onEdit,
+  onRequestCancelChange,
+}: {
+  valueText: string;
+  kindText: string;
+  fieldLabel: string;
+  onEdit: () => void;
+  onRequestCancelChange: () => void;
+}) {
+  return (
+    <div className="flex items-baseline justify-between gap-3 border-l-2 border-brand-600 py-0.5 pl-2.5">
+      <p className="text-[13px] text-slate-700">
+        <span className="font-semibold text-brand-700">Návrh</span> {valueText} · {kindText}
+      </p>
+      <div className="flex gap-3">
+        <button
+          type="button"
+          className="text-[13px] font-medium text-brand-600 hover:text-brand-700"
+          aria-label={`Upravit navrženou změnu ${fieldLabel}`}
+          onClick={onEdit}
+        >
+          Upravit
+        </button>
+        <button
+          type="button"
+          className="text-[13px] font-medium text-red-600 hover:text-red-700"
+          aria-label={`Zrušit navrženou změnu ${fieldLabel}`}
+          onClick={onRequestCancelChange}
+        >
+          Zrušit
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function describeEndsOnProposal(currentEndsOn: string | null, pending: PendingEndsOnChange) {
+  const valueText = pending.endsOn ? `do ${formatIsoDate(pending.endsOn)}` : "na dobu neurčitou";
+  let kindText: string;
+  if (pending.endsOn === null) {
+    kindText = "změna na dobu neurčitou";
+  } else if (currentEndsOn === null) {
+    kindText = "změna doby nájmu";
+  } else if (pending.endsOn > currentEndsOn) {
+    kindText = "prodloužení nájmu";
+  } else {
+    kindText = "zkrácení nájmu";
+  }
+  return { valueText, kindText };
+}
+
+function describeRentProposal(
+  currentMonthlyRentAmountMinor: number,
+  pending: PendingMonthlyRentAmountChange,
+  currencyCode: string,
+) {
+  return {
+    valueText: formatMoney(pending.monthlyRentAmountMinor, currencyCode),
+    kindText:
+      pending.monthlyRentAmountMinor > currentMonthlyRentAmountMinor
+        ? "navýšení nájemného"
+        : "snížení nájemného",
+  };
+}
+
+function describeDueDayProposal(pending: PendingPaymentDueDayChange) {
+  return {
+    valueText: `${pending.paymentDueDay}. den v měsíci`,
+    kindText: "změna dne splatnosti",
+  };
+}
+
+/** Czech "1 navržená změna"/"2 navržené změny"/"5 navržených změn"
+ * agreement — mirrors `contractOptions.ts`'s `pluralizeDays`, kept local
+ * since it's only ever used by this card's own footer. */
+function pluralizeChanges(count: number): string {
+  if (count === 1) {
+    return "1 navržená změna";
+  }
+  if (count >= 2 && count <= 4) {
+    return `${count} navržené změny`;
+  }
+  return `${count} navržených změn`;
+}
+
+/** The footer's own summary line, derived entirely from the contract's
+ * live proposals — never hardcoded. `earliestProposedAt` is an ISO
+ * datetime; only its date portion is shown. */
+function describePendingChangesSummary(pendingCount: number, earliestProposedAt: string): string {
+  const pronoun = pendingCount === 1 ? "ji" : "je";
+  return `${pluralizeChanges(pendingCount)} · účinnost od ${formatIsoDate(
+    earliestProposedAt.slice(0, 10),
+  )}. Schválí ${pronoun} až podepsaný dodatek.`;
+}
+
 /** The Přehled tab's "Podmínky smlouvy" card — the design's fixed six
  * fields, plus two conditional ones (skutečné ukončení, poznámka) this
  * codebase already tracked before the redesign and that would otherwise be
@@ -71,13 +181,22 @@ function extractPendingFieldErrors(error: unknown): Record<string, string> | nul
  * Once a contract is signed (`status === "confirmed"`), its own
  * `monthlyRentAmountMinor`/`endsOn`/`paymentDueDay` can no longer be
  * edited directly — see CLAUDE.md's "People and rental contracts" section
- * — so this card is where a landlord instead *proposes* a pending change
- * to any of the three fields, shown here as an amber preview (mirroring
- * `ChargesSummaryCard`'s own "scheduled change" treatment) until a future
- * amendment-generation feature applies it. The rent proposal here is
- * deliberately independent of the contract's own `rent`-category
- * recurring charge on the Poplatky tab, which remains the sole mechanism
- * actually pricing what's billed. */
+ * — so a landlord instead *proposes* a pending change to any of the three
+ * fields. Each proposal renders inline under the exact condition it
+ * targets (`PendingChangeRow`) rather than as a card-wide banner, so it
+ * reads as "this specific term has a pending change" and not "something
+ * changed about the card." The current value is never struck through —
+ * it's still the one in force. `Navrhnout změnu` for a field that has no
+ * pending change lives in the card header (one link per proposable field
+ * still open, not one link per field's own row) so it never gets visually
+ * mistaken for belonging to whichever field happens to render last. The
+ * footer only appears with at least one live proposal, and only ever
+ * links out to Dokumenty for the actual amendment — this card itself has
+ * no "Vytvořit dodatek" action.
+ *
+ * The rent proposal here is deliberately independent of the contract's
+ * own `rent`-category recurring charge on the Poplatky tab, which remains
+ * the sole mechanism actually pricing what's billed. */
 export function ContractTermsCard({ contract }: { contract: ContractSummary }) {
   const proposeEndsOnChange = useProposeEndsOnChange(contract.id);
   const cancelPendingEndsOnChange = useCancelPendingEndsOnChange(contract.id);
@@ -144,209 +263,196 @@ export function ContractTermsCard({ contract }: { contract: ContractSummary }) {
     });
   }
 
+  const pendingProposedAtDates = [
+    contract.pendingEndsOnChange?.proposedAt,
+    contract.pendingMonthlyRentAmountChange?.proposedAt,
+    contract.pendingPaymentDueDayChange?.proposedAt,
+  ].filter((proposedAt): proposedAt is string => proposedAt != null);
+  const pendingCount = pendingProposedAtDates.length;
+  // ISO 8601 datetimes sort correctly as plain strings.
+  const earliestProposedAt =
+    pendingCount > 0 ? pendingProposedAtDates.reduce((a, b) => (a < b ? a : b)) : null;
+
   return (
-    // A plain div here, not `Card`: passing `p-0` to override `Card`'s own
-    // `p-6` doesn't actually win the cascade — see
-    // RecurringChargesSection.tsx's identical comment.
     <div className="flex flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
-      <div className="border-b border-slate-200 px-5 py-4">
-        <h2 className="text-base font-semibold text-slate-900">Podmínky smlouvy</h2>
+      <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+        <h2 className="text-[15px] font-semibold text-slate-900">Podmínky smlouvy</h2>
+        {canProposeChanges ? (
+          <div className="flex items-center gap-4">
+            {!contract.pendingEndsOnChange ? (
+              <button
+                type="button"
+                className="text-[13px] font-medium text-brand-600 hover:text-brand-700"
+                aria-label="Navrhnout změnu doby nájmu"
+                onClick={() => {
+                  setEndsOnError(null);
+                  setEndsOnFieldErrors(null);
+                  setEndsOnDialogOpen(true);
+                }}
+              >
+                Navrhnout změnu
+              </button>
+            ) : null}
+            {!contract.pendingMonthlyRentAmountChange ? (
+              <button
+                type="button"
+                className="text-[13px] font-medium text-brand-600 hover:text-brand-700"
+                aria-label="Navrhnout změnu nájemného"
+                onClick={() => {
+                  setRentError(null);
+                  setRentFieldErrors(null);
+                  setRentDialogOpen(true);
+                }}
+              >
+                Navrhnout změnu
+              </button>
+            ) : null}
+            {!contract.pendingPaymentDueDayChange ? (
+              <button
+                type="button"
+                className="text-[13px] font-medium text-brand-600 hover:text-brand-700"
+                aria-label="Navrhnout změnu dne splatnosti"
+                onClick={() => {
+                  setDueDayError(null);
+                  setDueDayFieldErrors(null);
+                  setDueDayDialogOpen(true);
+                }}
+              >
+                Navrhnout změnu
+              </button>
+            ) : null}
+          </div>
+        ) : null}
       </div>
-      <div className="grid grid-cols-1 gap-x-6 gap-y-4 px-5 py-5 sm:grid-cols-2">
-        <div>
-          <p className="text-sm text-slate-500">Stav smlouvy</p>
-          <p className="text-sm text-slate-900">{CONTRACT_STATUS_LABELS[contract.status]}</p>
-        </div>
-        <div>
-          <p className="text-sm text-slate-500">Doba nájmu</p>
-          <p className="text-sm text-slate-900">
-            {formatContractPeriod(contract.startsOn, contract.endsOn)}
-          </p>
-          {contract.pendingEndsOnChange ? (
-            <div className="mt-1.5 rounded-md bg-amber-50 px-2 py-1.5">
-              <p className="text-xs text-amber-900">
-                Navrženo:{" "}
-                {contract.pendingEndsOnChange.endsOn
-                  ? `do ${formatIsoDate(contract.pendingEndsOnChange.endsOn)}`
-                  : "na dobu neurčitou"}
-              </p>
-            </div>
-          ) : null}
-          {canProposeChanges ? (
-            <div className="mt-1 flex gap-3">
-              {contract.pendingEndsOnChange ? (
-                <>
-                  <button
-                    type="button"
-                    className="text-[13px] font-medium text-brand-600 hover:text-brand-700"
-                    onClick={() => {
-                      setEndsOnError(null);
-                      setEndsOnFieldErrors(null);
-                      setEndsOnDialogOpen(true);
-                    }}
-                  >
-                    Upravit
-                  </button>
-                  <button
-                    type="button"
-                    className="text-[13px] font-medium text-red-600 hover:text-red-700"
-                    onClick={() => {
-                      setCancelEndsOnError(null);
-                      setCancelEndsOnOpen(true);
-                    }}
-                  >
-                    Zrušit
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  className="text-[13px] font-medium text-brand-600 hover:text-brand-700"
-                  onClick={() => {
-                    setEndsOnError(null);
-                    setEndsOnFieldErrors(null);
-                    setEndsOnDialogOpen(true);
-                  }}
-                >
-                  Navrhnout změnu
-                </button>
-              )}
-            </div>
-          ) : null}
-        </div>
-        <div>
-          <p className="text-sm text-slate-500">Smluvní měsíční nájemné</p>
-          <p className="text-sm text-slate-900">
-            {formatMoney(contract.monthlyRentAmountMinor, contract.currencyCode)}
-          </p>
-          {contract.pendingMonthlyRentAmountChange ? (
-            <div className="mt-1.5 rounded-md bg-amber-50 px-2 py-1.5">
-              <p className="text-xs text-amber-900">
-                Navrženo:{" "}
-                {formatMoney(
-                  contract.pendingMonthlyRentAmountChange.monthlyRentAmountMinor,
-                  contract.currencyCode,
-                )}
-              </p>
-            </div>
-          ) : null}
-          {canProposeChanges ? (
-            <div className="mt-1 flex gap-3">
-              {contract.pendingMonthlyRentAmountChange ? (
-                <>
-                  <button
-                    type="button"
-                    className="text-[13px] font-medium text-brand-600 hover:text-brand-700"
-                    onClick={() => {
-                      setRentError(null);
-                      setRentFieldErrors(null);
-                      setRentDialogOpen(true);
-                    }}
-                  >
-                    Upravit
-                  </button>
-                  <button
-                    type="button"
-                    className="text-[13px] font-medium text-red-600 hover:text-red-700"
-                    onClick={() => {
-                      setCancelRentError(null);
-                      setCancelRentOpen(true);
-                    }}
-                  >
-                    Zrušit
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  className="text-[13px] font-medium text-brand-600 hover:text-brand-700"
-                  onClick={() => {
-                    setRentError(null);
-                    setRentFieldErrors(null);
-                    setRentDialogOpen(true);
-                  }}
-                >
-                  Navrhnout změnu
-                </button>
-              )}
-            </div>
-          ) : null}
-        </div>
-        <div>
-          <p className="text-sm text-slate-500">Vratná kauce (požadováno)</p>
-          <p className="text-sm text-slate-900">
-            {formatMoney(contract.requiredDepositAmountMinor, contract.currencyCode)}
-          </p>
-        </div>
-        <div>
-          <p className="text-sm text-slate-500">Den splatnosti</p>
-          <p className="text-sm text-slate-900">{contract.paymentDueDay}. den v měsíci</p>
-          {contract.pendingPaymentDueDayChange ? (
-            <div className="mt-1.5 rounded-md bg-amber-50 px-2 py-1.5">
-              <p className="text-xs text-amber-900">
-                Navrženo: {contract.pendingPaymentDueDayChange.paymentDueDay}. den v měsíci
-              </p>
-            </div>
-          ) : null}
-          {canProposeChanges ? (
-            <div className="mt-1 flex gap-3">
-              {contract.pendingPaymentDueDayChange ? (
-                <>
-                  <button
-                    type="button"
-                    className="text-[13px] font-medium text-brand-600 hover:text-brand-700"
-                    onClick={() => {
-                      setDueDayError(null);
-                      setDueDayFieldErrors(null);
-                      setDueDayDialogOpen(true);
-                    }}
-                  >
-                    Upravit
-                  </button>
-                  <button
-                    type="button"
-                    className="text-[13px] font-medium text-red-600 hover:text-red-700"
-                    onClick={() => {
-                      setCancelDueDayError(null);
-                      setCancelDueDayOpen(true);
-                    }}
-                  >
-                    Zrušit
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  className="text-[13px] font-medium text-brand-600 hover:text-brand-700"
-                  onClick={() => {
-                    setDueDayError(null);
-                    setDueDayFieldErrors(null);
-                    setDueDayDialogOpen(true);
-                  }}
-                >
-                  Navrhnout změnu
-                </button>
-              )}
-            </div>
-          ) : null}
-        </div>
-        <div>
-          <p className="text-sm text-slate-500">Číslo smlouvy</p>
-          <p className="text-sm text-slate-900">{contract.contractNumber ?? "—"}</p>
-        </div>
-        {contract.terminatedOn ? (
+
+      <div className="grid grid-cols-1 gap-5 gap-x-8 px-6 py-5 md:grid-cols-2">
+        <div className="flex flex-col gap-1.5">
           <div>
-            <p className="text-sm text-slate-500">Skutečné ukončení</p>
-            <p className="text-sm text-slate-900">{formatIsoDate(contract.terminatedOn)}</p>
+            <p className="text-[13px] text-slate-500">Stav smlouvy</p>
+            <p className="text-sm text-slate-900">{CONTRACT_STATUS_LABELS[contract.status]}</p>
+          </div>
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <div>
+            <p className="text-[13px] text-slate-500">Doba nájmu</p>
+            <p className="text-sm text-slate-900">
+              {formatContractPeriod(contract.startsOn, contract.endsOn)}
+            </p>
+          </div>
+          {contract.pendingEndsOnChange ? (
+            <PendingChangeRow
+              {...describeEndsOnProposal(contract.endsOn, contract.pendingEndsOnChange)}
+              fieldLabel="doby nájmu"
+              onEdit={() => {
+                setEndsOnError(null);
+                setEndsOnFieldErrors(null);
+                setEndsOnDialogOpen(true);
+              }}
+              onRequestCancelChange={() => {
+                setCancelEndsOnError(null);
+                setCancelEndsOnOpen(true);
+              }}
+            />
+          ) : null}
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <div>
+            <p className="text-[13px] text-slate-500">Smluvní měsíční nájemné</p>
+            <p className="text-sm text-slate-900">
+              {formatMoney(contract.monthlyRentAmountMinor, contract.currencyCode)}
+            </p>
+          </div>
+          {contract.pendingMonthlyRentAmountChange ? (
+            <PendingChangeRow
+              {...describeRentProposal(
+                contract.monthlyRentAmountMinor,
+                contract.pendingMonthlyRentAmountChange,
+                contract.currencyCode,
+              )}
+              fieldLabel="nájemného"
+              onEdit={() => {
+                setRentError(null);
+                setRentFieldErrors(null);
+                setRentDialogOpen(true);
+              }}
+              onRequestCancelChange={() => {
+                setCancelRentError(null);
+                setCancelRentOpen(true);
+              }}
+            />
+          ) : null}
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <div>
+            <p className="text-[13px] text-slate-500">Vratná kauce (požadováno)</p>
+            <p className="text-sm text-slate-900">
+              {formatMoney(contract.requiredDepositAmountMinor, contract.currencyCode)}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <div>
+            <p className="text-[13px] text-slate-500">Den splatnosti</p>
+            <p className="text-sm text-slate-900">{contract.paymentDueDay}. den v měsíci</p>
+          </div>
+          {contract.pendingPaymentDueDayChange ? (
+            <PendingChangeRow
+              {...describeDueDayProposal(contract.pendingPaymentDueDayChange)}
+              fieldLabel="dne splatnosti"
+              onEdit={() => {
+                setDueDayError(null);
+                setDueDayFieldErrors(null);
+                setDueDayDialogOpen(true);
+              }}
+              onRequestCancelChange={() => {
+                setCancelDueDayError(null);
+                setCancelDueDayOpen(true);
+              }}
+            />
+          ) : null}
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <div>
+            <p className="text-[13px] text-slate-500">Číslo smlouvy</p>
+            <p className="text-sm text-slate-900">{contract.contractNumber ?? "—"}</p>
+          </div>
+        </div>
+
+        {contract.terminatedOn ? (
+          <div className="flex flex-col gap-1.5">
+            <div>
+              <p className="text-[13px] text-slate-500">Skutečné ukončení</p>
+              <p className="text-sm text-slate-900">{formatIsoDate(contract.terminatedOn)}</p>
+            </div>
           </div>
         ) : null}
         {contract.note ? (
-          <div className="sm:col-span-2">
-            <p className="text-sm text-slate-500">Poznámka</p>
-            <p className="text-sm text-slate-900">{contract.note}</p>
+          <div className="flex flex-col gap-1.5 md:col-span-2">
+            <div>
+              <p className="text-[13px] text-slate-500">Poznámka</p>
+              <p className="text-sm text-slate-900">{contract.note}</p>
+            </div>
           </div>
         ) : null}
       </div>
+
+      {pendingCount > 0 && earliestProposedAt ? (
+        <div className="flex flex-wrap items-center justify-between gap-4 border-t border-slate-200 bg-slate-50 px-6 py-[11px] text-[13px] text-slate-500 md:flex-nowrap">
+          <p>{describePendingChangesSummary(pendingCount, earliestProposedAt)}</p>
+          <Link
+            to="/app/contracts/$contractId/dokumenty"
+            params={{ contractId: contract.id }}
+            className="whitespace-nowrap font-medium text-brand-600 hover:text-brand-700"
+          >
+            Vytvořit dodatek v Dokumentech
+          </Link>
+        </div>
+      ) : null}
 
       {endsOnDialogOpen ? (
         <ProposeEndsOnChangeDialog

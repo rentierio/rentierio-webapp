@@ -336,62 +336,80 @@ test.describe("rental contracts", () => {
     // A signed contract can no longer be edited at all — there is no
     // "Upravit smlouvu" link/route anymore (see CLAUDE.md's "People and
     // rental contracts" section). Propose extending the lease term
-    // instead — shows an amber preview,
-    // never touching the contract's own real "Doba nájmu" value. The three
-    // "Navrhnout změnu" buttons appear in field order: Doba nájmu,
-    // Smluvní měsíční nájemné, Den splatnosti.
-    await page.getByRole("button", { name: "Navrhnout změnu" }).nth(0).click();
+    // instead — the card's header carries one "Navrhnout změnu" link per
+    // still-open field (same visible label, distinguished by aria-label),
+    // never a link glued under whichever field renders last.
+    const termsCard = page.locator("h2", { hasText: "Podmínky smlouvy" }).locator("xpath=../..");
+    await termsCard.getByRole("button", { name: "Navrhnout změnu doby nájmu" }).click();
     const endsOnDialog = page.getByRole("dialog", { name: "Navrhnout změnu doby nájmu" });
     await endsOnDialog.waitFor();
     await endsOnDialog.getByLabel("Na dobu neurčitou").uncheck();
     await endsOnDialog.getByLabel("Nové datum ukončení").fill("2028-12-31");
     await endsOnDialog.getByRole("button", { name: "Navrhnout změnu" }).click();
     await endsOnDialog.waitFor({ state: "hidden" });
-    await expect(page.getByText("Navrženo: do 31. 12. 2028")).toBeVisible();
-    // The contract's own real "Doba nájmu" stays indefinite — untouched by
-    // the proposal, which isn't real until a future amendment applies it.
+    await expect(page.getByText("Návrh do 31. 12. 2028 · prodloužení nájmu")).toBeVisible();
+    // The contract's own real "Doba nájmu" stays indefinite, still shown
+    // in full — untouched by the proposal, which isn't real until a
+    // future amendment applies it.
     await expect(page.getByText("– neurčito")).toBeVisible();
+    // The header no longer offers a fresh "doby nájmu" proposal while one
+    // is already pending, and this card has no "Vytvořit dodatek" button
+    // of its own — only a link out to Dokumenty (checked below).
+    await expect(
+      termsCard.getByRole("button", { name: "Navrhnout změnu doby nájmu" }),
+    ).toHaveCount(0);
+    await expect(termsCard.getByRole("button", { name: "Vytvořit dodatek" })).toHaveCount(0);
+    await expect(termsCard.getByText(/^1 navržená změna ·/)).toBeVisible();
+    await expect(
+      termsCard.getByRole("link", { name: "Vytvořit dodatek v Dokumentech" }),
+    ).toBeVisible();
 
     // Propose a new monthly rent amount too — independent of the `rent`
     // recurring charge that actually prices what's billed.
-    await page.getByRole("button", { name: "Navrhnout změnu" }).nth(0).click();
+    await termsCard.getByRole("button", { name: "Navrhnout změnu nájemného" }).click();
     const rentDialog = page.getByRole("dialog", { name: "Navrhnout změnu nájemného" });
     await rentDialog.waitFor();
     await rentDialog.getByLabel(/Nové měsíční nájemné/).fill("13500");
     await rentDialog.getByRole("button", { name: "Navrhnout změnu" }).click();
     await rentDialog.waitFor({ state: "hidden" });
-    await expect(page.getByText("Navrženo: 13 500,00 Kč")).toBeVisible();
+    await expect(page.getByText("Návrh 13 500,00 Kč · navýšení nájemného")).toBeVisible();
 
     // Propose a new payment due day too.
-    await page.getByRole("button", { name: "Navrhnout změnu" }).click();
+    await termsCard.getByRole("button", { name: "Navrhnout změnu dne splatnosti" }).click();
     const dueDayDialog = page.getByRole("dialog", { name: "Navrhnout změnu dne splatnosti" });
     await dueDayDialog.waitFor();
     await dueDayDialog.getByLabel("Nový den splatnosti").fill("20");
     await dueDayDialog.getByRole("button", { name: "Navrhnout změnu" }).click();
     await dueDayDialog.waitFor({ state: "hidden" });
-    await expect(page.getByText("Navrženo: 20. den v měsíci")).toBeVisible();
+    await expect(page.getByText("Návrh 20. den v měsíci · změna dne splatnosti")).toBeVisible();
 
-    // Reload and verify all three proposals persisted.
+    // Reload and verify all three proposals persisted, with the footer's
+    // plural form and no leftover propose links.
     await page.reload();
     await page.getByRole("heading", { name: "Dům Dodatky · Byt 1" }).waitFor({ timeout: 10_000 });
-    await expect(page.getByText("Navrženo: do 31. 12. 2028")).toBeVisible();
-    await expect(page.getByText("Navrženo: 13 500,00 Kč")).toBeVisible();
-    await expect(page.getByText("Navrženo: 20. den v měsíci")).toBeVisible();
+    await expect(page.getByText("Návrh do 31. 12. 2028 · prodloužení nájmu")).toBeVisible();
+    await expect(page.getByText("Návrh 13 500,00 Kč · navýšení nájemného")).toBeVisible();
+    await expect(page.getByText("Návrh 20. den v měsíci · změna dne splatnosti")).toBeVisible();
+    await expect(termsCard.getByText(/^3 navržené změny ·/)).toBeVisible();
+    await expect(termsCard.getByRole("button", { name: /Navrhnout změnu/ })).toHaveCount(0);
 
-    // Cancel the doba nájmu proposal via its own row's "Zrušit" link. Two
-    // levels up from the amber preview's own text reaches the field's
-    // outer container, which also holds the Upravit/Zrušit actions as a
-    // sibling of the preview.
-    const endsOnRow = page.getByText("Navrženo: do 31. 12. 2028").locator("xpath=../..");
-    await endsOnRow.getByRole("button", { name: "Zrušit" }).click();
+    // Cancel the doba nájmu proposal via its own aria-labeled "Zrušit"
+    // action — no need to walk the DOM to disambiguate it from the other
+    // two proposals' own Zrušit buttons.
+    await termsCard.getByRole("button", { name: "Zrušit navrženou změnu doby nájmu" }).click();
     const cancelDialog = page.getByRole("dialog", { name: "Zrušit navrženou změnu doby nájmu?" });
     await cancelDialog.waitFor();
     await cancelDialog.getByRole("button", { name: "Zrušit návrh" }).click();
     await cancelDialog.waitFor({ state: "hidden" });
-    await expect(page.getByText("Navrženo: do 31. 12. 2028")).not.toBeVisible();
-    // The other, independent proposals are unaffected.
-    await expect(page.getByText("Navrženo: 13 500,00 Kč")).toBeVisible();
-    await expect(page.getByText("Navrženo: 20. den v měsíci")).toBeVisible();
+    await expect(page.getByText("Návrh do 31. 12. 2028 · prodloužení nájmu")).not.toBeVisible();
+    // The other, independent proposals are unaffected, and the field's own
+    // header link comes back once its proposal is gone.
+    await expect(page.getByText("Návrh 13 500,00 Kč · navýšení nájemného")).toBeVisible();
+    await expect(page.getByText("Návrh 20. den v měsíci · změna dne splatnosti")).toBeVisible();
+    await expect(termsCard.getByText(/^2 navržené změny ·/)).toBeVisible();
+    await expect(
+      termsCard.getByRole("button", { name: "Navrhnout změnu doby nájmu" }),
+    ).toBeVisible();
   });
 
   test("records and reverses a deposit movement through the real ledger API", async ({ page }) => {

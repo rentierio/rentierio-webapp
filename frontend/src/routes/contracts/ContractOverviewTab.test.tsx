@@ -14,6 +14,17 @@ import { renderApp } from "@/test/renderApp";
 const CONTRACT_ID = "aaaaaaaa-2222-4222-8222-222222222222";
 const PERSON_ID = "77777777-7777-4777-8777-777777777777";
 
+/** A pending-change row's own text ("Návrh …") is split across a `<span>`
+ * (the bold "Návrh" word) and plain sibling text — `getByText`'s default
+ * matcher can't match text split across elements, so this checks each
+ * element's own full (whitespace-normalized) `textContent` instead. Only
+ * the row's own `<p>` has exactly this text; its wrapping `<div>` also
+ * contains the Upravit/Zrušit buttons' text, so it never falsely matches. */
+function pendingRowText(text: string) {
+  return (_content: string, element: Element | null) =>
+    (element?.textContent ?? "").replace(/\s+/g, " ").trim() === text;
+}
+
 function contractSummary(overrides: Record<string, unknown> = {}) {
   return {
     id: CONTRACT_ID,
@@ -34,6 +45,7 @@ function contractSummary(overrides: Record<string, unknown> = {}) {
     note: null,
     pendingEndsOnChange: null,
     pendingPaymentDueDayChange: null,
+    pendingMonthlyRentAmountChange: null,
     parties: [
       {
         personId: PERSON_ID,
@@ -264,7 +276,7 @@ describe("ContractOverviewTab", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("offers 'Navrhnout změnu' for doba nájmu, nájemné, and den splatnosti on a confirmed contract with no pending changes", async () => {
+  it("offers 'Navrhnout změnu' in the card header for doba nájmu, nájemné, and den splatnosti on a confirmed contract with no pending changes", async () => {
     fetchSpy = mockFetchRoutesByMethod({
       ...baseAuthHandlers(),
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: { GET: () => jsonResponse(contractSummary()) },
@@ -273,7 +285,16 @@ describe("ContractOverviewTab", () => {
     renderApp(`/app/contracts/${CONTRACT_ID}`);
     await screen.findByRole("heading", { name: "Dům Křižíkova · Byt 1" });
 
-    expect(screen.getAllByRole("button", { name: "Navrhnout změnu" })).toHaveLength(3);
+    // Each still-open field gets its own header link (same visible label,
+    // distinguished only by aria-label) — never one glued under the last
+    // field in the grid.
+    expect(screen.getAllByRole("button", { name: /Navrhnout změnu/ })).toHaveLength(3);
+    expect(screen.getByRole("button", { name: "Navrhnout změnu doby nájmu" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Navrhnout změnu nájemného" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Navrhnout změnu dne splatnosti" })).toBeInTheDocument();
+    // No card-wide footer without any live proposal.
+    expect(screen.queryByText(/navržená změna|navržené změny|navržených změn/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Vytvořit dodatek v Dokumentech" })).not.toBeInTheDocument();
   });
 
   it("hides 'Navrhnout změnu' once a contract is cancelled or terminated", async () => {
@@ -287,7 +308,7 @@ describe("ContractOverviewTab", () => {
     renderApp(`/app/contracts/${CONTRACT_ID}`);
     await screen.findByRole("heading", { name: "Dům Křižíkova · Byt 1" });
 
-    expect(screen.queryByRole("button", { name: "Navrhnout změnu" })).not.toBeInTheDocument();
+    expect(screen.queryAllByRole("button", { name: /Navrhnout změnu/ })).toHaveLength(0);
   });
 
   it("proposes an ends_on change, showing the amber preview, then edits and cancels it", async () => {
@@ -315,8 +336,7 @@ describe("ContractOverviewTab", () => {
     renderApp(`/app/contracts/${CONTRACT_ID}`);
     await screen.findByRole("heading", { name: "Dům Křižíkova · Byt 1" });
 
-    const proposeButtons = screen.getAllByRole("button", { name: "Navrhnout změnu" });
-    await user.click(proposeButtons[0] as HTMLElement);
+    await user.click(screen.getByRole("button", { name: "Navrhnout změnu doby nájmu" }));
     const dialog = await screen.findByRole("dialog", { name: "Navrhnout změnu doby nájmu" });
     fireEvent.change(within(dialog).getByLabelText("Nové datum ukončení"), {
       target: { value: "2028-12-31" },
@@ -327,11 +347,27 @@ describe("ContractOverviewTab", () => {
       expect(screen.queryByRole("dialog", { name: "Navrhnout změnu doby nájmu" })).not.toBeInTheDocument(),
     );
     expect(capturedBody).toMatchObject({ endsOn: "2028-12-31" });
-    expect(await screen.findByText("Navrženo: do 31. 12. 2028")).toBeInTheDocument();
+    // The original "Doba nájmu" value is untouched — still shown — and the
+    // proposal renders as its own inline "Návrh" line, not a card-wide
+    // amber banner, right under the condition it targets.
+    expect(screen.getByText("1. 1. 2027 – 31. 12. 2027")).toBeInTheDocument();
+    expect(
+      await screen.findByText(pendingRowText("Návrh do 31. 12. 2028 · prodloužení nájmu")),
+    ).toBeInTheDocument();
+    // The header no longer offers a fresh "endsOn" proposal while one is
+    // already pending.
+    expect(
+      screen.queryByRole("button", { name: "Navrhnout změnu doby nájmu" }),
+    ).not.toBeInTheDocument();
+    // The card footer only appears once a proposal exists.
+    expect(screen.getByText(/^1 navržená změna ·/)).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Vytvořit dodatek v Dokumentech" }),
+    ).toHaveAttribute("href", `/app/contracts/${CONTRACT_ID}/dokumenty`);
 
     // Editing reopens the dialog pre-filled and cancelling from inside it
     // opens the confirm dialog.
-    await user.click(screen.getByRole("button", { name: "Upravit" }));
+    await user.click(screen.getByRole("button", { name: "Upravit navrženou změnu doby nájmu" }));
     const editDialog = await screen.findByRole("dialog", { name: "Upravit navrženou změnu doby nájmu" });
     expect(within(editDialog).getByLabelText("Nové datum ukončení")).toHaveValue("2028-12-31");
     await user.click(within(editDialog).getByRole("button", { name: "Zrušit navrženou změnu" }));
@@ -339,7 +375,13 @@ describe("ContractOverviewTab", () => {
     const confirmDialog = await screen.findByRole("dialog", { name: "Zrušit navrženou změnu doby nájmu?" });
     await user.click(within(confirmDialog).getByRole("button", { name: "Zrušit návrh" }));
 
-    await waitFor(() => expect(screen.queryByText("Navrženo: do 31. 12. 2028")).not.toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.queryByText(pendingRowText("Návrh do 31. 12. 2028 · prodloužení nájmu"))).not.toBeInTheDocument(),
+    );
+    // The header link for this field reappears once its proposal is gone,
+    // and the footer disappears entirely.
+    expect(screen.getByRole("button", { name: "Navrhnout změnu doby nájmu" })).toBeInTheDocument();
+    expect(screen.queryByText(/navržená změna|navržené změny|navržených změn/)).not.toBeInTheDocument();
   });
 
   it("proposes and cancels a pending payment_due_day change", async () => {
@@ -368,22 +410,27 @@ describe("ContractOverviewTab", () => {
     renderApp(`/app/contracts/${CONTRACT_ID}`);
     await screen.findByRole("heading", { name: "Dům Křižíkova · Byt 1" });
 
-    const proposeButtons = screen.getAllByRole("button", { name: "Navrhnout změnu" });
-    await user.click(proposeButtons[2] as HTMLElement);
+    await user.click(screen.getByRole("button", { name: "Navrhnout změnu dne splatnosti" }));
     const dialog = await screen.findByRole("dialog", { name: "Navrhnout změnu dne splatnosti" });
     await user.clear(within(dialog).getByLabelText("Nový den splatnosti"));
     await user.type(within(dialog).getByLabelText("Nový den splatnosti"), "20");
     await user.click(within(dialog).getByRole("button", { name: "Navrhnout změnu" }));
 
-    expect(await screen.findByText("Navrženo: 20. den v měsíci")).toBeInTheDocument();
+    expect(await screen.findByText(pendingRowText("Návrh 20. den v měsíci · změna dne splatnosti"))).toBeInTheDocument();
+    // The original "Den splatnosti" value is untouched.
+    expect(screen.getByText("15. den v měsíci")).toBeInTheDocument();
+    expect(screen.getByText(/^1 navržená změna ·/)).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "Zrušit" }));
+    await user.click(screen.getByRole("button", { name: "Zrušit navrženou změnu dne splatnosti" }));
     const confirmDialog = await screen.findByRole("dialog", {
       name: "Zrušit navrženou změnu dne splatnosti?",
     });
     await user.click(within(confirmDialog).getByRole("button", { name: "Zrušit návrh" }));
 
-    await waitFor(() => expect(screen.queryByText("Navrženo: 20. den v měsíci")).not.toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.queryByText(pendingRowText("Návrh 20. den v měsíci · změna dne splatnosti"))).not.toBeInTheDocument(),
+    );
+    expect(screen.queryByText(/navržená změna|navržené změny|navržených změn/)).not.toBeInTheDocument();
   });
 
   it("proposes, edits, and cancels a pending monthly rent amount change", async () => {
@@ -411,8 +458,7 @@ describe("ContractOverviewTab", () => {
     renderApp(`/app/contracts/${CONTRACT_ID}`);
     await screen.findByRole("heading", { name: "Dům Křižíkova · Byt 1" });
 
-    const proposeButtons = screen.getAllByRole("button", { name: "Navrhnout změnu" });
-    await user.click(proposeButtons[1] as HTMLElement);
+    await user.click(screen.getByRole("button", { name: "Navrhnout změnu nájemného" }));
     const dialog = await screen.findByRole("dialog", { name: "Navrhnout změnu nájemného" });
     await user.clear(within(dialog).getByLabelText("Nové měsíční nájemné (CZK)"));
     await user.type(within(dialog).getByLabelText("Nové měsíční nájemné (CZK)"), "16000");
@@ -422,9 +468,13 @@ describe("ContractOverviewTab", () => {
       expect(screen.queryByRole("dialog", { name: "Navrhnout změnu nájemného" })).not.toBeInTheDocument(),
     );
     expect(capturedBody).toMatchObject({ monthlyRentAmountMinor: 1_600_000 });
-    expect(await screen.findByText("Navrženo: 16 000,00 Kč")).toBeInTheDocument();
+    // The original "Smluvní měsíční nájemné" value is untouched.
+    expect(screen.getByText("14 500,00 Kč")).toBeInTheDocument();
+    expect(
+      await screen.findByText(pendingRowText("Návrh 16 000,00 Kč · navýšení nájemného")),
+    ).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "Upravit" }));
+    await user.click(screen.getByRole("button", { name: "Upravit navrženou změnu nájemného" }));
     const editDialog = await screen.findByRole("dialog", { name: "Upravit navrženou změnu nájemného" });
     expect(within(editDialog).getByLabelText("Nové měsíční nájemné (CZK)")).toHaveValue("16000,00");
     await user.click(within(editDialog).getByRole("button", { name: "Zrušit navrženou změnu" }));
@@ -432,6 +482,54 @@ describe("ContractOverviewTab", () => {
     const confirmDialog = await screen.findByRole("dialog", { name: "Zrušit navrženou změnu nájemného?" });
     await user.click(within(confirmDialog).getByRole("button", { name: "Zrušit návrh" }));
 
-    await waitFor(() => expect(screen.queryByText("Navrženo: 16 000,00 Kč")).not.toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.queryByText(pendingRowText("Návrh 16 000,00 Kč · navýšení nájemného"))).not.toBeInTheDocument(),
+    );
+  });
+
+  it("shows the correct plural form and the nearest effective date with two pending proposals, and Zrušit removes only one", async () => {
+    let contract = contractSummary({
+      pendingEndsOnChange: { endsOn: "2028-12-31", proposedAt: "2027-01-05T00:00:00Z" },
+      pendingPaymentDueDayChange: { paymentDueDay: 20, proposedAt: "2027-01-02T00:00:00Z" },
+    });
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: { GET: () => jsonResponse(contract) },
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/pending-ends-on-change`]: {
+        DELETE: () => {
+          contract = contractSummary({
+            pendingPaymentDueDayChange: { paymentDueDay: 20, proposedAt: "2027-01-02T00:00:00Z" },
+          });
+          return jsonResponse(contract);
+        },
+      },
+    });
+    const user = userEvent.setup();
+
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+    await screen.findByRole("heading", { name: "Dům Křižíkova · Byt 1" });
+
+    expect(await screen.findByText(pendingRowText("Návrh do 31. 12. 2028 · prodloužení nájmu"))).toBeInTheDocument();
+    expect(screen.getByText(pendingRowText("Návrh 20. den v měsíci · změna dne splatnosti"))).toBeInTheDocument();
+    // 2027-01-02 (paymentDueDay) is earlier than 2027-01-05 (endsOn) — the
+    // footer shows the nearest of the two proposedAt dates.
+    expect(screen.getByText("2 navržené změny · účinnost od 2. 1. 2027. Schválí je až podepsaný dodatek.")).toBeInTheDocument();
+    // Only a proposable field with no pending change still offers to
+    // propose a new one — "nájemné" has none pending here.
+    expect(screen.getByRole("button", { name: "Navrhnout změnu nájemného" })).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Navrhnout změnu doby nájmu" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Zrušit navrženou změnu doby nájmu" }));
+    const confirmDialog = await screen.findByRole("dialog", { name: "Zrušit navrženou změnu doby nájmu?" });
+    await user.click(within(confirmDialog).getByRole("button", { name: "Zrušit návrh" }));
+
+    // Cancelling one proposal leaves the other untouched.
+    await waitFor(() =>
+      expect(screen.queryByText(pendingRowText("Návrh do 31. 12. 2028 · prodloužení nájmu"))).not.toBeInTheDocument(),
+    );
+    expect(screen.getByText(pendingRowText("Návrh 20. den v měsíci · změna dne splatnosti"))).toBeInTheDocument();
+    expect(screen.getByText(/^1 navržená změna ·/)).toBeInTheDocument();
   });
 });
