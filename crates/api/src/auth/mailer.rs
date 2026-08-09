@@ -2,7 +2,7 @@
 //! relay in staging/production).
 //!
 //! This module never logs a token, a complete login URL, or an email
-//! body – on failure it logs only the transport-level error, which
+//! body — on failure it logs only the transport-level error, which
 //! describes a connection/authentication problem, not message content.
 
 use lettre::message::header::ContentType;
@@ -53,6 +53,9 @@ fn build_transport(config: &Config) -> Result<AsyncSmtpTransport<Tokio1Executor>
 /// as visible text, and the TTL description). Neither is expected to
 /// contain HTML-significant characters in practice, but both are escaped
 /// defensively before interpolation rather than trusted as pre-sanitized.
+/// Deliberately does not escape `'` — safe only because every attribute in
+/// the template is double-quote delimited; a template that ever introduces
+/// a single-quoted attribute would need this extended.
 fn escape_html(input: &str) -> String {
     input
         .replace('&', "&amp;")
@@ -63,9 +66,13 @@ fn escape_html(input: &str) -> String {
 
 /// A self-contained HTML email (table-based layout, inline styles) so it
 /// renders consistently across mail clients that ignore `<style>` blocks:
-/// the Rentierio logo mark, a two-step instruction list, a large call-to-
-/// action button, and – in case the button doesn't render as a clickable
-/// link in some client – the same URL spelled out as plain text at the
+/// the Rentierio logo mark, a one-line instruction, and a large call-to-
+/// action button — the button's padding is done via `border` rather than
+/// `padding` because Outlook for Windows (the Word rendering engine)
+/// ignores `padding`/`display:inline-block` on an `<a>` but does honor
+/// `border`, so a border the same color as the background reads as padding
+/// there too. In case the button still doesn't render as a clickable link
+/// in some client, the same URL is spelled out as plain text at the
 /// bottom. `__VERIFY_URL__` and `__TTL__` are placeholders substituted by
 /// [`build_magic_link_message`]; using string replacement rather than
 /// `format!` avoids having to escape every literal `{`/`}` in the CSS below.
@@ -108,25 +115,11 @@ const MAGIC_LINK_HTML_TEMPLATE: &str = r##"<!DOCTYPE html>
           <tr>
             <td class="email-padding" bgcolor="#ffffff" style="padding: 40px; border-radius: 16px; border: 1px solid #e2e8f0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
               <h1 style="margin:0 0 16px; font-size:20px; line-height:28px; font-weight:700; color:#0f172a;">Přihlášení do aplikace Rentierio</h1>
-              <p style="margin:0 0 20px; font-size:15px; line-height:24px; color:#475569;">Obdrželi jsme žádost o přihlášení k vašemu účtu. Stačí dokončit dva kroky:</p>
-              <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin: 0 0 28px;">
-                <tr>
-                  <td valign="top" width="28" style="padding-bottom:12px;">
-                    <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr><td align="center" valign="middle" bgcolor="#eff6ff" width="22" height="22" style="width:22px; height:22px; border-radius:11px; font-size:12px; font-weight:700; color:#1d4ed8; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">1</td></tr></table>
-                  </td>
-                  <td valign="top" style="padding-bottom:12px; padding-left:10px; font-size:14px; line-height:22px; color:#334155; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">Klikněte na tlačítko „Přihlásit se“ níže.</td>
-                </tr>
-                <tr>
-                  <td valign="top" width="28">
-                    <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr><td align="center" valign="middle" bgcolor="#eff6ff" width="22" height="22" style="width:22px; height:22px; border-radius:11px; font-size:12px; font-weight:700; color:#1d4ed8; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">2</td></tr></table>
-                  </td>
-                  <td valign="top" style="padding-left:10px; font-size:14px; line-height:22px; color:#334155; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">Budete rovnou přihlášeni – žádné heslo není potřeba.</td>
-                </tr>
-              </table>
+              <p style="margin:0 0 28px; font-size:15px; line-height:24px; color:#475569;">Obdrželi jsme žádost o přihlášení k vašemu účtu. Klikněte na tlačítko níže – přihlásíte se rovnou, žádné heslo nepotřebujete.</p>
               <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin: 0 0 20px;">
                 <tr>
                   <td align="center" bgcolor="#1d4ed8" style="border-radius:8px;">
-                    <a href="__VERIFY_URL__" target="_blank" style="display:inline-block; padding:16px 48px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size:16px; font-weight:600; color:#ffffff; text-decoration:none; border-radius:8px;">Přihlásit se</a>
+                    <a href="__VERIFY_URL__" target="_blank" style="display:inline-block; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size:16px; font-weight:600; line-height:100%; color:#ffffff; text-decoration:none; border-radius:8px; border-style:solid; border-color:#1d4ed8; border-width:16px 48px;">Přihlásit se</a>
                   </td>
                 </tr>
               </table>
@@ -160,17 +153,22 @@ fn build_magic_link_message(
     let text_body = format!(
         "Přihlašovací odkaz do aplikace Rentierio\n\
          \n\
-         1. Otevřete tento odkaz:\n\
+         Klikněte na tento odkaz – přihlásíte se rovnou, žádné heslo nepotřebujete:\n\
          {verify_url}\n\
-         2. Budete rovnou přihlášeni – žádné heslo není potřeba.\n\
          \n\
          Odkaz je platný {ttl_description} a lze jej použít pouze jednou.\n\
          Pokud jste o přihlášení nežádali, tento e-mail prosím ignorujte.\n"
     );
 
+    // `__TTL__` substituted first: its value is always server-generated
+    // Czech text (see `format_ttl`) that can never contain `__VERIFY_URL__`,
+    // so this order can never have this second `.replace()` corrupt a URL
+    // already substituted by the first — unlike the reverse order, which
+    // could if a token's base64url alphabet ever happened to spell out
+    // `__TTL__`.
     let html_body = MAGIC_LINK_HTML_TEMPLATE
-        .replace("__VERIFY_URL__", &escape_html(verify_url))
-        .replace("__TTL__", &escape_html(ttl_description));
+        .replace("__TTL__", &escape_html(ttl_description))
+        .replace("__VERIFY_URL__", &escape_html(verify_url));
 
     Message::builder()
         .from(from.parse().map_err(|_| MailerError)?)
@@ -180,7 +178,7 @@ fn build_magic_link_message(
             // No explicit Content-Transfer-Encoding: lettre picks
             // quoted-printable automatically once a line (the link, which
             // can easily exceed the 76-character soft limit) is too long
-            // for 7bit/8bit – standard, universally supported by real mail
+            // for 7bit/8bit — standard, universally supported by real mail
             // relays and by Mailpit.
             MultiPart::alternative()
                 .singlepart(
@@ -198,7 +196,7 @@ fn build_magic_link_message(
 }
 
 /// Sends a magic-link email. `verify_url` must already be the complete
-/// link (including its `#token=...` fragment) – this function only builds
+/// link (including its `#token=...` fragment) — this function only builds
 /// and sends the message, it never generates or hashes tokens itself (see
 /// `crate::auth::tokens`).
 pub async fn send_magic_link_email(
@@ -213,7 +211,7 @@ pub async fn send_magic_link_email(
     // Deliberately not `error = %err`: a relay's rejection response can
     // echo the recipient address back in its text (e.g. "550 5.1.1
     // <user@...>: Recipient address rejected"), which would leak it into
-    // logs – exactly what this module's doc comment promises not to do.
+    // logs — exactly what this module's doc comment promises not to do.
     transport.send(message).await.map_err(|_| {
         tracing::warn!("failed to send magic-link email via SMTP");
         MailerError
@@ -225,7 +223,7 @@ pub async fn send_magic_link_email(
 /// Picks the correct Czech accusative form for a count of a feminine unit
 /// noun (e.g. "minuta"/"sekunda"). Unlike Russian/Polish, standard Czech
 /// does not apply the singular/few forms to compound numbers by their
-/// last digit – only the literal counts 1 and 2-4 take them ("21 minut",
+/// last digit — only the literal counts 1 and 2-4 take them ("21 minut",
 /// not "21 minutu"; "22 minut", not "22 minuty"); every other count (0,
 /// 5+, 11-20, and all compounds) takes the many/genitive-plural form.
 /// This matches Unicode CLDR's plural rule for `cs`.
@@ -239,7 +237,7 @@ fn czech_unit_form(count: u64, singular: &str, few: &str, many: &str) -> String 
 }
 
 /// Renders a TTL as a short, grammatically correct Czech duration
-/// description, in whichever unit keeps it non-zero – a sub-minute TTL
+/// description, in whichever unit keeps it non-zero — a sub-minute TTL
 /// (unusual, but not forbidden by configuration) must never read as "0
 /// minut".
 fn format_ttl(ttl_seconds: u64) -> String {
@@ -259,7 +257,7 @@ mod tests {
     /// The real message is quoted-printable encoded (see the comment on
     /// `build_magic_link_message`'s `.multipart(...)` call) because the
     /// link can easily exceed the 76-character soft line-length limit that
-    /// would otherwise be required for 7bit/8bit – so asserting on the raw
+    /// would otherwise be required for 7bit/8bit — so asserting on the raw
     /// formatted message would otherwise see `=3D` instead of `=`, etc.
     fn decode_quoted_printable(input: &str) -> String {
         let unwrapped = input.replace("=\r\n", "").replace("=\n", "");
@@ -298,6 +296,18 @@ mod tests {
         assert!(formatted.contains("text/plain"));
         assert!(formatted.contains("text/html"));
         assert!(decoded.contains("15 minut"));
+        // Guards against a typo'd placeholder name in either
+        // `MAGIC_LINK_HTML_TEMPLATE` or `build_magic_link_message`'s
+        // `.replace()` calls surviving unnoticed — a mismatch there is no
+        // longer a compile error the way a `format!` argument mismatch
+        // would be.
+        assert!(!decoded.contains("__VERIFY_URL__"));
+        assert!(!decoded.contains("__TTL__"));
+    }
+
+    #[test]
+    fn escape_html_escapes_all_html_significant_characters() {
+        assert_eq!(escape_html("a&b<c>\"d\""), "a&amp;b&lt;c&gt;&quot;d&quot;");
     }
 
     #[test]
@@ -326,7 +336,7 @@ mod tests {
         assert_eq!(format_ttl(120), "2 minuty");
         assert_eq!(format_ttl(240), "4 minuty");
         assert_eq!(format_ttl(3), "3 sekundy");
-        // "Many" (0, 5+, and – unlike Russian/Polish – every compound
+        // "Many" (0, 5+, and — unlike Russian/Polish — every compound
         // number regardless of its last digit -> genitive plural
         // "minut"/"sekund").
         assert_eq!(format_ttl(300), "5 minut");
@@ -338,10 +348,10 @@ mod tests {
     }
 
     /// Sends a real email through the local Mailpit instance started by
-    /// `task dev:up` – proves the SMTP transport actually connects and
+    /// `task dev:up` — proves the SMTP transport actually connects and
     /// delivers, not just that the message builds. Does not verify
     /// delivery through Mailpit's HTTP API (that's `frontend/e2e/auth.spec.ts`'s
-    /// job) – only that `send_magic_link_email` completes without error
+    /// job) — only that `send_magic_link_email` completes without error
     /// against a real unauthenticated relay.
     #[tokio::test]
     #[ignore = "requires Mailpit (task dev:up); run via task test:integration"]
