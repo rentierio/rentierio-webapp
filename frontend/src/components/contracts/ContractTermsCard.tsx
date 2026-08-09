@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 
 import type {
@@ -110,6 +110,90 @@ function PendingChangeRow({
           Zrušit
         </button>
       </div>
+    </div>
+  );
+}
+
+interface ProposeChangeMenuItem {
+  key: string;
+  label: string;
+  onSelect: () => void;
+}
+
+/** The card header's single "Navrhnout změnu" entry point — up to three
+ * conditions (doba nájmu/nájemné/den splatnosti) can independently need a
+ * proposal, but the header only ever shows one link. With exactly one
+ * still-open condition, clicking it opens that condition's own dialog
+ * directly; with more than one, it opens a small picker listing just the
+ * still-open ones, mirroring `ContractsListPage.tsx`'s own filter-dropdown
+ * pattern (click-outside/Escape to close). Nothing renders once every
+ * proposable condition already has a live proposal. */
+function ProposeChangeMenu({ items }: { items: ProposeChangeMenuItem[] }) {
+  const [isOpen, setIsOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!isOpen) {
+      return;
+    }
+    function handlePointerDown(event: MouseEvent) {
+      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+        setIsOpen(false);
+      }
+    }
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setIsOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [isOpen]);
+
+  if (items.length === 0) {
+    return null;
+  }
+
+  const hasChoice = items.length > 1;
+
+  return (
+    <div className="relative" ref={containerRef}>
+      <button
+        type="button"
+        className="text-[13px] font-medium text-brand-600 hover:text-brand-700"
+        aria-haspopup={hasChoice ? "true" : undefined}
+        aria-expanded={hasChoice ? isOpen : undefined}
+        onClick={() => {
+          if (hasChoice) {
+            setIsOpen((open) => !open);
+          } else {
+            items[0]?.onSelect();
+          }
+        }}
+      >
+        Navrhnout změnu
+      </button>
+      {isOpen && hasChoice ? (
+        <div className="absolute right-0 z-10 mt-1 min-w-[180px] rounded-lg border border-slate-200 bg-white p-1.5 shadow-lg">
+          {items.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              className="block w-full rounded-md px-2.5 py-1.5 text-left text-sm text-slate-700 hover:bg-slate-50"
+              onClick={() => {
+                setIsOpen(false);
+                item.onSelect();
+              }}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -278,50 +362,43 @@ export function ContractTermsCard({ contract }: { contract: ContractSummary }) {
       <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
         <h2 className="text-[15px] font-semibold text-slate-900">Podmínky smlouvy</h2>
         {canProposeChanges ? (
-          <div className="flex items-center gap-4">
-            {!contract.pendingEndsOnChange ? (
-              <button
-                type="button"
-                className="text-[13px] font-medium text-brand-600 hover:text-brand-700"
-                aria-label="Navrhnout změnu doby nájmu"
-                onClick={() => {
-                  setEndsOnError(null);
-                  setEndsOnFieldErrors(null);
-                  setEndsOnDialogOpen(true);
-                }}
-              >
-                Navrhnout změnu
-              </button>
-            ) : null}
-            {!contract.pendingMonthlyRentAmountChange ? (
-              <button
-                type="button"
-                className="text-[13px] font-medium text-brand-600 hover:text-brand-700"
-                aria-label="Navrhnout změnu nájemného"
-                onClick={() => {
-                  setRentError(null);
-                  setRentFieldErrors(null);
-                  setRentDialogOpen(true);
-                }}
-              >
-                Navrhnout změnu
-              </button>
-            ) : null}
-            {!contract.pendingPaymentDueDayChange ? (
-              <button
-                type="button"
-                className="text-[13px] font-medium text-brand-600 hover:text-brand-700"
-                aria-label="Navrhnout změnu dne splatnosti"
-                onClick={() => {
-                  setDueDayError(null);
-                  setDueDayFieldErrors(null);
-                  setDueDayDialogOpen(true);
-                }}
-              >
-                Navrhnout změnu
-              </button>
-            ) : null}
-          </div>
+          <ProposeChangeMenu
+            items={[
+              !contract.pendingEndsOnChange
+                ? {
+                    key: "endsOn",
+                    label: "Doba nájmu",
+                    onSelect: () => {
+                      setEndsOnError(null);
+                      setEndsOnFieldErrors(null);
+                      setEndsOnDialogOpen(true);
+                    },
+                  }
+                : null,
+              !contract.pendingMonthlyRentAmountChange
+                ? {
+                    key: "rent",
+                    label: "Nájemné",
+                    onSelect: () => {
+                      setRentError(null);
+                      setRentFieldErrors(null);
+                      setRentDialogOpen(true);
+                    },
+                  }
+                : null,
+              !contract.pendingPaymentDueDayChange
+                ? {
+                    key: "dueDay",
+                    label: "Den splatnosti",
+                    onSelect: () => {
+                      setDueDayError(null);
+                      setDueDayFieldErrors(null);
+                      setDueDayDialogOpen(true);
+                    },
+                  }
+                : null,
+            ].filter((item): item is ProposeChangeMenuItem => item !== null)}
+          />
         ) : null}
       </div>
 

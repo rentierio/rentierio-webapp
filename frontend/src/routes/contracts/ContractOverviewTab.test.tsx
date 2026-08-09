@@ -276,22 +276,24 @@ describe("ContractOverviewTab", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("offers 'Navrhnout změnu' in the card header for doba nájmu, nájemné, and den splatnosti on a confirmed contract with no pending changes", async () => {
+  it("offers a single 'Navrhnout změnu' in the card header, opening a picker for doba nájmu/nájemné/den splatnosti", async () => {
     fetchSpy = mockFetchRoutesByMethod({
       ...baseAuthHandlers(),
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: { GET: () => jsonResponse(contractSummary()) },
     });
+    const user = userEvent.setup();
 
     renderApp(`/app/contracts/${CONTRACT_ID}`);
     await screen.findByRole("heading", { name: "Dům Křižíkova · Byt 1" });
 
-    // Each still-open field gets its own header link (same visible label,
-    // distinguished only by aria-label) — never one glued under the last
-    // field in the grid.
-    expect(screen.getAllByRole("button", { name: /Navrhnout změnu/ })).toHaveLength(3);
-    expect(screen.getByRole("button", { name: "Navrhnout změnu doby nájmu" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Navrhnout změnu nájemného" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Navrhnout změnu dne splatnosti" })).toBeInTheDocument();
+    // Exactly one "Navrhnout změnu" link in the header — never one glued
+    // under the last field in the grid — even though three independent
+    // conditions can each have a proposal.
+    expect(screen.getAllByRole("button", { name: "Navrhnout změnu" })).toHaveLength(1);
+    await user.click(screen.getByRole("button", { name: "Navrhnout změnu" }));
+    expect(screen.getByRole("button", { name: "Doba nájmu" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Nájemné" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Den splatnosti" })).toBeInTheDocument();
     // No card-wide footer without any live proposal.
     expect(screen.queryByText(/navržená změna|navržené změny|navržených změn/)).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Vytvořit dodatek v Dokumentech" })).not.toBeInTheDocument();
@@ -308,7 +310,33 @@ describe("ContractOverviewTab", () => {
     renderApp(`/app/contracts/${CONTRACT_ID}`);
     await screen.findByRole("heading", { name: "Dům Křižíkova · Byt 1" });
 
-    expect(screen.queryAllByRole("button", { name: /Navrhnout změnu/ })).toHaveLength(0);
+    expect(screen.queryAllByRole("button", { name: "Navrhnout změnu" })).toHaveLength(0);
+  });
+
+  it("skips the picker and opens the dialog directly when exactly one condition still has no pending change", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: {
+        GET: () =>
+          jsonResponse(
+            contractSummary({
+              pendingEndsOnChange: { endsOn: "2028-12-31", proposedAt: "2027-01-02T00:00:00Z" },
+              pendingMonthlyRentAmountChange: {
+                monthlyRentAmountMinor: 1_600_000,
+                proposedAt: "2027-01-02T00:00:00Z",
+              },
+            }),
+          ),
+      },
+    });
+    const user = userEvent.setup();
+
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+    await screen.findByRole("heading", { name: "Dům Křižíkova · Byt 1" });
+
+    await user.click(screen.getByRole("button", { name: "Navrhnout změnu" }));
+    expect(await screen.findByRole("dialog", { name: "Navrhnout změnu dne splatnosti" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Den splatnosti" })).not.toBeInTheDocument();
   });
 
   it("proposes an ends_on change, showing the amber preview, then edits and cancels it", async () => {
@@ -336,7 +364,8 @@ describe("ContractOverviewTab", () => {
     renderApp(`/app/contracts/${CONTRACT_ID}`);
     await screen.findByRole("heading", { name: "Dům Křižíkova · Byt 1" });
 
-    await user.click(screen.getByRole("button", { name: "Navrhnout změnu doby nájmu" }));
+    await user.click(screen.getByRole("button", { name: "Navrhnout změnu" }));
+    await user.click(screen.getByRole("button", { name: "Doba nájmu" }));
     const dialog = await screen.findByRole("dialog", { name: "Navrhnout změnu doby nájmu" });
     fireEvent.change(within(dialog).getByLabelText("Nové datum ukončení"), {
       target: { value: "2028-12-31" },
@@ -354,11 +383,13 @@ describe("ContractOverviewTab", () => {
     expect(
       await screen.findByText(pendingRowText("Návrh do 31. 12. 2028 · prodloužení nájmu")),
     ).toBeInTheDocument();
-    // The header no longer offers a fresh "endsOn" proposal while one is
-    // already pending.
-    expect(
-      screen.queryByRole("button", { name: "Navrhnout změnu doby nájmu" }),
-    ).not.toBeInTheDocument();
+    // The picker no longer offers a fresh "Doba nájmu" proposal while one
+    // is already pending — only the two remaining conditions.
+    await user.click(screen.getByRole("button", { name: "Navrhnout změnu" }));
+    expect(screen.queryByRole("button", { name: "Doba nájmu" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Nájemné" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Den splatnosti" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
     // The card footer only appears once a proposal exists.
     expect(screen.getByText(/^1 navržená změna ·/)).toBeInTheDocument();
     expect(
@@ -378,9 +409,11 @@ describe("ContractOverviewTab", () => {
     await waitFor(() =>
       expect(screen.queryByText(pendingRowText("Návrh do 31. 12. 2028 · prodloužení nájmu"))).not.toBeInTheDocument(),
     );
-    // The header link for this field reappears once its proposal is gone,
-    // and the footer disappears entirely.
-    expect(screen.getByRole("button", { name: "Navrhnout změnu doby nájmu" })).toBeInTheDocument();
+    // "Doba nájmu" is back among the picker's own items once its proposal
+    // is gone, and the footer disappears entirely.
+    await user.click(screen.getByRole("button", { name: "Navrhnout změnu" }));
+    expect(screen.getByRole("button", { name: "Doba nájmu" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
     expect(screen.queryByText(/navržená změna|navržené změny|navržených změn/)).not.toBeInTheDocument();
   });
 
@@ -410,7 +443,8 @@ describe("ContractOverviewTab", () => {
     renderApp(`/app/contracts/${CONTRACT_ID}`);
     await screen.findByRole("heading", { name: "Dům Křižíkova · Byt 1" });
 
-    await user.click(screen.getByRole("button", { name: "Navrhnout změnu dne splatnosti" }));
+    await user.click(screen.getByRole("button", { name: "Navrhnout změnu" }));
+    await user.click(screen.getByRole("button", { name: "Den splatnosti" }));
     const dialog = await screen.findByRole("dialog", { name: "Navrhnout změnu dne splatnosti" });
     await user.clear(within(dialog).getByLabelText("Nový den splatnosti"));
     await user.type(within(dialog).getByLabelText("Nový den splatnosti"), "20");
@@ -458,7 +492,8 @@ describe("ContractOverviewTab", () => {
     renderApp(`/app/contracts/${CONTRACT_ID}`);
     await screen.findByRole("heading", { name: "Dům Křižíkova · Byt 1" });
 
-    await user.click(screen.getByRole("button", { name: "Navrhnout změnu nájemného" }));
+    await user.click(screen.getByRole("button", { name: "Navrhnout změnu" }));
+    await user.click(screen.getByRole("button", { name: "Nájemné" }));
     const dialog = await screen.findByRole("dialog", { name: "Navrhnout změnu nájemného" });
     await user.clear(within(dialog).getByLabelText("Nové měsíční nájemné (CZK)"));
     await user.type(within(dialog).getByLabelText("Nové měsíční nájemné (CZK)"), "16000");
@@ -514,12 +549,11 @@ describe("ContractOverviewTab", () => {
     // 2027-01-02 (paymentDueDay) is earlier than 2027-01-05 (endsOn) — the
     // footer shows the nearest of the two proposedAt dates.
     expect(screen.getByText("2 navržené změny · účinnost od 2. 1. 2027. Schválí je až podepsaný dodatek.")).toBeInTheDocument();
-    // Only a proposable field with no pending change still offers to
-    // propose a new one — "nájemné" has none pending here.
-    expect(screen.getByRole("button", { name: "Navrhnout změnu nájemného" })).toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: "Navrhnout změnu doby nájmu" }),
-    ).not.toBeInTheDocument();
+    // Only "nájemné" has no pending change here, so the single header
+    // trigger opens its dialog directly — no picker needed for one item.
+    await user.click(screen.getByRole("button", { name: "Navrhnout změnu" }));
+    expect(await screen.findByRole("dialog", { name: "Navrhnout změnu nájemného" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
 
     await user.click(screen.getByRole("button", { name: "Zrušit navrženou změnu doby nájmu" }));
     const confirmDialog = await screen.findByRole("dialog", { name: "Zrušit navrženou změnu doby nájmu?" });

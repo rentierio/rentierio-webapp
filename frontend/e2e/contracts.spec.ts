@@ -336,11 +336,12 @@ test.describe("rental contracts", () => {
     // A signed contract can no longer be edited at all — there is no
     // "Upravit smlouvu" link/route anymore (see CLAUDE.md's "People and
     // rental contracts" section). Propose extending the lease term
-    // instead — the card's header carries one "Navrhnout změnu" link per
-    // still-open field (same visible label, distinguished by aria-label),
-    // never a link glued under whichever field renders last.
+    // instead — the card's header carries a single "Navrhnout změnu"
+    // link, never one glued under whichever field renders last; with all
+    // three conditions still open, clicking it opens a small picker.
     const termsCard = page.locator("h2", { hasText: "Podmínky smlouvy" }).locator("xpath=../..");
-    await termsCard.getByRole("button", { name: "Navrhnout změnu doby nájmu" }).click();
+    await termsCard.getByRole("button", { name: "Navrhnout změnu" }).click();
+    await termsCard.getByRole("button", { name: "Doba nájmu" }).click();
     const endsOnDialog = page.getByRole("dialog", { name: "Navrhnout změnu doby nájmu" });
     await endsOnDialog.waitFor();
     await endsOnDialog.getByLabel("Na dobu neurčitou").uncheck();
@@ -352,13 +353,13 @@ test.describe("rental contracts", () => {
     // in full — untouched by the proposal, which isn't real until a
     // future amendment applies it.
     await expect(page.getByText("– neurčito")).toBeVisible();
-    // The header no longer offers a fresh "doby nájmu" proposal while one
+    // The picker no longer offers a fresh "Doba nájmu" proposal while one
     // is already pending, and this card has no "Vytvořit dodatek" button
     // of its own — only a link out to Dokumenty (checked below).
-    await expect(
-      termsCard.getByRole("button", { name: "Navrhnout změnu doby nájmu" }),
-    ).toHaveCount(0);
+    await termsCard.getByRole("button", { name: "Navrhnout změnu" }).click();
+    await expect(termsCard.getByRole("button", { name: "Doba nájmu" })).toHaveCount(0);
     await expect(termsCard.getByRole("button", { name: "Vytvořit dodatek" })).toHaveCount(0);
+    await page.keyboard.press("Escape");
     await expect(termsCard.getByText(/^1 navržená změna ·/)).toBeVisible();
     await expect(
       termsCard.getByRole("link", { name: "Vytvořit dodatek v Dokumentech" }),
@@ -366,7 +367,8 @@ test.describe("rental contracts", () => {
 
     // Propose a new monthly rent amount too — independent of the `rent`
     // recurring charge that actually prices what's billed.
-    await termsCard.getByRole("button", { name: "Navrhnout změnu nájemného" }).click();
+    await termsCard.getByRole("button", { name: "Navrhnout změnu" }).click();
+    await termsCard.getByRole("button", { name: "Nájemné" }).click();
     const rentDialog = page.getByRole("dialog", { name: "Navrhnout změnu nájemného" });
     await rentDialog.waitFor();
     await rentDialog.getByLabel(/Nové měsíční nájemné/).fill("13500");
@@ -374,8 +376,9 @@ test.describe("rental contracts", () => {
     await rentDialog.waitFor({ state: "hidden" });
     await expect(page.getByText("Návrh 13 500,00 Kč · navýšení nájemného")).toBeVisible();
 
-    // Propose a new payment due day too.
-    await termsCard.getByRole("button", { name: "Navrhnout změnu dne splatnosti" }).click();
+    // Propose a new payment due day too — only one condition is left open,
+    // so the header link now opens its dialog directly with no picker.
+    await termsCard.getByRole("button", { name: "Navrhnout změnu" }).click();
     const dueDayDialog = page.getByRole("dialog", { name: "Navrhnout změnu dne splatnosti" });
     await dueDayDialog.waitFor();
     await dueDayDialog.getByLabel("Nový den splatnosti").fill("20");
@@ -384,14 +387,14 @@ test.describe("rental contracts", () => {
     await expect(page.getByText("Návrh 20. den v měsíci · změna dne splatnosti")).toBeVisible();
 
     // Reload and verify all three proposals persisted, with the footer's
-    // plural form and no leftover propose links.
+    // plural form and no leftover propose link.
     await page.reload();
     await page.getByRole("heading", { name: "Dům Dodatky · Byt 1" }).waitFor({ timeout: 10_000 });
     await expect(page.getByText("Návrh do 31. 12. 2028 · prodloužení nájmu")).toBeVisible();
     await expect(page.getByText("Návrh 13 500,00 Kč · navýšení nájemného")).toBeVisible();
     await expect(page.getByText("Návrh 20. den v měsíci · změna dne splatnosti")).toBeVisible();
     await expect(termsCard.getByText(/^3 navržené změny ·/)).toBeVisible();
-    await expect(termsCard.getByRole("button", { name: /Navrhnout změnu/ })).toHaveCount(0);
+    await expect(termsCard.getByRole("button", { name: "Navrhnout změnu" })).toHaveCount(0);
 
     // Cancel the doba nájmu proposal via its own aria-labeled "Zrušit"
     // action — no need to walk the DOM to disambiguate it from the other
@@ -402,14 +405,12 @@ test.describe("rental contracts", () => {
     await cancelDialog.getByRole("button", { name: "Zrušit návrh" }).click();
     await cancelDialog.waitFor({ state: "hidden" });
     await expect(page.getByText("Návrh do 31. 12. 2028 · prodloužení nájmu")).not.toBeVisible();
-    // The other, independent proposals are unaffected, and the field's own
-    // header link comes back once its proposal is gone.
+    // The other, independent proposals are unaffected, and the header
+    // link comes back once "doby nájmu" has no pending change again.
     await expect(page.getByText("Návrh 13 500,00 Kč · navýšení nájemného")).toBeVisible();
     await expect(page.getByText("Návrh 20. den v měsíci · změna dne splatnosti")).toBeVisible();
     await expect(termsCard.getByText(/^2 navržené změny ·/)).toBeVisible();
-    await expect(
-      termsCard.getByRole("button", { name: "Navrhnout změnu doby nájmu" }),
-    ).toBeVisible();
+    await expect(termsCard.getByRole("button", { name: "Navrhnout změnu" })).toBeVisible();
   });
 
   test("records and reverses a deposit movement through the real ledger API", async ({ page }) => {
