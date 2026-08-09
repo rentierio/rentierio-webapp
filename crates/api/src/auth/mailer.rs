@@ -2,7 +2,7 @@
 //! relay in staging/production).
 //!
 //! This module never logs a token, a complete login URL, or an email
-//! body — on failure it logs only the transport-level error, which
+//! body – on failure it logs only the transport-level error, which
 //! describes a connection/authentication problem, not message content.
 
 use lettre::message::header::ContentType;
@@ -64,8 +64,8 @@ fn escape_html(input: &str) -> String {
 /// A self-contained HTML email (table-based layout, inline styles) so it
 /// renders consistently across mail clients that ignore `<style>` blocks:
 /// the Rentierio logo mark, a two-step instruction list, a large call-to-
-/// action button, and — in case the button doesn't render as a clickable
-/// link in some client — the same URL spelled out as plain text at the
+/// action button, and – in case the button doesn't render as a clickable
+/// link in some client – the same URL spelled out as plain text at the
 /// bottom. `__VERIFY_URL__` and `__TTL__` are placeholders substituted by
 /// [`build_magic_link_message`]; using string replacement rather than
 /// `format!` avoids having to escape every literal `{`/`}` in the CSS below.
@@ -120,7 +120,7 @@ const MAGIC_LINK_HTML_TEMPLATE: &str = r##"<!DOCTYPE html>
                   <td valign="top" width="28">
                     <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr><td align="center" valign="middle" bgcolor="#eff6ff" width="22" height="22" style="width:22px; height:22px; border-radius:11px; font-size:12px; font-weight:700; color:#1d4ed8; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">2</td></tr></table>
                   </td>
-                  <td valign="top" style="padding-left:10px; font-size:14px; line-height:22px; color:#334155; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">Budete rovnou přihlášeni — žádné heslo není potřeba.</td>
+                  <td valign="top" style="padding-left:10px; font-size:14px; line-height:22px; color:#334155; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">Budete rovnou přihlášeni – žádné heslo není potřeba.</td>
                 </tr>
               </table>
               <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin: 0 0 20px;">
@@ -180,7 +180,7 @@ fn build_magic_link_message(
             // No explicit Content-Transfer-Encoding: lettre picks
             // quoted-printable automatically once a line (the link, which
             // can easily exceed the 76-character soft limit) is too long
-            // for 7bit/8bit — standard, universally supported by real mail
+            // for 7bit/8bit – standard, universally supported by real mail
             // relays and by Mailpit.
             MultiPart::alternative()
                 .singlepart(
@@ -198,7 +198,7 @@ fn build_magic_link_message(
 }
 
 /// Sends a magic-link email. `verify_url` must already be the complete
-/// link (including its `#token=...` fragment) — this function only builds
+/// link (including its `#token=...` fragment) – this function only builds
 /// and sends the message, it never generates or hashes tokens itself (see
 /// `crate::auth::tokens`).
 pub async fn send_magic_link_email(
@@ -213,7 +213,7 @@ pub async fn send_magic_link_email(
     // Deliberately not `error = %err`: a relay's rejection response can
     // echo the recipient address back in its text (e.g. "550 5.1.1
     // <user@...>: Recipient address rejected"), which would leak it into
-    // logs — exactly what this module's doc comment promises not to do.
+    // logs – exactly what this module's doc comment promises not to do.
     transport.send(message).await.map_err(|_| {
         tracing::warn!("failed to send magic-link email via SMTP");
         MailerError
@@ -225,7 +225,7 @@ pub async fn send_magic_link_email(
 /// Picks the correct Czech accusative form for a count of a feminine unit
 /// noun (e.g. "minuta"/"sekunda"). Unlike Russian/Polish, standard Czech
 /// does not apply the singular/few forms to compound numbers by their
-/// last digit — only the literal counts 1 and 2-4 take them ("21 minut",
+/// last digit – only the literal counts 1 and 2-4 take them ("21 minut",
 /// not "21 minutu"; "22 minut", not "22 minuty"); every other count (0,
 /// 5+, 11-20, and all compounds) takes the many/genitive-plural form.
 /// This matches Unicode CLDR's plural rule for `cs`.
@@ -239,7 +239,7 @@ fn czech_unit_form(count: u64, singular: &str, few: &str, many: &str) -> String 
 }
 
 /// Renders a TTL as a short, grammatically correct Czech duration
-/// description, in whichever unit keeps it non-zero — a sub-minute TTL
+/// description, in whichever unit keeps it non-zero – a sub-minute TTL
 /// (unusual, but not forbidden by configuration) must never read as "0
 /// minut".
 fn format_ttl(ttl_seconds: u64) -> String {
@@ -259,7 +259,7 @@ mod tests {
     /// The real message is quoted-printable encoded (see the comment on
     /// `build_magic_link_message`'s `.multipart(...)` call) because the
     /// link can easily exceed the 76-character soft line-length limit that
-    /// would otherwise be required for 7bit/8bit — so asserting on the raw
+    /// would otherwise be required for 7bit/8bit – so asserting on the raw
     /// formatted message would otherwise see `=3D` instead of `=`, etc.
     fn decode_quoted_printable(input: &str) -> String {
         let unwrapped = input.replace("=\r\n", "").replace("=\n", "");
@@ -326,7 +326,7 @@ mod tests {
         assert_eq!(format_ttl(120), "2 minuty");
         assert_eq!(format_ttl(240), "4 minuty");
         assert_eq!(format_ttl(3), "3 sekundy");
-        // "Many" (0, 5+, and — unlike Russian/Polish — every compound
+        // "Many" (0, 5+, and – unlike Russian/Polish – every compound
         // number regardless of its last digit -> genitive plural
         // "minut"/"sekund").
         assert_eq!(format_ttl(300), "5 minut");
@@ -338,10 +338,10 @@ mod tests {
     }
 
     /// Sends a real email through the local Mailpit instance started by
-    /// `task dev:up` — proves the SMTP transport actually connects and
+    /// `task dev:up` – proves the SMTP transport actually connects and
     /// delivers, not just that the message builds. Does not verify
     /// delivery through Mailpit's HTTP API (that's `frontend/e2e/auth.spec.ts`'s
-    /// job) — only that `send_magic_link_email` completes without error
+    /// job) – only that `send_magic_link_email` completes without error
     /// against a real unauthenticated relay.
     #[tokio::test]
     #[ignore = "requires Mailpit (task dev:up); run via task test:integration"]
