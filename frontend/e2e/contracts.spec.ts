@@ -351,8 +351,11 @@ test.describe("rental contracts", () => {
     await expect(page.getByText("Návrh do 31. 12. 2028 · změna doby nájmu")).toBeVisible();
     // The contract's own real "Doba nájmu" stays indefinite, still shown
     // in full — untouched by the proposal, which isn't real until a
-    // future amendment applies it.
-    await expect(page.getByText("– neurčito")).toBeVisible();
+    // future amendment applies it. Shown twice by design (the header's own
+    // summary line and the terms card's "Doba nájmu" field — see the
+    // indefinite-contract test above), so `.first()` just confirms it
+    // still renders at all, not which of the two spots.
+    await expect(page.getByText("– neurčito").first()).toBeVisible();
     // The picker no longer offers a fresh "Doba nájmu" proposal while one
     // is already pending, and this card has no "Vytvořit dodatek" button
     // of its own — only a link out to Dokumenty (checked below).
