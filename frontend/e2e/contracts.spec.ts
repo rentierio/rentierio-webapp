@@ -749,7 +749,8 @@ test.describe("rental contracts", () => {
     await debitDialog.waitFor();
     await debitDialog.getByLabel("Typ úpravy").selectOption("debit");
     await debitDialog.getByLabel("Částka").fill("500");
-    await debitDialog.getByLabel("Datum účinnosti").fill(todayIso());
+    // "Datum účinnosti" is a period `<select>`, like the recurring-charge
+    // dialogs — its default (the period containing today) is fine as-is.
     await debitDialog.getByLabel("Důvod (povinný)").fill("Pokuta za pozdní platbu");
     await debitDialog.getByRole("button", { name: "Uložit úpravu" }).click();
     await debitDialog.waitFor({ state: "hidden" });
@@ -763,7 +764,6 @@ test.describe("rental contracts", () => {
     await creditDialog.waitFor();
     await creditDialog.getByLabel("Typ úpravy").selectOption("credit");
     await creditDialog.getByLabel("Částka").fill("200");
-    await creditDialog.getByLabel("Datum účinnosti").fill(todayIso());
     await creditDialog.getByLabel("Důvod (povinný)").fill("Dobropis za hluk");
     await creditDialog.getByRole("button", { name: "Uložit úpravu" }).click();
     await creditDialog.waitFor({ state: "hidden" });

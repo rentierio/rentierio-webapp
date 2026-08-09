@@ -801,9 +801,10 @@ describe("ContractChargesTab", () => {
     await user.click(screen.getByRole("button", { name: "Přidat úpravu" }));
     const dialog = await screen.findByRole("dialog", { name: "Přidat jednorázovou úpravu" });
     await user.type(within(dialog).getByLabelText("Částka"), "500");
-    fireEvent.change(within(dialog).getByLabelText("Datum účinnosti"), {
-      target: { value: "2027-08-20" },
-    });
+    // "Datum účinnosti" is a period `<select>`, like the recurring-charge
+    // dialogs — not a free date; pick a period a few months out from the
+    // default (the one containing today, or the contract's own start).
+    await user.selectOptions(within(dialog).getByLabelText("Datum účinnosti"), "2027-08-01");
     await user.type(within(dialog).getByLabelText("Důvod (povinný)"), "Pokuta za pozdní platbu");
     await user.click(within(dialog).getByRole("button", { name: "Uložit úpravu" }));
 
@@ -812,7 +813,7 @@ describe("ContractChargesTab", () => {
         kind: "debit",
         amountMinor: 50_000,
         currencyCode: "CZK",
-        effectiveOn: "2027-08-20",
+        effectiveOn: "2027-08-01",
         reason: "Pokuta za pozdní platbu",
       }),
     );
@@ -824,6 +825,14 @@ describe("ContractChargesTab", () => {
   });
 
   it("surfaces a Czech message when a new adjustment's effectiveOn precedes the contract's start", async () => {
+    // "Datum účinnosti" is now a period `<select>` that only ever offers
+    // dates on or after the contract's own start, so this rejection can't
+    // actually be triggered through the UI itself anymore — this test
+    // exists purely to verify the FIELD_ERROR_MESSAGES mapping still
+    // renders correct Czech text if the server ever disagrees for some
+    // other reason, regardless of what was actually submitted (mirroring
+    // "surfaces a Czech message when the server rejects a new charge's
+    // validFrom" above).
     fetchSpy = mockFetchRoutesByMethod({
       ...baseAuthHandlers(),
       [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
@@ -858,9 +867,6 @@ describe("ContractChargesTab", () => {
     await user.click(screen.getByRole("button", { name: "Přidat úpravu" }));
     const dialog = await screen.findByRole("dialog", { name: "Přidat jednorázovou úpravu" });
     await user.type(within(dialog).getByLabelText("Částka"), "500");
-    fireEvent.change(within(dialog).getByLabelText("Datum účinnosti"), {
-      target: { value: "2026-12-31" },
-    });
     await user.type(within(dialog).getByLabelText("Důvod (povinný)"), "Test");
     await user.click(within(dialog).getByRole("button", { name: "Uložit úpravu" }));
 

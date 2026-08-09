@@ -70,74 +70,99 @@ function ChargesSummaryBody({
   }
 
   const groups = groupChargesByDefinition(charges);
+  const gridCols = "grid-cols-[1fr_130px_150px]";
 
   return (
     <>
+      {/* Same role="table"/role="row" grid-div pattern (and colors,
+          padding, typography) as the Poplatky tab's own "Aktuální
+          poplatky" table (RecurringChargesSection.tsx), so the two tables
+          look and feel the same — this card just keeps its own px-6
+          rhythm (matching the header just above) instead of Poplatky's
+          standalone px-5, since it's nested inside this Card rather than
+          being its own bordered block. The amber "scheduled change"
+          preview (background + struck-through old amount) is this card's
+          own, deliberately different feature — see the module doc
+          comment — and stays unchanged. */}
       <div className="overflow-x-auto">
-        <table className="w-full text-left text-sm">
-          <tbody>
-            {!totals.rentEffectiveToday ? (
-              <tr className="border-b border-slate-100">
-                <td className="px-6 py-2.5 text-slate-900">
-                  Nájemné <span className="text-xs text-slate-500">ze smlouvy</span>
-                </td>
-                <td className="px-6 py-2.5 text-slate-500">Pevná platba</td>
-                <td className="px-6 py-2.5 text-right text-slate-900">
-                  {formatMoney(contract.monthlyRentAmountMinor, contract.currencyCode)}
-                </td>
-              </tr>
-            ) : null}
-            {groups.map((group) => {
-              const { version, isFutureDated, isEffectiveToday, replacedVersion } = resolveChargeGroupDisplay(
-                group,
-                today,
-              );
-              if (!isEffectiveToday && !isFutureDated) {
-                // Fully ended, no successor — history, not shown here.
-                return null;
-              }
-              return (
-                <tr
-                  key={`${group.category}:${group.customLabel ?? ""}`}
-                  className={`border-b border-slate-100 ${isFutureDated ? "bg-amber-50" : ""}`}
-                >
-                  <td className="px-6 py-2.5 text-slate-900">
-                    {formatChargeCategory(group.category, group.customLabel)}
-                    {isFutureDated ? (
-                      <span className="ml-2 text-xs text-amber-800">
-                        {replacedVersion ? "změna od " : "od "}
-                        {formatIsoDate(version.validFrom)}
-                      </span>
-                    ) : null}
-                  </td>
-                  <td className="px-6 py-2.5 text-slate-500">
-                    {version.participatesInSettlement ? "Záloha" : "Pevná platba"}
-                  </td>
-                  <td className="px-6 py-2.5 text-right text-slate-900">
-                    {replacedVersion ? (
-                      <>
-                        <span className="text-slate-400 line-through">
-                          {formatMoneyWithoutCurrency(replacedVersion.amountMinor)}
-                        </span>{" "}
-                        {formatMoney(version.amountMinor, version.currencyCode)}
-                      </>
-                    ) : (
-                      formatMoney(version.amountMinor, version.currencyCode)
-                    )}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-      <div className="flex justify-between border-t border-slate-200 bg-slate-50 px-6 py-3 text-sm font-semibold text-slate-900">
-        <span>
-          {totals.earliestFutureDate
-            ? `Celkem měsíčně od ${formatIsoDate(totals.earliestFutureDate)}`
-            : "Celkem měsíčně"}
-        </span>
-        <span>{formatMoney(totals.totalMinor, contract.currencyCode)}</span>
+        <div role="table" aria-label="Poplatky" className="min-w-[420px]">
+          <div
+            role="row"
+            className={`grid ${gridCols} border-b border-slate-200 bg-slate-50 px-6 py-2 text-xs font-medium uppercase tracking-[0.04em] text-slate-500`}
+          >
+            <span role="columnheader">Poplatek</span>
+            <span role="columnheader">Typ</span>
+            <span role="columnheader" className="text-right">
+              Částka
+            </span>
+          </div>
+          {!totals.rentEffectiveToday ? (
+            <div role="row" className={`grid ${gridCols} items-center border-b border-slate-100 px-6 py-2.5 text-sm`}>
+              <span role="cell" className="text-slate-900">
+                Nájemné <span className="text-xs text-slate-500">ze smlouvy</span>
+              </span>
+              <span role="cell" className="text-slate-500">
+                Pevná platba
+              </span>
+              <span role="cell" className="text-right text-slate-900">
+                {formatMoney(contract.monthlyRentAmountMinor, contract.currencyCode)}
+              </span>
+            </div>
+          ) : null}
+          {groups.map((group) => {
+            const { version, isFutureDated, isEffectiveToday, replacedVersion } = resolveChargeGroupDisplay(
+              group,
+              today,
+            );
+            if (!isEffectiveToday && !isFutureDated) {
+              // Fully ended, no successor — history, not shown here.
+              return null;
+            }
+            return (
+              <div
+                key={`${group.category}:${group.customLabel ?? ""}`}
+                role="row"
+                className={`grid ${gridCols} items-center border-b border-slate-100 px-6 py-2.5 text-sm ${isFutureDated ? "bg-amber-50" : ""}`}
+              >
+                <span role="cell" className="text-slate-900">
+                  {formatChargeCategory(group.category, group.customLabel)}
+                  {isFutureDated ? (
+                    <span className="ml-2 text-xs text-amber-800">
+                      {replacedVersion ? "změna od " : "od "}
+                      {formatIsoDate(version.validFrom)}
+                    </span>
+                  ) : null}
+                </span>
+                <span role="cell" className="text-slate-500">
+                  {version.participatesInSettlement ? "Záloha" : "Pevná platba"}
+                </span>
+                <span role="cell" className="text-right text-slate-900">
+                  {replacedVersion ? (
+                    <>
+                      <span className="text-slate-400 line-through">
+                        {formatMoneyWithoutCurrency(replacedVersion.amountMinor)}
+                      </span>{" "}
+                      {formatMoney(version.amountMinor, version.currencyCode)}
+                    </>
+                  ) : (
+                    formatMoney(version.amountMinor, version.currencyCode)
+                  )}
+                </span>
+              </div>
+            );
+          })}
+          <div role="row" className={`grid ${gridCols} bg-slate-50 px-6 py-3 text-sm font-semibold text-slate-900`}>
+            <span role="cell">
+              {totals.earliestFutureDate
+                ? `Celkem měsíčně od ${formatIsoDate(totals.earliestFutureDate)}`
+                : "Celkem měsíčně"}
+            </span>
+            <span role="cell" />
+            <span role="cell" className="text-right">
+              {formatMoney(totals.totalMinor, contract.currencyCode)}
+            </span>
+          </div>
+        </div>
       </div>
     </>
   );

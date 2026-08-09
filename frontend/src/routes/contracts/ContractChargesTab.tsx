@@ -35,6 +35,7 @@ export function ContractChargesTab() {
       <AdjustmentsSection
         contractId={contractId}
         currencyCode={contract.currencyCode}
+        contractStartsOn={contract.startsOn}
         canRecord={contract.status !== "cancelled"}
       />
     </div>

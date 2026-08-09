@@ -47,6 +47,20 @@ export function nextPeriodStart(contractStartsOn: string, periodStartIso: string
   return periodStartInMonth(contractStartsOn, nextYear, nextMonth);
 }
 
+/** The billing period immediately before the one starting at
+ * `periodStartIso` — the inverse of `nextPeriodStart`. Used to build a
+ * period `<select>` that also offers a few recent, already-started
+ * periods (e.g. for backfilling a one-off adjustment for something that
+ * already happened), not just future ones. */
+export function previousPeriodStart(contractStartsOn: string, periodStartIso: string): string {
+  const [yearPart, monthPart] = periodStartIso.split("-");
+  const year = Number(yearPart);
+  const month = Number(monthPart);
+  const prevYear = month === 1 ? year - 1 : year;
+  const prevMonth = month === 1 ? 12 : month - 1;
+  return periodStartInMonth(contractStartsOn, prevYear, prevMonth);
+}
+
 /** The end of the period that starts at `periodStartIso` — the day before
  * the next period's own start. */
 export function periodEndFor(contractStartsOn: string, periodStartIso: string): string {

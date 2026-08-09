@@ -85,10 +85,12 @@ function adjustmentRow(adjustment: Adjustment) {
 export function AdjustmentsSection({
   contractId,
   currencyCode,
+  contractStartsOn,
   canRecord,
 }: {
   contractId: string;
   currencyCode: string;
+  contractStartsOn: string;
   canRecord: boolean;
 }) {
   const adjustmentsQuery = useAdjustments(contractId);
@@ -154,6 +156,7 @@ export function AdjustmentsSection({
         key={createDialogKey}
         open={showCreateDialog}
         currencyCode={currencyCode}
+        contractStartsOn={contractStartsOn}
         isSubmitting={createAdjustment.isPending}
         submitError={createError}
         fieldErrors={createFieldErrors}

@@ -6,6 +6,7 @@ import {
   periodEndFor,
   periodStartContaining,
   periodStartsFrom,
+  previousPeriodStart,
 } from "@/lib/billingPeriods";
 
 describe("isPeriodStart", () => {
@@ -41,6 +42,23 @@ describe("periodEndFor / nextPeriodStart round trip", () => {
     const startsOn = "2027-01-31";
     expect(nextPeriodStart(startsOn, "2027-01-31")).toBe("2027-02-28");
     expect(periodEndFor(startsOn, "2027-01-31")).toBe("2027-02-27");
+  });
+});
+
+describe("previousPeriodStart", () => {
+  it("is the inverse of nextPeriodStart", () => {
+    const startsOn = "2026-08-07";
+    const periodStart = "2026-10-07";
+    expect(previousPeriodStart(startsOn, nextPeriodStart(startsOn, periodStart))).toBe(periodStart);
+    expect(previousPeriodStart(startsOn, periodStart)).toBe("2026-09-07");
+  });
+
+  it("crosses a year boundary correctly", () => {
+    expect(previousPeriodStart("2026-08-07", "2027-01-07")).toBe("2026-12-07");
+  });
+
+  it("holds across a day-31 anchor's clamped short month", () => {
+    expect(previousPeriodStart("2027-01-31", "2027-02-28")).toBe("2027-01-31");
   });
 });
 

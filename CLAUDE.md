@@ -495,7 +495,18 @@ its initial implementation:
   for the tenancy's final days is still meaningful to record shortly
   after it ends, and an adjustment is never priced against a coverage
   window that an unbounded upper end could cause to double-count or omit
-  days from.
+  days from. The create form's own "Datum účinnosti" field is a period
+  `<select>` (`CreateAdjustmentDialog.tsx`, `lib/billingPeriods.ts`),
+  matching the recurring-charge dialogs' own widget for UI consistency —
+  this is **not** a new domain rule: an adjustment's `effectiveOn` has no
+  period-alignment requirement of its own, so every option offered is
+  already legal on its own terms, just conveniently pre-aligned to a
+  billing-period boundary instead of a free date picker. Unlike the
+  charge dialogs (which only ever offer periods forward from today), this
+  one also looks a few periods into the past (`previousPeriodStart`,
+  `EFFECTIVE_ON_LOOKBACK_PERIODS`) — the most common one-off adjustment
+  (e.g. a late-payment penalty) is for something that already happened,
+  not something being scheduled ahead.
 - **The "expected totals by month"/"as of a selected date" UI (once built
   in PR 2.5 as `ObligationTimelineSection`, combining the monthly-
   obligations list with the adjustments list into a client-side rollup)
@@ -561,6 +572,20 @@ the required deposit on `rental_contracts` remains only the contractual term.
   check is UTC (`Utc::now().date_naive()`) — using the browser's local date
   here would disagree with the server by a day during the UTC-to-Prague
   offset window.
+- `DepositLedgerSection.tsx`'s own ledger table, and `ChargesSummaryCard.tsx`
+  (the Přehled tab's read-only Poplatky summary), both use the same
+  `role="table"`/`role="row"` CSS-grid-div pattern (and colors, padding,
+  typography) as the Poplatky tab's own "Aktuální poplatky" table
+  (`RecurringChargesSection.tsx`) — not a semantic `<table>` — so all
+  three look and feel the same. `DepositLedgerSection` mirrors the
+  outer-wrapper structure exactly (plain `overflow-hidden` div, never
+  `Card`, for the same `.p-6`/`.p-0` cascade-order reason);
+  `ChargesSummaryCard`'s table is nested inside its own `Card` instead, so
+  it keeps that Card's own `px-6` padding rhythm rather than adopting the
+  standalone tables' `px-5`, and keeps its own amber "scheduled change"
+  preview (background + struck-through old amount) — a deliberately
+  different feature from the Poplatky tab's own table, not a leftover
+  inconsistency to remove.
 
 ## Utility meters
 
