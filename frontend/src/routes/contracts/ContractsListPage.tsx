@@ -445,7 +445,7 @@ export function ContractsListPage() {
                   <select
                     value={pageSize}
                     onChange={(event) => updateSearch({ pageSize: Number(event.target.value), page: 1 })}
-                    className="rounded-md border border-slate-300 px-1.5 py-0.5 text-[13px]"
+                    className="rounded-md border border-slate-300 bg-white px-1.5 py-0.5 text-[13px]"
                   >
                     {PAGE_SIZE_OPTIONS.map((size) => (
                       <option key={size} value={size}>
