@@ -4,7 +4,6 @@ import type { PendingPaymentDueDayChange, ProposePaymentDueDayChangeInput } from
 import { Alert } from "@/components/ui/Alert";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
-import { TextareaInput } from "@/components/ui/TextareaInput";
 import { TextInput } from "@/components/ui/TextInput";
 
 /** Proposes (or edits/cancels) a confirmed contract's single pending
@@ -34,11 +33,9 @@ export function ProposePaymentDueDayChangeDialog({
   const [paymentDueDay, setPaymentDueDay] = useState(
     String(existingPending?.paymentDueDay ?? currentPaymentDueDay),
   );
-  const [note, setNote] = useState(existingPending?.note ?? "");
 
   const parsedDueDay = Number.parseInt(paymentDueDay, 10);
-  const isValid =
-    /^\d+$/.test(paymentDueDay.trim()) && parsedDueDay >= 1 && parsedDueDay <= 31 && note.trim() !== "";
+  const isValid = /^\d+$/.test(paymentDueDay.trim()) && parsedDueDay >= 1 && parsedDueDay <= 31;
 
   return (
     <Dialog
@@ -58,7 +55,7 @@ export function ProposePaymentDueDayChangeDialog({
           if (!isValid || isSubmitting) {
             return;
           }
-          onSubmit({ paymentDueDay: parsedDueDay, note: note.trim() });
+          onSubmit({ paymentDueDay: parsedDueDay });
         }}
       >
         <p className="mb-4 rounded-md bg-brand-50 p-3 text-sm text-brand-900">
@@ -73,14 +70,6 @@ export function ProposePaymentDueDayChangeDialog({
             onChange={(event) => setPaymentDueDay(event.target.value)}
             hint={fieldErrors?.paymentDueDay}
             aria-invalid={fieldErrors?.paymentDueDay ? true : undefined}
-          />
-          <TextareaInput
-            label="Důvod (povinný)"
-            value={note}
-            onChange={(event) => setNote(event.target.value)}
-            maxLength={2000}
-            hint={fieldErrors?.note}
-            aria-invalid={fieldErrors?.note ? true : undefined}
           />
         </div>
         {submitError ? (

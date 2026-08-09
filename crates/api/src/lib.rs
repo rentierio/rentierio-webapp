@@ -134,8 +134,7 @@ pub fn build_router(state: AppState, auth_governor_config: Arc<AuthGovernorConfi
         )
         .route(
             "/rental-contracts/:contract_id",
-            get(rental_contracts_routes::get_contract)
-                .patch(rental_contracts_routes::update_contract),
+            get(rental_contracts_routes::get_contract),
         )
         .route(
             "/rental-contracts/:contract_id/cancel",
@@ -154,6 +153,11 @@ pub fn build_router(state: AppState, auth_governor_config: Arc<AuthGovernorConfi
             "/rental-contracts/:contract_id/pending-payment-due-day-change",
             post(rental_contracts_routes::propose_payment_due_day_change)
                 .delete(rental_contracts_routes::cancel_pending_payment_due_day_change),
+        )
+        .route(
+            "/rental-contracts/:contract_id/pending-monthly-rent-amount-change",
+            post(rental_contracts_routes::propose_monthly_rent_amount_change)
+                .delete(rental_contracts_routes::cancel_pending_monthly_rent_amount_change),
         )
         .route(
             "/rental-contracts/:contract_id/deposit-transactions",

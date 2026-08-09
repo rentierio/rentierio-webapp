@@ -1,7 +1,5 @@
 import { useState } from "react";
 
-import { Link } from "@tanstack/react-router";
-
 import type { ContractSummary } from "@/api/rentalContracts";
 import { ApiRequestError } from "@/api/http";
 import { useCancelContract } from "@/api/useCancelContract";
@@ -116,13 +114,6 @@ export function ContractDetailHeader({
 
         {isConfirmed ? (
           <div className="flex flex-wrap items-center justify-end gap-2.5">
-            <Link
-              to="/app/contracts/$contractId/edit"
-              params={{ contractId: contract.id }}
-              className={buttonClasses("secondary")}
-            >
-              Upravit
-            </Link>
             <button
               type="button"
               className={buttonClasses("secondary")}

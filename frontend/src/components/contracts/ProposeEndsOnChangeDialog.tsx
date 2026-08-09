@@ -4,7 +4,6 @@ import type { PendingEndsOnChange, ProposeEndsOnChangeInput } from "@/api/rental
 import { Alert } from "@/components/ui/Alert";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
-import { TextareaInput } from "@/components/ui/TextareaInput";
 import { TextInput } from "@/components/ui/TextInput";
 
 /**
@@ -44,9 +43,8 @@ export function ProposeEndsOnChangeDialog({
   const initialEndsOn = existingPending ? existingPending.endsOn : currentEndsOn;
   const [isIndefinite, setIsIndefinite] = useState(initialEndsOn === null);
   const [endsOn, setEndsOn] = useState(initialEndsOn ?? "");
-  const [note, setNote] = useState(existingPending?.note ?? "");
 
-  const isValid = (isIndefinite || endsOn.trim() !== "") && note.trim() !== "";
+  const isValid = isIndefinite || endsOn.trim() !== "";
 
   return (
     <Dialog
@@ -62,7 +60,7 @@ export function ProposeEndsOnChangeDialog({
           if (!isValid || isSubmitting) {
             return;
           }
-          onSubmit({ endsOn: isIndefinite ? null : endsOn, note: note.trim() });
+          onSubmit({ endsOn: isIndefinite ? null : endsOn });
         }}
       >
         <p className="mb-4 rounded-md bg-brand-50 p-3 text-sm text-brand-900">
@@ -89,14 +87,6 @@ export function ProposeEndsOnChangeDialog({
               aria-invalid={fieldErrors?.endsOn ? true : undefined}
             />
           ) : null}
-          <TextareaInput
-            label="Důvod (povinný)"
-            value={note}
-            onChange={(event) => setNote(event.target.value)}
-            maxLength={2000}
-            hint={fieldErrors?.note}
-            aria-invalid={fieldErrors?.note ? true : undefined}
-          />
         </div>
         {submitError ? (
           <div className="mt-3">

@@ -15,7 +15,6 @@ import { ContractChargesTab } from "@/routes/contracts/ContractChargesTab";
 import { ContractDepositTab } from "@/routes/contracts/ContractDepositTab";
 import { ContractDetailLayout } from "@/routes/contracts/ContractDetailLayout";
 import { ContractDocumentsTab } from "@/routes/contracts/ContractDocumentsTab";
-import { ContractEditPage } from "@/routes/contracts/ContractEditPage";
 import { ContractHandoverTab } from "@/routes/contracts/ContractHandoverTab";
 import { ContractOverviewTab } from "@/routes/contracts/ContractOverviewTab";
 import { ContractTenantsTab } from "@/routes/contracts/ContractTenantsTab";
@@ -324,14 +323,6 @@ const contractHandoverRoute = createRoute({
   component: ContractHandoverTab,
 });
 
-// "Upravit" is a full-page navigation away from the tab shell, not a tab —
-// stays a sibling of `contractDetailRoute` directly under `appRoute`.
-const contractEditRoute = createRoute({
-  getParentRoute: () => appRoute,
-  path: "/contracts/$contractId/edit",
-  component: ContractEditPage,
-});
-
 const routeTree = rootRoute.addChildren([
   publicLayoutRoute.addChildren([
     indexRoute,
@@ -364,7 +355,6 @@ const routeTree = rootRoute.addChildren([
       contractDocumentsRoute,
       contractHandoverRoute,
     ]),
-    contractEditRoute,
   ]),
 ]);
 

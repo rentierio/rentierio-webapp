@@ -126,75 +126,91 @@ initial implementation:
 - Archiving a person never touches its rental-contract history —
   archiving only removes it from the active new-contract selector, the
   same "archived, never deleted" rule as properties/units.
-- **Once confirmed (signed), a contract's `monthlyRentAmountMinor`,
-  `endsOn`, and `paymentDueDay` can never change via `PATCH`** — a signed
+- **Once confirmed (signed), a contract cannot be edited at all — there is
+  no `PATCH /rental-contracts/:contract_id` route, full stop.** A signed
   contract is a document; any change to what was agreed must go through a
-  future amendment (dodatek), not a silent rewrite of the original.
-  `db::rental_contracts::update` rejects a request that actually changes
-  any of the three with `UpdateContractError::TermsLocked` (one
-  `FieldError` per locked field that differs, all reported at once) —
-  `ContractInput` still carries all three on the wire (a client always
-  resends the full current terms, the same as before), so this is
-  enforced by comparing against the row locked inside `update`'s own
-  transaction, not by the DTO's shape. `contractNumber`, `startsOn`,
-  `requiredDepositAmountMinor`, and `note` remain freely editable exactly
-  as before; `currencyCode` is unaffected by this rule (it already has
-  its own, separate lock once deposit/adjustment rows exist — see
-  `UpdateContractError::CurrencyLockedBy*`). `ContractTermsForm.tsx` no
-  longer exposes rent/`endsOn`/`paymentDueDay` as form fields at all —
-  `contractTermsModel.ts`'s `toContractInput` threads them through
-  unchanged from the loaded contract, the same way `unitId`/
-  `currencyCode` already passed through untouched.
-  - **Rent needs no new mechanism**: a `rent`-category recurring charge is
-    already the documented single source of truth for what rent is
-    actually due from a given date (see "Recurring charges" below),
-    already versioned, and already shows up in the Poplatky tab's
-    "Historie změn" with its own planned-edit/cancel support. Changing
-    rent going forward is done exclusively via "Změnit" on the `rent`
-    charge row in Poplatky — there is no separate "propose a rent change"
-    flow on the contract itself.
-  - **`endsOn`/`paymentDueDay` have no such existing mechanism**, so each
-    gets a narrow, single-slot **pending change** directly on the
-    contract row (`pending_ends_on_is_set`/`pending_ends_on`/
-    `pending_ends_on_note`/`pending_ends_on_proposed_at`, and the
-    `paymentDueDay` equivalent using `pending_payment_due_day IS NOT
-    NULL` as its own presence signal) — not a history/list table: a
-    contract only ever has one live proposal per field at a time: it
-    covers a specific, common case (fields with no periodic-versioning
-    concept), not a generic multi-field changeset system for whatever a
-    future amendment might someday need. Proposing a new value replaces
+  future amendment (dodatek), not a silent rewrite of the original. This
+  is deliberately not scoped down to "only the locked fields" — the
+  landlord asked for the entire edit capability removed, including
+  `contractNumber`/`startsOn`/`requiredDepositAmountMinor`/`note`, which
+  an earlier version of this rule still allowed as "metadata". There is
+  no `ContractEditPage`/`ContractTermsForm`/`ContractInput` anywhere in
+  this codebase anymore — do not resurrect a narrower version of them
+  either. A landlord who needs to fix a typo in one of those fields
+  before a contract is actually signed will get a dedicated editor once a
+  "not yet signed" contract status exists — planned for a future
+  Dokumenty-tab contract editor (`ContractDocumentsTab`, currently a
+  placeholder) — not a return of this endpoint, which only ever served
+  already-signed contracts. `monthlyRentAmountMinor`/`endsOn`/
+  `paymentDueDay` specifically get their own narrower story below, since
+  those need to be *proposable* even on an already-signed contract (an
+  amendment starts from a real, signed document); `currencyCode` has no
+  editing story at all now that `update` is gone.
+  - **None of the three fields has an existing versioning mechanism that
+    already covers this**, so each gets a narrow, single-slot **pending
+    change** directly on the contract row
+    (`pending_ends_on_is_set`/`pending_ends_on`/
+    `pending_ends_on_proposed_at`; `pending_payment_due_day`/
+    `pending_payment_due_day_proposed_at` using `pending_payment_due_day
+    IS NOT NULL` as its own presence signal; and
+    `pending_monthly_rent_amount_minor`/
+    `pending_monthly_rent_amount_minor_proposed_at` the same way) — not a
+    history/list table: a contract only ever has one live proposal per
+    field at a time. There is deliberately no `note`/reason column on any
+    of the three — an earlier version of this feature required one, but
+    the landlord found typing a reason just to propose a change to be
+    unwanted friction, so the columns were dropped outright rather than
+    left as an always-empty field (CLAUDE.md's own "no speculative
+    fields" rule applies just as much to a field nobody will ever fill in
+    as to one that was never built). Proposing a new value replaces
     whatever was already pending, via `db::rental_contracts::
-    propose_ends_on_change`/`propose_payment_due_day_change` (each
-    behind `domain::rental_contract::validate_proposed_ends_on_change`/
-    `validate_proposed_payment_due_day_change`, requiring a `note` and
-    rejecting a value identical to the contract's current one — a
-    proposal that changes nothing is meaningless) — exposed as `POST`/
-    `DELETE /rental-contracts/:contract_id/pending-ends-on-change` and
-    `.../pending-payment-due-day-change`. Only a `confirmed` contract can
-    have a pending change proposed or cancelled
+    propose_ends_on_change`/`propose_payment_due_day_change`/
+    `propose_monthly_rent_amount_change` (each behind
+    `domain::rental_contract::validate_proposed_ends_on_change`/
+    `validate_proposed_payment_due_day_change`/
+    `validate_proposed_monthly_rent_amount_change`, rejecting a value
+    identical to the contract's current one — a proposal that changes
+    nothing is meaningless) — exposed as `POST`/`DELETE
+    /rental-contracts/:contract_id/pending-ends-on-change`,
+    `.../pending-payment-due-day-change`, and
+    `.../pending-monthly-rent-amount-change`. Only a `confirmed` contract
+    can have a pending change proposed or cancelled
     (`ProposeTermChangeError`/`CancelTermChangeError::InvalidTransition`
-    otherwise) — a cancelled/terminated contract is closed history, the
-    same rule `update` already enforces.
+    otherwise) — a cancelled/terminated contract is closed history and
+    can never receive one, the same status check every other financial
+    mutation on a contract (charges, adjustments, deposit transactions)
+    already makes.
+  - **The rent pending change is deliberately independent of the
+    `rent`-category recurring charge** (see "Recurring charges" below),
+    which remains the sole mechanism actually pricing what's billed —
+    already versioned, already shows up in the Poplatky tab's "Historie
+    změn" with its own planned-edit/cancel support, and unaffected by
+    this mechanism in any way. `pending_monthly_rent_amount_minor` only
+    ever records a landlord's declared intent for the next amendment,
+    exactly like the other two fields, and never feeds into billing on
+    its own — changing what's actually charged going forward still goes
+    exclusively through "Změnit" on the `rent` charge row in Poplatky.
   - **Unlike a recurring charge's planned-edit, nothing here is
     date-gated or auto-applies.** A proposal isn't real — it never
-    touches the contract's own `starts_on`/`ends_on`/`payment_due_day`
-    columns, and `monthly_obligations` (which reads the real values) is
-    completely unaffected by one existing. It just sits there, editable
-    or cancelable indefinitely, until a **future, not-yet-built PR**
-    implements generating an amendment from the pending rent-charge
-    version(s) plus pending `endsOn`/`paymentDueDay` changes — that PR is
-    explicitly out of scope here; this slice only tracks and displays the
-    proposals and blocks the direct-edit bypass.
+    touches the contract's own `starts_on`/`ends_on`/`payment_due_day`/
+    `monthly_rent_amount_minor` columns, and `monthly_obligations` (which
+    reads the real values) is completely unaffected by one existing. It
+    just sits there, editable or cancelable indefinitely, until a
+    **future, not-yet-built PR** implements generating an amendment from
+    the pending rent-charge version(s) plus these three pending changes —
+    that PR is explicitly out of scope here; this slice only tracks and
+    displays the proposals and blocks the direct-edit bypass.
   - The Přehled tab's "Podmínky smlouvy" card
-    (`ContractTermsCard.tsx`) is where a pending change lives in the UI:
-    the "Doba nájmu"/"Den splatnosti" rows show an amber preview
-    (mirroring `ChargesSummaryCard`'s own "scheduled change" treatment)
-    with the proposed value and its note, plus "Upravit"/"Zrušit" text
-    links; with nothing pending, a plain "Navrhnout změnu" link opens the
-    same dialog (`ProposeEndsOnChangeDialog.tsx`/
+    (`ContractTermsCard.tsx`) is where a pending change lives in the UI —
+    the card has no other editing affordance at all now (see above): the
+    "Doba nájmu"/"Smluvní měsíční nájemné"/"Den splatnosti" rows each show
+    an amber preview (mirroring `ChargesSummaryCard`'s own "scheduled
+    change" treatment) with the proposed value, plus "Upravit"/"Zrušit"
+    text links; with nothing pending, a plain "Navrhnout změnu" link opens
+    the matching dialog (`ProposeEndsOnChangeDialog.tsx`/
+    `ProposeMonthlyRentAmountChangeDialog.tsx`/
     `ProposePaymentDueDayChangeDialog.tsx`) to propose one. These actions
-    only show for a `confirmed` contract, the same gate the card's own
-    "Upravit" (metadata edit) link already uses.
+    only show for a `confirmed` contract.
 - Out of scope for this slice, do not build speculatively: rent
   prescriptions/indexation, service advances, tracking whether a deposit
   was actually received or returned, contract PDFs/amendments/
@@ -423,24 +439,22 @@ its initial implementation:
   those rows again — `db::rental_contracts::cancel` deletes them in the
   same transaction as the status change, so a cancelled contract's
   tenancy (which never started) can never still appear to owe one.
-- **Terminating or editing a contract clears the obligations its old
-  terms computed** — generation is on-demand only (no scheduled job
-  refreshes a row when the terms it was computed from change), so
-  something has to invalidate a now-wrong row instead. `terminate`
-  deletes every obligation from the termination month onward (the
-  termination month itself needs re-proration to the shorter window;
-  every later month is now entirely outside it); `update` deletes all of
-  a contract's obligations whenever it changes a field
-  `domain::monthly_obligation` actually reads. Of the five such fields,
-  only `startsOn`/`currencyCode` can still actually change via `update`
-  now — `endsOn`/`monthlyRentAmountMinor`/`paymentDueDay` are locked
-  once a contract is signed (see "People and rental contracts" above:
-  rent goes through its own recurring charge; `endsOn`/`paymentDueDay`
-  go through the pending-change proposal flow, which never touches
-  `monthly_obligations` at all since nothing about the real contract
-  changed). A metadata-only edit (note, contract number, deposit) leaves
-  obligations alone regardless. Both `terminate` and `update` run their
-  deletion in the same transaction as the status/field change.
+- **Terminating a contract clears the obligations its old terms
+  computed** — generation is on-demand only (no scheduled job refreshes a
+  row when the terms it was computed from change), so something has to
+  invalidate a now-wrong row instead. `terminate` deletes every
+  obligation from the termination month onward (the termination month
+  itself needs re-proration to the shorter window; every later month is
+  now entirely outside it), in the same transaction as the status
+  change. There is no `update` to worry about here anymore — a confirmed
+  contract can no longer be edited at all (see "People and rental
+  contracts" above), so none of the five fields
+  `domain::monthly_obligation` reads (`startsOn`, `endsOn`,
+  `monthlyRentAmountMinor`, `currencyCode`, `paymentDueDay`) can change
+  outside of `terminate` itself, or of a `rent`-category recurring
+  charge/pending-change proposal, neither of which touches these
+  obligation-invalidation rules (a proposal isn't real yet; a recurring
+  charge has its own, separate invalidation rule below).
 - **Creating, superseding, or ending a recurring charge clears the
   obligations its old coverage computed, from the earliest affected month
   onward** — the same rule as the previous bullet, since a charge's own

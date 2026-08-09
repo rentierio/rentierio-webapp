@@ -16,9 +16,9 @@
 use chrono::{DateTime, NaiveDate, Utc};
 use domain::person::ValidatedPerson;
 use domain::rental_contract::{
-    ValidatedProposedEndsOnChange, ValidatedProposedPaymentDueDayChange, ValidatedRentalContract,
+    ValidatedProposedEndsOnChange, ValidatedProposedMonthlyRentAmountChange,
+    ValidatedProposedPaymentDueDayChange, ValidatedRentalContract,
 };
-use domain::validation::FieldError;
 use sqlx::FromRow;
 use uuid::Uuid;
 
@@ -43,19 +43,22 @@ pub struct RentalContract {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     // See CLAUDE.md's "People and rental contracts" section: once a
-    // contract is confirmed, ends_on/payment_due_day can no longer change
-    // directly — a proposed future change lives here instead, one slot per
-    // field, until a later amendment applies it. pending_ends_on_is_set is
-    // the presence flag `pending_ends_on` itself can't be (NULL there is a
+    // contract is confirmed, ends_on/payment_due_day/monthly_rent_amount_minor
+    // can no longer change directly — a proposed future change lives here
+    // instead, one independent slot per field, until a later amendment
+    // applies it. No reason/note is required — the proposed value and its
+    // own existence are the whole record. pending_ends_on_is_set is the
+    // presence flag `pending_ends_on` itself can't be (NULL there is a
     // real proposed value — "make the contract indefinite" — not "no
-    // proposal").
+    // proposal"); the other two fields use plain `IS NOT NULL` as their
+    // own presence signal.
     pub pending_ends_on_is_set: bool,
     pub pending_ends_on: Option<NaiveDate>,
-    pub pending_ends_on_note: Option<String>,
     pub pending_ends_on_proposed_at: Option<DateTime<Utc>>,
     pub pending_payment_due_day: Option<i32>,
-    pub pending_payment_due_day_note: Option<String>,
     pub pending_payment_due_day_proposed_at: Option<DateTime<Utc>>,
+    pub pending_monthly_rent_amount_minor: Option<i64>,
+    pub pending_monthly_rent_amount_minor_proposed_at: Option<DateTime<Utc>>,
 }
 
 /// A contract row together with its unit and property names — what every
@@ -84,11 +87,11 @@ pub struct ContractWithLocation {
     // See `RentalContract`'s identical fields' doc comment.
     pub pending_ends_on_is_set: bool,
     pub pending_ends_on: Option<NaiveDate>,
-    pub pending_ends_on_note: Option<String>,
     pub pending_ends_on_proposed_at: Option<DateTime<Utc>>,
     pub pending_payment_due_day: Option<i32>,
-    pub pending_payment_due_day_note: Option<String>,
     pub pending_payment_due_day_proposed_at: Option<DateTime<Utc>>,
+    pub pending_monthly_rent_amount_minor: Option<i64>,
+    pub pending_monthly_rent_amount_minor_proposed_at: Option<DateTime<Utc>>,
 }
 
 /// A contract party joined with the person it refers to — the shape
@@ -109,16 +112,18 @@ pub struct PartyWithPerson {
 const CONTRACT_COLUMNS: &str = "id, workspace_id, unit_id, contract_number, status, starts_on, \
      ends_on, terminated_on, monthly_rent_amount_minor, currency_code, payment_due_day, \
      required_deposit_amount_minor, note, created_at, updated_at, \
-     pending_ends_on_is_set, pending_ends_on, pending_ends_on_note, pending_ends_on_proposed_at, \
-     pending_payment_due_day, pending_payment_due_day_note, pending_payment_due_day_proposed_at";
+     pending_ends_on_is_set, pending_ends_on, pending_ends_on_proposed_at, \
+     pending_payment_due_day, pending_payment_due_day_proposed_at, \
+     pending_monthly_rent_amount_minor, pending_monthly_rent_amount_minor_proposed_at";
 
 const CONTRACT_WITH_LOCATION_SELECT: &str =
     "rc.id, rc.workspace_id, rc.unit_id, pr.id AS property_id, \
      pr.name AS property_name, u.name AS unit_name, rc.contract_number, rc.status, rc.starts_on, \
      rc.ends_on, rc.terminated_on, rc.monthly_rent_amount_minor, rc.currency_code, \
      rc.payment_due_day, rc.required_deposit_amount_minor, rc.note, rc.created_at, rc.updated_at, \
-     rc.pending_ends_on_is_set, rc.pending_ends_on, rc.pending_ends_on_note, rc.pending_ends_on_proposed_at, \
-     rc.pending_payment_due_day, rc.pending_payment_due_day_note, rc.pending_payment_due_day_proposed_at
+     rc.pending_ends_on_is_set, rc.pending_ends_on, rc.pending_ends_on_proposed_at, \
+     rc.pending_payment_due_day, rc.pending_payment_due_day_proposed_at, \
+     rc.pending_monthly_rent_amount_minor, rc.pending_monthly_rent_amount_minor_proposed_at
      FROM rental_contracts rc
      JOIN units u ON u.id = rc.unit_id AND u.workspace_id = rc.workspace_id
      JOIN properties pr ON pr.id = u.property_id AND pr.workspace_id = u.workspace_id";
@@ -657,244 +662,7 @@ pub async fn list_current_tenants_for_units(
 }
 
 // ---------------------------------------------------------------------
-// Update
-// ---------------------------------------------------------------------
-
-#[derive(Debug, thiserror::Error)]
-pub enum UpdateContractError {
-    /// The contract is not `confirmed` (cancelled/terminated contracts are
-    /// closed history and cannot be edited).
-    #[error("contract is not in a state that can be updated")]
-    InvalidTransition,
-    /// The contract's unit is archived — editing a contract's terms could
-    /// otherwise resurrect occupancy (e.g. extending `endsOn` into the
-    /// future) on a unit that was only archivable because it currently has
-    /// no current-or-future contract.
-    #[error("unit is archived")]
-    UnitArchived,
-    /// The contract's unit's parent property is archived.
-    #[error("parent property is archived")]
-    PropertyArchived,
-    /// The request's `unit_id` does not match the contract's actual unit —
-    /// a unit reassignment is not supported by this endpoint (see
-    /// [`update`]'s doc comment), so a mismatch is rejected outright rather
-    /// than silently ignored.
-    #[error("unit_id does not match the contract's actual unit")]
-    UnitMismatch,
-    #[error("contract period conflicts with another contract on this unit")]
-    PeriodConflict,
-    /// Ledger rows carry the contract currency as an immutable accounting
-    /// fact, so changing the contract's display currency would mix monies in
-    /// the same balance.
-    #[error("contract currency cannot change after deposit movements exist")]
-    CurrencyLockedByDepositLedger,
-    /// An adjustment's `currencyCode` is validated against the contract's
-    /// at creation time and never revalidated afterward (see
-    /// `domain::adjustment::validate_adjustment_currency_matches_contract`),
-    /// so changing the contract's currency afterward would silently leave
-    /// an existing adjustment mismatched against it — the same risk
-    /// `CurrencyLockedByDepositLedger` already guards against for the
-    /// deposit ledger.
-    #[error("contract currency cannot change after an adjustment has been recorded")]
-    CurrencyLockedByAdjustments,
-    /// The request tries to change `monthlyRentAmountMinor`, `endsOn`, or
-    /// `paymentDueDay` — locked once a contract is confirmed (signed). See
-    /// CLAUDE.md's "People and rental contracts" section: rent changes go
-    /// through the `rent`-category recurring charge; `endsOn`/
-    /// `paymentDueDay` changes go through
-    /// [`propose_ends_on_change`]/[`propose_payment_due_day_change`]
-    /// instead. The frontend no longer exposes these fields on the edit
-    /// form at all, so this is defense-in-depth for a request that
-    /// shouldn't be reachable through the UI, not the primary guard.
-    #[error("one or more fields are locked once the contract is signed")]
-    TermsLocked(Vec<FieldError>),
-    #[error(transparent)]
-    Database(#[from] sqlx::Error),
-}
-
-/// Updates a confirmed contract's own metadata (contract number, note,
-/// deposit) and `starts_on`/`currencyCode` — never `workspace_id`, `id`,
-/// `status`, or timestamps, and never `unit_id` either: `contract.unit_id`
-/// must match the contract's actual unit or the whole update is rejected
-/// with [`UpdateContractError::UnitMismatch`] rather than the mismatch
-/// being silently ignored (`ContractInput` requires the field on the wire
-/// for symmetry with contract creation, but this endpoint does not support
-/// reassigning a contract to a different unit). `monthlyRentAmountMinor`,
-/// `endsOn`, and `paymentDueDay` are rejected outright if the request
-/// actually tries to change one — see [`UpdateContractError::TermsLocked`].
-/// Reassigning parties is out of scope for this first implementation (see
-/// `CLAUDE.md`); cancel/terminate are the only supported status changes,
-/// via [`cancel`]/[`terminate`]. Returns `Ok(None)` if the contract does
-/// not exist in this workspace. Any date change is re-checked against the
-/// same overlap-prevention exclusion constraint as creation.
-///
-/// The contract's unit (and its parent property) must still be active,
-/// checked and locked `FOR SHARE` inside this same transaction — the same
-/// pairing [`create_with_parties`] uses against `units::archive`/
-/// `properties::archive`'s `FOR UPDATE` locks. Without this, a historical
-/// contract on an already-archived unit could be edited to extend its
-/// dates into the present/future, silently resurrecting occupancy on a
-/// unit the rest of the system believes has none.
-///
-/// Also deletes every `monthly_obligations` row already generated for
-/// this contract, in the same transaction as the update, whenever any
-/// field the obligation calculation actually reads (`starts_on`,
-/// `ends_on`, `monthly_rent_amount_minor`, `currency_code`,
-/// `payment_due_day`) changes — those rows were computed from the terms
-/// being replaced and generation has no way to refresh them on its own
-/// (same reasoning as [`terminate`]'s doc comment). Only `starts_on`/
-/// `currency_code` can actually trigger this via `update` now (the other
-/// three are locked, see [`UpdateContractError::TermsLocked`]); `contract_number`/
-/// `note`/`required_deposit_amount_minor` changes never touch obligations.
-/// The subset of a contract's current row [`update`] needs before
-/// applying its new terms: its status/unit for the usual transition
-/// checks, plus every field [`domain::monthly_obligation`] reads, so
-/// `update` can tell whether an edit actually invalidates already
-/// generated obligations.
-#[derive(Debug, FromRow)]
-struct CurrentContractForUpdate {
-    status: String,
-    unit_id: Uuid,
-    starts_on: NaiveDate,
-    ends_on: Option<NaiveDate>,
-    monthly_rent_amount_minor: i64,
-    currency_code: String,
-    payment_due_day: i32,
-}
-
-pub async fn update(
-    pool: &PgPool,
-    id: Uuid,
-    workspace_id: Uuid,
-    contract: &ValidatedRentalContract,
-) -> Result<Option<RentalContract>, UpdateContractError> {
-    let mut tx = pool.begin().await?;
-
-    let current = sqlx::query_as::<_, CurrentContractForUpdate>(
-        "SELECT status, unit_id, starts_on, ends_on, monthly_rent_amount_minor, currency_code, payment_due_day
-         FROM rental_contracts WHERE id = $1 AND workspace_id = $2 FOR UPDATE",
-    )
-    .bind(id)
-    .bind(workspace_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-
-    let Some(current) = current else {
-        return Ok(None);
-    };
-    if current.status != "confirmed" {
-        return Err(UpdateContractError::InvalidTransition);
-    }
-    if contract.unit_id != current.unit_id {
-        return Err(UpdateContractError::UnitMismatch);
-    }
-    if contract.currency_code != current.currency_code {
-        let has_deposit_transactions: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM deposit_transactions\n             WHERE contract_id = $1 AND workspace_id = $2)",
-        )
-        .bind(id)
-        .bind(workspace_id)
-        .fetch_one(&mut *tx)
-        .await?;
-        if has_deposit_transactions {
-            return Err(UpdateContractError::CurrencyLockedByDepositLedger);
-        }
-        let has_adjustments: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM adjustments\n             WHERE contract_id = $1 AND workspace_id = $2)",
-        )
-        .bind(id)
-        .bind(workspace_id)
-        .fetch_one(&mut *tx)
-        .await?;
-        if has_adjustments {
-            return Err(UpdateContractError::CurrencyLockedByAdjustments);
-        }
-    }
-
-    let mut locked_field_errors: Vec<FieldError> = Vec::new();
-    if current.monthly_rent_amount_minor != contract.monthly_rent_amount_minor {
-        locked_field_errors.push(FieldError::new(
-            "monthlyRentAmountMinor",
-            "locked",
-            "monthlyRentAmountMinor cannot be changed once the contract is signed — change it \
-             via the contract's rent recurring charge instead.",
-        ));
-    }
-    if current.ends_on != contract.ends_on {
-        locked_field_errors.push(FieldError::new(
-            "endsOn",
-            "locked",
-            "endsOn cannot be changed once the contract is signed — propose a pending change \
-             instead.",
-        ));
-    }
-    if current.payment_due_day != contract.payment_due_day {
-        locked_field_errors.push(FieldError::new(
-            "paymentDueDay",
-            "locked",
-            "paymentDueDay cannot be changed once the contract is signed — propose a pending \
-             change instead.",
-        ));
-    }
-    if !locked_field_errors.is_empty() {
-        return Err(UpdateContractError::TermsLocked(locked_field_errors));
-    }
-
-    let obligation_terms_changed =
-        current.starts_on != contract.starts_on || current.currency_code != contract.currency_code;
-
-    let unit_row = lock_and_check_unit_and_property(&mut tx, current.unit_id, workspace_id).await?;
-    let (unit_active, property_active) =
-        unit_row.expect("a confirmed contract's unit always exists");
-    if !property_active {
-        return Err(UpdateContractError::PropertyArchived);
-    }
-    if !unit_active {
-        return Err(UpdateContractError::UnitArchived);
-    }
-
-    let updated = sqlx::query_as::<_, RentalContract>(&format!(
-        "UPDATE rental_contracts
-         SET contract_number = $1, starts_on = $2, ends_on = $3,
-             monthly_rent_amount_minor = $4, currency_code = $5, payment_due_day = $6,
-             required_deposit_amount_minor = $7, note = $8, updated_at = now()
-         WHERE id = $9 AND workspace_id = $10
-         RETURNING {CONTRACT_COLUMNS}"
-    ))
-    .bind(&contract.contract_number)
-    .bind(contract.starts_on)
-    .bind(contract.ends_on)
-    .bind(contract.monthly_rent_amount_minor)
-    .bind(&contract.currency_code)
-    .bind(contract.payment_due_day)
-    .bind(contract.required_deposit_amount_minor)
-    .bind(&contract.note)
-    .bind(id)
-    .bind(workspace_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|err| {
-        if is_period_conflict(&err) {
-            UpdateContractError::PeriodConflict
-        } else {
-            UpdateContractError::Database(err)
-        }
-    })?;
-
-    if obligation_terms_changed {
-        sqlx::query("DELETE FROM monthly_obligations WHERE contract_id = $1 AND workspace_id = $2")
-            .bind(id)
-            .bind(workspace_id)
-            .execute(&mut *tx)
-            .await?;
-    }
-
-    tx.commit().await?;
-    Ok(Some(updated))
-}
-
-// ---------------------------------------------------------------------
-// Pending contract-term changes (endsOn, paymentDueDay)
+// Pending contract-term changes (endsOn, paymentDueDay, monthlyRentAmountMinor)
 // ---------------------------------------------------------------------
 
 #[derive(Debug, thiserror::Error)]
@@ -920,9 +688,8 @@ pub enum CancelTermChangeError {
 /// a not-yet-real value that will only ever be applied by a future,
 /// separate "generate amendment" action; `starts_on`/`ends_on` themselves
 /// are untouched here, and `monthly_obligations` is never invalidated
-/// since nothing about the contract's actual terms changed. Locks the
-/// contract row `FOR UPDATE`, same as [`update`]. Returns `Ok(None)` if
-/// the contract does not exist in this workspace.
+/// since nothing about the contract's actual terms changed. Returns
+/// `Ok(None)` if the contract does not exist in this workspace.
 pub async fn propose_ends_on_change(
     pool: &PgPool,
     id: Uuid,
@@ -947,13 +714,12 @@ pub async fn propose_ends_on_change(
 
     let updated = sqlx::query_as::<_, RentalContract>(&format!(
         "UPDATE rental_contracts
-         SET pending_ends_on_is_set = TRUE, pending_ends_on = $1, pending_ends_on_note = $2,
+         SET pending_ends_on_is_set = TRUE, pending_ends_on = $1,
              pending_ends_on_proposed_at = now(), updated_at = now()
-         WHERE id = $3 AND workspace_id = $4
+         WHERE id = $2 AND workspace_id = $3
          RETURNING {CONTRACT_COLUMNS}"
     ))
     .bind(change.ends_on)
-    .bind(&change.note)
     .bind(id)
     .bind(workspace_id)
     .fetch_one(&mut *tx)
@@ -990,7 +756,7 @@ pub async fn cancel_pending_ends_on_change(
 
     let updated = sqlx::query_as::<_, RentalContract>(&format!(
         "UPDATE rental_contracts
-         SET pending_ends_on_is_set = FALSE, pending_ends_on = NULL, pending_ends_on_note = NULL,
+         SET pending_ends_on_is_set = FALSE, pending_ends_on = NULL,
              pending_ends_on_proposed_at = NULL, updated_at = now()
          WHERE id = $1 AND workspace_id = $2
          RETURNING {CONTRACT_COLUMNS}"
@@ -1032,13 +798,12 @@ pub async fn propose_payment_due_day_change(
 
     let updated = sqlx::query_as::<_, RentalContract>(&format!(
         "UPDATE rental_contracts
-         SET pending_payment_due_day = $1, pending_payment_due_day_note = $2,
+         SET pending_payment_due_day = $1,
              pending_payment_due_day_proposed_at = now(), updated_at = now()
-         WHERE id = $3 AND workspace_id = $4
+         WHERE id = $2 AND workspace_id = $3
          RETURNING {CONTRACT_COLUMNS}"
     ))
     .bind(change.payment_due_day)
-    .bind(&change.note)
     .bind(id)
     .bind(workspace_id)
     .fetch_one(&mut *tx)
@@ -1074,8 +839,93 @@ pub async fn cancel_pending_payment_due_day_change(
 
     let updated = sqlx::query_as::<_, RentalContract>(&format!(
         "UPDATE rental_contracts
-         SET pending_payment_due_day = NULL, pending_payment_due_day_note = NULL,
+         SET pending_payment_due_day = NULL,
              pending_payment_due_day_proposed_at = NULL, updated_at = now()
+         WHERE id = $1 AND workspace_id = $2
+         RETURNING {CONTRACT_COLUMNS}"
+    ))
+    .bind(id)
+    .bind(workspace_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(Some(updated))
+}
+
+/// Proposes (or replaces) the contract's single pending
+/// `monthlyRentAmountMinor` change — see [`propose_ends_on_change`]'s doc
+/// comment for the shared reasoning. Deliberately independent of the
+/// `rent`-category recurring charge, which remains the sole mechanism
+/// actually pricing what's billed — this slot only ever records a
+/// declared intent for the next amendment.
+pub async fn propose_monthly_rent_amount_change(
+    pool: &PgPool,
+    id: Uuid,
+    workspace_id: Uuid,
+    change: &ValidatedProposedMonthlyRentAmountChange,
+) -> Result<Option<RentalContract>, ProposeTermChangeError> {
+    let mut tx = pool.begin().await?;
+
+    let status: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM rental_contracts WHERE id = $1 AND workspace_id = $2 FOR UPDATE",
+    )
+    .bind(id)
+    .bind(workspace_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(status) = status else {
+        return Ok(None);
+    };
+    if status != "confirmed" {
+        return Err(ProposeTermChangeError::InvalidTransition);
+    }
+
+    let updated = sqlx::query_as::<_, RentalContract>(&format!(
+        "UPDATE rental_contracts
+         SET pending_monthly_rent_amount_minor = $1,
+             pending_monthly_rent_amount_minor_proposed_at = now(), updated_at = now()
+         WHERE id = $2 AND workspace_id = $3
+         RETURNING {CONTRACT_COLUMNS}"
+    ))
+    .bind(change.monthly_rent_amount_minor)
+    .bind(id)
+    .bind(workspace_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(Some(updated))
+}
+
+/// Cancels the contract's pending `monthlyRentAmountMinor` change — see
+/// [`cancel_pending_ends_on_change`]'s doc comment for the shared
+/// reasoning.
+pub async fn cancel_pending_monthly_rent_amount_change(
+    pool: &PgPool,
+    id: Uuid,
+    workspace_id: Uuid,
+) -> Result<Option<RentalContract>, CancelTermChangeError> {
+    let mut tx = pool.begin().await?;
+
+    let status: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM rental_contracts WHERE id = $1 AND workspace_id = $2 FOR UPDATE",
+    )
+    .bind(id)
+    .bind(workspace_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(status) = status else {
+        return Ok(None);
+    };
+    if status != "confirmed" {
+        return Err(CancelTermChangeError::InvalidTransition);
+    }
+
+    let updated = sqlx::query_as::<_, RentalContract>(&format!(
+        "UPDATE rental_contracts
+         SET pending_monthly_rent_amount_minor = NULL,
+             pending_monthly_rent_amount_minor_proposed_at = NULL, updated_at = now()
          WHERE id = $1 AND workspace_id = $2
          RETURNING {CONTRACT_COLUMNS}"
     ))
@@ -2132,162 +1982,6 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
-    async fn update_re_checks_overlap_and_rejects_updating_a_non_confirmed_contract() {
-        let pool = test_pool().await;
-        let workspace_id = create_workspace(&pool).await;
-        let unit_id = create_unit(&pool, workspace_id).await;
-
-        let first = sample_contract(
-            unit_id,
-            NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
-            Some(NaiveDate::from_ymd_opt(2027, 6, 30).unwrap()),
-        );
-        let (_first_created, _) =
-            create_with_parties(&pool, workspace_id, &first, &one_new_tenant_party())
-                .await
-                .unwrap();
-
-        let second = sample_contract(
-            unit_id,
-            NaiveDate::from_ymd_opt(2027, 7, 1).unwrap(),
-            Some(NaiveDate::from_ymd_opt(2027, 12, 31).unwrap()),
-        );
-        let (second_created, _) =
-            create_with_parties(&pool, workspace_id, &second, &one_new_tenant_party())
-                .await
-                .unwrap();
-
-        // Moving the second contract's start date earlier to overlap the
-        // first's fixed period must be rejected by the same exclusion
-        // constraint. `starts_on` is still directly editable via `update`
-        // (only `endsOn`/`monthlyRentAmountMinor`/`paymentDueDay` are
-        // locked once signed — see `UpdateContractError::TermsLocked`), so
-        // this is the only field left that can still trigger a conflict
-        // through this endpoint.
-        let mut moved_earlier = second.clone();
-        moved_earlier.starts_on = NaiveDate::from_ymd_opt(2027, 6, 1).unwrap();
-        let result = update(&pool, second_created.id, workspace_id, &moved_earlier).await;
-        assert!(matches!(result, Err(UpdateContractError::PeriodConflict)));
-
-        cancel(&pool, second_created.id, workspace_id)
-            .await
-            .unwrap();
-        let cancelled_update = update(&pool, second_created.id, workspace_id, &second).await;
-        assert!(matches!(
-            cancelled_update,
-            Err(UpdateContractError::InvalidTransition)
-        ));
-    }
-
-    /// Changing a field the obligation calculation actually reads
-    /// (`starts_on` here — the only such field still directly editable via
-    /// `update` once `monthlyRentAmountMinor`/`endsOn`/`paymentDueDay` are
-    /// locked, see `UpdateContractError::TermsLocked`) must clear
-    /// already-generated obligations — they were computed from the terms
-    /// being replaced, and nothing else would ever refresh them. See
-    /// `update`'s doc comment.
-    #[tokio::test]
-    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
-    async fn update_clears_obligations_when_starts_on_changes() {
-        let pool = test_pool().await;
-        let workspace_id = create_workspace(&pool).await;
-        let unit_id = create_unit(&pool, workspace_id).await;
-        let contract = sample_contract(unit_id, NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(), None);
-        let (created, _) =
-            create_with_parties(&pool, workspace_id, &contract, &one_new_tenant_party())
-                .await
-                .unwrap();
-
-        crate::monthly_obligations::generate_for_period(
-            &pool,
-            created.id,
-            workspace_id,
-            NaiveDate::from_ymd_opt(2027, 3, 1).unwrap(),
-        )
-        .await
-        .unwrap();
-
-        let mut moved_start = contract.clone();
-        moved_start.starts_on = NaiveDate::from_ymd_opt(2027, 2, 1).unwrap();
-        update(&pool, created.id, workspace_id, &moved_start)
-            .await
-            .unwrap();
-
-        let remaining =
-            crate::monthly_obligations::list_for_contract(&pool, created.id, workspace_id)
-                .await
-                .unwrap();
-        assert!(
-            remaining.is_empty(),
-            "a stale obligation must not keep billing under the old starts_on"
-        );
-    }
-
-    /// A confirmed contract's rent, lease duration, and payment due day are
-    /// locked once signed — `update` rejects a request that actually
-    /// changes any of them, even when another, still-editable field (here,
-    /// `note`) is submitted alongside it. Each locked field is checked
-    /// independently and reported with its own `FieldError`.
-    #[tokio::test]
-    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
-    async fn update_rejects_changes_to_locked_fields_but_allows_metadata_in_the_same_request() {
-        let pool = test_pool().await;
-        let workspace_id = create_workspace(&pool).await;
-        let unit_id = create_unit(&pool, workspace_id).await;
-        let contract = sample_contract(
-            unit_id,
-            NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
-            Some(NaiveDate::from_ymd_opt(2027, 12, 31).unwrap()),
-        );
-        let (created, _) =
-            create_with_parties(&pool, workspace_id, &contract, &one_new_tenant_party())
-                .await
-                .unwrap();
-
-        let mut rent_changed = contract.clone();
-        rent_changed.monthly_rent_amount_minor = 1_600_000;
-        rent_changed.note = Some("Trying to sneak a metadata change in too".to_string());
-        let result = update(&pool, created.id, workspace_id, &rent_changed).await;
-        let Err(UpdateContractError::TermsLocked(errors)) = result else {
-            panic!("expected TermsLocked, got {result:?}");
-        };
-        assert!(errors
-            .iter()
-            .any(|e| e.field == "monthlyRentAmountMinor" && e.code == "locked"));
-
-        let mut ends_on_changed = contract.clone();
-        ends_on_changed.ends_on = Some(NaiveDate::from_ymd_opt(2028, 12, 31).unwrap());
-        let result = update(&pool, created.id, workspace_id, &ends_on_changed).await;
-        let Err(UpdateContractError::TermsLocked(errors)) = result else {
-            panic!("expected TermsLocked, got {result:?}");
-        };
-        assert!(errors
-            .iter()
-            .any(|e| e.field == "endsOn" && e.code == "locked"));
-
-        let mut due_day_changed = contract.clone();
-        due_day_changed.payment_due_day = 20;
-        let result = update(&pool, created.id, workspace_id, &due_day_changed).await;
-        let Err(UpdateContractError::TermsLocked(errors)) = result else {
-            panic!("expected TermsLocked, got {result:?}");
-        };
-        assert!(errors
-            .iter()
-            .any(|e| e.field == "paymentDueDay" && e.code == "locked"));
-
-        // A metadata-only change (note), with every locked field left
-        // unchanged, must still succeed.
-        let mut noted = contract.clone();
-        noted.note = Some("Metadata only".to_string());
-        let updated = update(&pool, created.id, workspace_id, &noted)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(updated.note, Some("Metadata only".to_string()));
-    }
-
-    #[tokio::test]
-    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
     async fn propose_ends_on_change_sets_and_replaces_the_pending_slot() {
         let pool = test_pool().await;
         let workspace_id = create_workspace(&pool).await;
@@ -2307,7 +2001,6 @@ mod tests {
             contract.ends_on,
             domain::rental_contract::ProposedEndsOnChange {
                 ends_on: Some(NaiveDate::from_ymd_opt(2028, 12, 31).unwrap()),
-                note: "Prodloužení nájmu o rok.".to_string(),
             },
         )
         .unwrap();
@@ -2320,10 +2013,6 @@ mod tests {
             updated.pending_ends_on,
             Some(NaiveDate::from_ymd_opt(2028, 12, 31).unwrap())
         );
-        assert_eq!(
-            updated.pending_ends_on_note.as_deref(),
-            Some("Prodloužení nájmu o rok.")
-        );
         assert!(updated.pending_ends_on_proposed_at.is_some());
 
         // Proposing again replaces the slot rather than accumulating
@@ -2331,10 +2020,7 @@ mod tests {
         let replacement = domain::rental_contract::validate_proposed_ends_on_change(
             contract.starts_on,
             contract.ends_on,
-            domain::rental_contract::ProposedEndsOnChange {
-                ends_on: None,
-                note: "Raději na dobu neurčitou.".to_string(),
-            },
+            domain::rental_contract::ProposedEndsOnChange { ends_on: None },
         )
         .unwrap();
         let replaced = propose_ends_on_change(&pool, created.id, workspace_id, &replacement)
@@ -2343,10 +2029,6 @@ mod tests {
             .unwrap();
         assert!(replaced.pending_ends_on_is_set);
         assert_eq!(replaced.pending_ends_on, None);
-        assert_eq!(
-            replaced.pending_ends_on_note.as_deref(),
-            Some("Raději na dobu neurčitou.")
-        );
     }
 
     #[tokio::test]
@@ -2366,7 +2048,6 @@ mod tests {
             contract.ends_on,
             domain::rental_contract::ProposedEndsOnChange {
                 ends_on: Some(NaiveDate::from_ymd_opt(2028, 12, 31).unwrap()),
-                note: "Prodloužení".to_string(),
             },
         )
         .unwrap();
@@ -2380,7 +2061,6 @@ mod tests {
             .unwrap();
         assert!(!cancelled.pending_ends_on_is_set);
         assert_eq!(cancelled.pending_ends_on, None);
-        assert_eq!(cancelled.pending_ends_on_note, None);
         assert!(cancelled.pending_ends_on_proposed_at.is_none());
     }
 
@@ -2405,7 +2085,6 @@ mod tests {
             contract.ends_on,
             domain::rental_contract::ProposedEndsOnChange {
                 ends_on: Some(future_start + chrono::Duration::days(365)),
-                note: "Reason".to_string(),
             },
         )
         .unwrap();
@@ -2434,7 +2113,6 @@ mod tests {
             contract.ends_on,
             domain::rental_contract::ProposedEndsOnChange {
                 ends_on: Some(NaiveDate::from_ymd_opt(2028, 1, 1).unwrap()),
-                note: "Reason".to_string(),
             },
         )
         .unwrap();
@@ -2465,7 +2143,6 @@ mod tests {
             contract.payment_due_day,
             domain::rental_contract::ProposedPaymentDueDayChange {
                 payment_due_day: 20,
-                note: "Výplata je později.".to_string(),
             },
         )
         .unwrap();
@@ -2474,17 +2151,12 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(updated.pending_payment_due_day, Some(20));
-        assert_eq!(
-            updated.pending_payment_due_day_note.as_deref(),
-            Some("Výplata je později.")
-        );
         assert!(updated.pending_payment_due_day_proposed_at.is_some());
 
         let replacement = domain::rental_contract::validate_proposed_payment_due_day_change(
             contract.payment_due_day,
             domain::rental_contract::ProposedPaymentDueDayChange {
                 payment_due_day: 25,
-                note: "Ještě později.".to_string(),
             },
         )
         .unwrap();
@@ -2494,10 +2166,6 @@ mod tests {
                 .unwrap()
                 .unwrap();
         assert_eq!(replaced.pending_payment_due_day, Some(25));
-        assert_eq!(
-            replaced.pending_payment_due_day_note.as_deref(),
-            Some("Ještě později.")
-        );
     }
 
     #[tokio::test]
@@ -2516,7 +2184,6 @@ mod tests {
             contract.payment_due_day,
             domain::rental_contract::ProposedPaymentDueDayChange {
                 payment_due_day: 20,
-                note: "Reason".to_string(),
             },
         )
         .unwrap();
@@ -2529,7 +2196,6 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(cancelled.pending_payment_due_day, None);
-        assert_eq!(cancelled.pending_payment_due_day_note, None);
         assert!(cancelled.pending_payment_due_day_proposed_at.is_none());
     }
 
@@ -2551,7 +2217,6 @@ mod tests {
             contract.payment_due_day,
             domain::rental_contract::ProposedPaymentDueDayChange {
                 payment_due_day: 20,
-                note: "Reason".to_string(),
             },
         )
         .unwrap();
@@ -2562,14 +2227,9 @@ mod tests {
         ));
     }
 
-    /// A metadata-only update (here, `note`) never touches obligation
-    /// inputs and must leave already-generated rows alone — clearing
-    /// them unconditionally on every edit would defeat the point of
-    /// on-demand generation being sticky until something relevant
-    /// actually changes.
     #[tokio::test]
     #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
-    async fn update_leaves_obligations_alone_when_no_obligation_input_changes() {
+    async fn propose_monthly_rent_amount_change_sets_and_replaces_the_pending_slot() {
         let pool = test_pool().await;
         let workspace_id = create_workspace(&pool).await;
         let unit_id = create_unit(&pool, workspace_id).await;
@@ -2579,30 +2239,97 @@ mod tests {
                 .await
                 .unwrap();
 
-        crate::monthly_obligations::generate_for_period(
-            &pool,
-            created.id,
-            workspace_id,
-            NaiveDate::from_ymd_opt(2027, 3, 1).unwrap(),
+        let change = domain::rental_contract::validate_proposed_monthly_rent_amount_change(
+            contract.monthly_rent_amount_minor,
+            domain::rental_contract::ProposedMonthlyRentAmountChange {
+                monthly_rent_amount_minor: 1_600_000,
+            },
         )
-        .await
         .unwrap();
+        let updated = propose_monthly_rent_amount_change(&pool, created.id, workspace_id, &change)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated.pending_monthly_rent_amount_minor, Some(1_600_000));
+        assert!(updated
+            .pending_monthly_rent_amount_minor_proposed_at
+            .is_some());
 
-        let mut noted = contract.clone();
-        noted.note = Some("Updated contact info".to_string());
-        update(&pool, created.id, workspace_id, &noted)
+        let replacement = domain::rental_contract::validate_proposed_monthly_rent_amount_change(
+            contract.monthly_rent_amount_minor,
+            domain::rental_contract::ProposedMonthlyRentAmountChange {
+                monthly_rent_amount_minor: 1_700_000,
+            },
+        )
+        .unwrap();
+        let replaced =
+            propose_monthly_rent_amount_change(&pool, created.id, workspace_id, &replacement)
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(replaced.pending_monthly_rent_amount_minor, Some(1_700_000));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn cancel_pending_monthly_rent_amount_change_clears_the_slot() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let unit_id = create_unit(&pool, workspace_id).await;
+        let contract = sample_contract(unit_id, NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(), None);
+        let (created, _) =
+            create_with_parties(&pool, workspace_id, &contract, &one_new_tenant_party())
+                .await
+                .unwrap();
+
+        let change = domain::rental_contract::validate_proposed_monthly_rent_amount_change(
+            contract.monthly_rent_amount_minor,
+            domain::rental_contract::ProposedMonthlyRentAmountChange {
+                monthly_rent_amount_minor: 1_600_000,
+            },
+        )
+        .unwrap();
+        propose_monthly_rent_amount_change(&pool, created.id, workspace_id, &change)
             .await
             .unwrap();
 
-        let remaining =
-            crate::monthly_obligations::list_for_contract(&pool, created.id, workspace_id)
+        let cancelled = cancel_pending_monthly_rent_amount_change(&pool, created.id, workspace_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(cancelled.pending_monthly_rent_amount_minor, None);
+        assert!(cancelled
+            .pending_monthly_rent_amount_minor_proposed_at
+            .is_none());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn propose_monthly_rent_amount_change_rejects_a_non_confirmed_contract() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let unit_id = create_unit(&pool, workspace_id).await;
+        let future_start = Utc::now().date_naive() + chrono::Duration::days(60);
+        let contract = sample_contract(unit_id, future_start, None);
+        let (created, _) =
+            create_with_parties(&pool, workspace_id, &contract, &one_new_tenant_party())
                 .await
                 .unwrap();
-        assert_eq!(
-            remaining.len(),
-            1,
-            "a metadata-only edit must not clear obligations"
-        );
+        cancel(&pool, created.id, workspace_id).await.unwrap();
+
+        let change = domain::rental_contract::validate_proposed_monthly_rent_amount_change(
+            contract.monthly_rent_amount_minor,
+            domain::rental_contract::ProposedMonthlyRentAmountChange {
+                monthly_rent_amount_minor: 1_600_000,
+            },
+        )
+        .unwrap();
+        let result =
+            propose_monthly_rent_amount_change(&pool, created.id, workspace_id, &change).await;
+        assert!(matches!(
+            result,
+            Err(ProposeTermChangeError::InvalidTransition)
+        ));
     }
 
     #[tokio::test]
@@ -2901,43 +2628,5 @@ mod tests {
         let result_2 =
             create_with_parties(&pool, workspace_id, &contract_2, &two_primary_contacts).await;
         assert!(matches!(result_2, Err(CreateContractError::InvalidParties)));
-    }
-
-    /// `update` must not let an already-archived unit's contract be edited
-    /// at all — the unit's active status is re-checked (and locked)
-    /// exactly like creation, unconditionally on every update, regardless
-    /// of which (still-editable) field actually changed. Extending
-    /// `endsOn` itself to "resurrect" occupancy into the present/future —
-    /// this test's original scenario — is no longer even reachable through
-    /// `update` at all now that `endsOn` is locked once a contract is
-    /// signed (see `UpdateContractError::TermsLocked`); the archived-unit
-    /// guard below still matters for the fields that remain editable
-    /// (`contractNumber`/`startsOn`/`requiredDepositAmountMinor`/`note`).
-    #[tokio::test]
-    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
-    async fn update_rejects_any_edit_on_an_archived_units_contract() {
-        let pool = test_pool().await;
-        let workspace_id = create_workspace(&pool).await;
-        let unit_id = create_unit(&pool, workspace_id).await;
-
-        let ended = sample_contract(
-            unit_id,
-            NaiveDate::from_ymd_opt(2020, 1, 1).unwrap(),
-            Some(NaiveDate::from_ymd_opt(2020, 12, 31).unwrap()),
-        );
-        let (created, _) =
-            create_with_parties(&pool, workspace_id, &ended, &one_new_tenant_party())
-                .await
-                .unwrap();
-
-        // Archival succeeds: the contract has already ended.
-        crate::units::archive(&pool, unit_id, workspace_id)
-            .await
-            .unwrap();
-
-        let mut noted = ended.clone();
-        noted.note = Some("Trying to edit anyway".to_string());
-        let result = update(&pool, created.id, workspace_id, &noted).await;
-        assert!(matches!(result, Err(UpdateContractError::UnitArchived)));
     }
 }

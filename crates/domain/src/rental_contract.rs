@@ -31,7 +31,7 @@
 use chrono::NaiveDate;
 use uuid::Uuid;
 
-use crate::validation::{push_optional, push_required, FieldError};
+use crate::validation::{push_optional, FieldError};
 
 pub const CONTRACT_NUMBER_MAX_LEN: usize = 50;
 pub const NOTE_MAX_LEN: usize = 2000;
@@ -325,29 +325,28 @@ pub fn validate_new_rental_contract(
 /// A proposed change to a confirmed contract's lease duration
 /// (`ends_on`) — see CLAUDE.md's "People and rental contracts" section.
 /// Once a contract is signed, `ends_on` can no longer be rewritten
-/// directly (`db::rental_contracts::update` rejects it); this is the only
-/// way to record an intended future change before it's folded into a
-/// later amendment. `None` proposes making the contract indefinite, the
-/// same convention `NewRentalContract::ends_on` already uses.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// directly; this is the only way to record an intended future change
+/// before it's folded into a later amendment. `None` proposes making the
+/// contract indefinite, the same convention `NewRentalContract::ends_on`
+/// already uses. Deliberately carries no reason/note — an earlier version
+/// of this struct required one, but a proposal explaining itself turned
+/// out to be unwanted friction; the proposed value and its own existence
+/// are the whole record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProposedEndsOnChange {
     pub ends_on: Option<NaiveDate>,
-    pub note: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ValidatedProposedEndsOnChange {
     pub ends_on: Option<NaiveDate>,
-    pub note: String,
 }
 
 /// Validates a proposed `endsOn` change against the contract's own
 /// `startsOn` (same lower bound `validate_new_rental_contract` enforces
 /// for create) and against its *current* `endsOn` (a proposal identical to
 /// what's already agreed is meaningless — reject it rather than silently
-/// accepting a no-op "change"). `note` is always required, mirroring
-/// `domain::adjustment`'s mandatory reason: a proposed change is only
-/// useful if it explains itself for whoever later drafts the amendment.
+/// accepting a no-op "change").
 pub fn validate_proposed_ends_on_change(
     contract_starts_on: NaiveDate,
     current_ends_on: Option<NaiveDate>,
@@ -373,39 +372,34 @@ pub fn validate_proposed_ends_on_change(
         ));
     }
 
-    let note = push_required(&mut errors, "note", &input.note, NOTE_MAX_LEN);
-
     if !errors.is_empty() {
         return Err(errors);
     }
 
     Ok(ValidatedProposedEndsOnChange {
         ends_on: input.ends_on,
-        note: note.expect("validated above: errors is empty"),
     })
 }
 
 /// A proposed change to a confirmed contract's `paymentDueDay` — the same
-/// narrow exception [`ProposedEndsOnChange`] describes, for the other
-/// field `db::rental_contracts::update` also now locks.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// narrow exception [`ProposedEndsOnChange`] describes, for another locked
+/// field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProposedPaymentDueDayChange {
     pub payment_due_day: i32,
-    pub note: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ValidatedProposedPaymentDueDayChange {
     pub payment_due_day: i32,
-    pub note: String,
 }
 
 /// Validates a proposed `paymentDueDay` change: within the same
 /// `MIN_PAYMENT_DUE_DAY..=MAX_PAYMENT_DUE_DAY` bound `validate_new_rental_contract`
-/// already enforces for create, must differ from the contract's *current*
-/// `paymentDueDay`, and requires a `note` — see
-/// [`validate_proposed_ends_on_change`]'s doc comment for why both of the
-/// latter two rules exist.
+/// already enforces for create, and must differ from the contract's
+/// *current* `paymentDueDay` — see
+/// [`validate_proposed_ends_on_change`]'s doc comment for why the latter
+/// rule exists.
 pub fn validate_proposed_payment_due_day_change(
     current_payment_due_day: i32,
     input: ProposedPaymentDueDayChange,
@@ -430,15 +424,72 @@ pub fn validate_proposed_payment_due_day_change(
         ));
     }
 
-    let note = push_required(&mut errors, "note", &input.note, NOTE_MAX_LEN);
-
     if !errors.is_empty() {
         return Err(errors);
     }
 
     Ok(ValidatedProposedPaymentDueDayChange {
         payment_due_day: input.payment_due_day,
-        note: note.expect("validated above: errors is empty"),
+    })
+}
+
+/// A proposed change to a confirmed contract's own `monthlyRentAmountMinor`
+/// — the same narrow exception [`ProposedEndsOnChange`] describes, for a
+/// third locked field. Deliberately independent of the `rent`-category
+/// recurring charge (which remains the sole mechanism actually pricing
+/// what's billed, see "Recurring charges" in CLAUDE.md): this only ever
+/// records a landlord's declared intent for the next amendment, the same
+/// as the other two pending-change fields, and never feeds into billing on
+/// its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProposedMonthlyRentAmountChange {
+    pub monthly_rent_amount_minor: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ValidatedProposedMonthlyRentAmountChange {
+    pub monthly_rent_amount_minor: i64,
+}
+
+/// Validates a proposed `monthlyRentAmountMinor` change: the same
+/// `1..=MAX_AMOUNT_MINOR` bound `validate_new_rental_contract` already
+/// enforces for create, and must differ from the contract's *current*
+/// `monthlyRentAmountMinor` — see [`validate_proposed_ends_on_change`]'s
+/// doc comment for why the latter rule exists.
+pub fn validate_proposed_monthly_rent_amount_change(
+    current_monthly_rent_amount_minor: i64,
+    input: ProposedMonthlyRentAmountChange,
+) -> Result<ValidatedProposedMonthlyRentAmountChange, Vec<FieldError>> {
+    let mut errors: Vec<FieldError> = Vec::new();
+
+    if input.monthly_rent_amount_minor <= 0 {
+        errors.push(FieldError::new(
+            "monthlyRentAmountMinor",
+            "out_of_range",
+            "monthlyRentAmountMinor must be a positive amount.",
+        ));
+    } else if input.monthly_rent_amount_minor > MAX_AMOUNT_MINOR {
+        errors.push(FieldError::new(
+            "monthlyRentAmountMinor",
+            "out_of_range",
+            format!("monthlyRentAmountMinor must be at most {MAX_AMOUNT_MINOR}."),
+        ));
+    }
+
+    if input.monthly_rent_amount_minor == current_monthly_rent_amount_minor {
+        errors.push(FieldError::new(
+            "monthlyRentAmountMinor",
+            "unchanged",
+            "monthlyRentAmountMinor must differ from the contract's current monthlyRentAmountMinor.",
+        ));
+    }
+
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+
+    Ok(ValidatedProposedMonthlyRentAmountChange {
+        monthly_rent_amount_minor: input.monthly_rent_amount_minor,
     })
 }
 
@@ -757,7 +808,6 @@ mod tests {
             current_ends_on,
             ProposedEndsOnChange {
                 ends_on: Some(NaiveDate::from_ymd_opt(2028, 12, 31).unwrap()),
-                note: "Nájemce žádá o prodloužení.".to_string(),
             },
         )
         .unwrap();
@@ -769,10 +819,7 @@ mod tests {
         let indefinite = validate_proposed_ends_on_change(
             starts_on,
             current_ends_on,
-            ProposedEndsOnChange {
-                ends_on: None,
-                note: "Přechod na dobu neurčitou.".to_string(),
-            },
+            ProposedEndsOnChange { ends_on: None },
         )
         .unwrap();
         assert_eq!(indefinite.ends_on, None);
@@ -786,7 +833,6 @@ mod tests {
             None,
             ProposedEndsOnChange {
                 ends_on: Some(NaiveDate::from_ymd_opt(2026, 12, 31).unwrap()),
-                note: "Reason".to_string(),
             },
         )
         .unwrap_err();
@@ -804,7 +850,6 @@ mod tests {
             current_ends_on,
             ProposedEndsOnChange {
                 ends_on: current_ends_on,
-                note: "Reason".to_string(),
             },
         )
         .unwrap_err();
@@ -817,10 +862,7 @@ mod tests {
         let errors = validate_proposed_ends_on_change(
             starts_on,
             None,
-            ProposedEndsOnChange {
-                ends_on: None,
-                note: "Reason".to_string(),
-            },
+            ProposedEndsOnChange { ends_on: None },
         )
         .unwrap_err();
         assert!(errors
@@ -829,29 +871,11 @@ mod tests {
     }
 
     #[test]
-    fn proposed_ends_on_change_requires_a_note() {
-        let starts_on = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
-        let errors = validate_proposed_ends_on_change(
-            starts_on,
-            None,
-            ProposedEndsOnChange {
-                ends_on: Some(NaiveDate::from_ymd_opt(2028, 1, 1).unwrap()),
-                note: "   ".to_string(),
-            },
-        )
-        .unwrap_err();
-        assert!(errors
-            .iter()
-            .any(|e| e.field == "note" && e.code == "required"));
-    }
-
-    #[test]
     fn proposed_payment_due_day_change_accepts_a_different_valid_day() {
         let changed = validate_proposed_payment_due_day_change(
             15,
             ProposedPaymentDueDayChange {
                 payment_due_day: 20,
-                note: "Nájemce dostává výplatu později.".to_string(),
             },
         )
         .unwrap();
@@ -865,7 +889,6 @@ mod tests {
                 15,
                 ProposedPaymentDueDayChange {
                     payment_due_day: bad,
-                    note: "Reason".to_string(),
                 },
             )
             .unwrap_err();
@@ -881,7 +904,6 @@ mod tests {
             15,
             ProposedPaymentDueDayChange {
                 payment_due_day: 15,
-                note: "Reason".to_string(),
             },
         )
         .unwrap_err();
@@ -891,18 +913,45 @@ mod tests {
     }
 
     #[test]
-    fn proposed_payment_due_day_change_requires_a_note() {
-        let errors = validate_proposed_payment_due_day_change(
-            15,
-            ProposedPaymentDueDayChange {
-                payment_due_day: 20,
-                note: "".to_string(),
+    fn proposed_monthly_rent_amount_change_accepts_a_different_valid_amount() {
+        let changed = validate_proposed_monthly_rent_amount_change(
+            1_450_000,
+            ProposedMonthlyRentAmountChange {
+                monthly_rent_amount_minor: 1_600_000,
+            },
+        )
+        .unwrap();
+        assert_eq!(changed.monthly_rent_amount_minor, 1_600_000);
+    }
+
+    #[test]
+    fn proposed_monthly_rent_amount_change_rejects_non_positive_and_over_the_maximum() {
+        for bad in [0, -100, MAX_AMOUNT_MINOR + 1] {
+            let errors = validate_proposed_monthly_rent_amount_change(
+                1_450_000,
+                ProposedMonthlyRentAmountChange {
+                    monthly_rent_amount_minor: bad,
+                },
+            )
+            .unwrap_err();
+            assert!(errors
+                .iter()
+                .any(|e| e.field == "monthlyRentAmountMinor" && e.code == "out_of_range"));
+        }
+    }
+
+    #[test]
+    fn proposed_monthly_rent_amount_change_rejects_the_current_value() {
+        let errors = validate_proposed_monthly_rent_amount_change(
+            1_450_000,
+            ProposedMonthlyRentAmountChange {
+                monthly_rent_amount_minor: 1_450_000,
             },
         )
         .unwrap_err();
         assert!(errors
             .iter()
-            .any(|e| e.field == "note" && e.code == "required"));
+            .any(|e| e.field == "monthlyRentAmountMinor" && e.code == "unchanged"));
     }
 
     #[test]

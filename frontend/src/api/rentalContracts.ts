@@ -9,7 +9,6 @@ import type { PersonInput, PersonStatus } from "@/api/people";
  * change is currently proposed. */
 export interface PendingEndsOnChange {
   endsOn: string | null;
-  note: string;
   proposedAt: string;
 }
 
@@ -17,7 +16,15 @@ export interface PendingEndsOnChange {
  * `PendingEndsOnChange`'s doc comment. */
 export interface PendingPaymentDueDayChange {
   paymentDueDay: number;
-  note: string;
+  proposedAt: string;
+}
+
+/** A confirmed contract's single pending `monthlyRentAmountMinor`
+ * proposal — see `PendingEndsOnChange`'s doc comment. Deliberately
+ * independent of the `rent`-category recurring charge, which remains the
+ * sole mechanism actually pricing what's billed. */
+export interface PendingMonthlyRentAmountChange {
+  monthlyRentAmountMinor: number;
   proposedAt: string;
 }
 
@@ -53,6 +60,7 @@ export interface ContractSummary {
   note: string | null;
   pendingEndsOnChange: PendingEndsOnChange | null;
   pendingPaymentDueDayChange: PendingPaymentDueDayChange | null;
+  pendingMonthlyRentAmountChange: PendingMonthlyRentAmountChange | null;
   parties: PartySummary[];
   createdAt: string;
   updatedAt: string;
@@ -120,17 +128,6 @@ export function createContract(
   });
 }
 
-export function updateContract(
-  fetcher: AuthenticatedFetch,
-  contractId: string,
-  contract: ContractInput,
-): Promise<ContractSummary> {
-  return requestJson(fetcher, `/rental-contracts/${contractId}`, {
-    method: "PATCH",
-    body: JSON.stringify(contract),
-  });
-}
-
 export function cancelContract(
   fetcher: AuthenticatedFetch,
   contractId: string,
@@ -153,7 +150,6 @@ export function terminateContract(
  * convention `ContractInput.endsOn` already uses. */
 export interface ProposeEndsOnChangeInput {
   endsOn: string | null;
-  note: string;
 }
 
 export function proposeEndsOnChange(
@@ -178,7 +174,6 @@ export function cancelPendingEndsOnChange(
 
 export interface ProposePaymentDueDayChangeInput {
   paymentDueDay: number;
-  note: string;
 }
 
 export function proposePaymentDueDayChange(
@@ -199,4 +194,34 @@ export function cancelPendingPaymentDueDayChange(
   return requestJson(fetcher, `/rental-contracts/${contractId}/pending-payment-due-day-change`, {
     method: "DELETE",
   });
+}
+
+export interface ProposeMonthlyRentAmountChangeInput {
+  monthlyRentAmountMinor: number;
+}
+
+export function proposeMonthlyRentAmountChange(
+  fetcher: AuthenticatedFetch,
+  contractId: string,
+  input: ProposeMonthlyRentAmountChangeInput,
+): Promise<ContractSummary> {
+  return requestJson(
+    fetcher,
+    `/rental-contracts/${contractId}/pending-monthly-rent-amount-change`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export function cancelPendingMonthlyRentAmountChange(
+  fetcher: AuthenticatedFetch,
+  contractId: string,
+): Promise<ContractSummary> {
+  return requestJson(
+    fetcher,
+    `/rental-contracts/${contractId}/pending-monthly-rent-amount-change`,
+    { method: "DELETE" },
+  );
 }

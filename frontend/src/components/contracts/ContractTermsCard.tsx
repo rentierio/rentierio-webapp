@@ -1,20 +1,24 @@
 import { useState } from "react";
 
-import { Link } from "@tanstack/react-router";
-
 import type {
   ContractSummary,
   ProposeEndsOnChangeInput,
+  ProposeMonthlyRentAmountChangeInput,
   ProposePaymentDueDayChangeInput,
 } from "@/api/rentalContracts";
 import { ApiRequestError } from "@/api/http";
 import { useCancelPendingEndsOnChange, useProposeEndsOnChange } from "@/api/useEndsOnChange";
+import {
+  useCancelPendingMonthlyRentAmountChange,
+  useProposeMonthlyRentAmountChange,
+} from "@/api/useMonthlyRentAmountChange";
 import {
   useCancelPendingPaymentDueDayChange,
   useProposePaymentDueDayChange,
 } from "@/api/usePaymentDueDayChange";
 import { CONTRACT_STATUS_LABELS, formatContractPeriod } from "@/components/contracts/contractOptions";
 import { ProposeEndsOnChangeDialog } from "@/components/contracts/ProposeEndsOnChangeDialog";
+import { ProposeMonthlyRentAmountChangeDialog } from "@/components/contracts/ProposeMonthlyRentAmountChangeDialog";
 import { ProposePaymentDueDayChangeDialog } from "@/components/contracts/ProposePaymentDueDayChangeDialog";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { formatIsoDate } from "@/lib/date";
@@ -39,9 +43,9 @@ const PENDING_FIELD_ERROR_MESSAGES: Record<string, Record<string, string>> = {
     out_of_range: "Den splatnosti musí být mezi 1 a 31.",
     unchanged: "Nový den splatnosti se musí lišit od stávajícího.",
   },
-  note: {
-    required: "Zadejte důvod navržené změny.",
-    too_long: "Důvod je příliš dlouhý.",
+  monthlyRentAmountMinor: {
+    out_of_range: "Zadejte kladnou částku nájemného.",
+    unchanged: "Nové nájemné se musí lišit od stávajícího.",
   },
 };
 
@@ -65,19 +69,24 @@ function extractPendingFieldErrors(error: unknown): Record<string, string> | nul
  * lost by following the design's field list literally.
  *
  * Once a contract is signed (`status === "confirmed"`), its own
- * `endsOn`/`paymentDueDay` can no longer be edited directly — see
- * CLAUDE.md's "People and rental contracts" section — so this card is
- * where a landlord instead *proposes* a pending change to either field,
- * shown here as an amber preview (mirroring `ChargesSummaryCard`'s own
- * "scheduled change" treatment) until a future amendment-generation
- * feature applies it. Rent has no such flow here: it's already fully
- * handled by the contract's own `rent`-category recurring charge on the
- * Poplatky tab. */
+ * `monthlyRentAmountMinor`/`endsOn`/`paymentDueDay` can no longer be
+ * edited directly — see CLAUDE.md's "People and rental contracts" section
+ * — so this card is where a landlord instead *proposes* a pending change
+ * to any of the three fields, shown here as an amber preview (mirroring
+ * `ChargesSummaryCard`'s own "scheduled change" treatment) until a future
+ * amendment-generation feature applies it. The rent proposal here is
+ * deliberately independent of the contract's own `rent`-category
+ * recurring charge on the Poplatky tab, which remains the sole mechanism
+ * actually pricing what's billed. */
 export function ContractTermsCard({ contract }: { contract: ContractSummary }) {
   const proposeEndsOnChange = useProposeEndsOnChange(contract.id);
   const cancelPendingEndsOnChange = useCancelPendingEndsOnChange(contract.id);
   const proposePaymentDueDayChange = useProposePaymentDueDayChange(contract.id);
   const cancelPendingPaymentDueDayChange = useCancelPendingPaymentDueDayChange(contract.id);
+  const proposeMonthlyRentAmountChange = useProposeMonthlyRentAmountChange(contract.id);
+  const cancelPendingMonthlyRentAmountChange = useCancelPendingMonthlyRentAmountChange(
+    contract.id,
+  );
 
   const [endsOnDialogOpen, setEndsOnDialogOpen] = useState(false);
   const [endsOnError, setEndsOnError] = useState<string | null>(null);
@@ -90,6 +99,12 @@ export function ContractTermsCard({ contract }: { contract: ContractSummary }) {
   const [dueDayFieldErrors, setDueDayFieldErrors] = useState<Record<string, string> | null>(null);
   const [cancelDueDayOpen, setCancelDueDayOpen] = useState(false);
   const [cancelDueDayError, setCancelDueDayError] = useState<string | null>(null);
+
+  const [rentDialogOpen, setRentDialogOpen] = useState(false);
+  const [rentError, setRentError] = useState<string | null>(null);
+  const [rentFieldErrors, setRentFieldErrors] = useState<Record<string, string> | null>(null);
+  const [cancelRentOpen, setCancelRentOpen] = useState(false);
+  const [cancelRentError, setCancelRentError] = useState<string | null>(null);
 
   const canProposeChanges = contract.status === "confirmed";
 
@@ -117,22 +132,25 @@ export function ContractTermsCard({ contract }: { contract: ContractSummary }) {
     });
   }
 
+  function submitMonthlyRentAmountChange(input: ProposeMonthlyRentAmountChangeInput) {
+    setRentError(null);
+    setRentFieldErrors(null);
+    proposeMonthlyRentAmountChange.mutate(input, {
+      onSuccess: () => setRentDialogOpen(false),
+      onError: (error) => {
+        setRentError(describePendingChangeError(error, "Změnu se nepodařilo navrhnout."));
+        setRentFieldErrors(extractPendingFieldErrors(error));
+      },
+    });
+  }
+
   return (
     // A plain div here, not `Card`: passing `p-0` to override `Card`'s own
     // `p-6` doesn't actually win the cascade — see
     // RecurringChargesSection.tsx's identical comment.
     <div className="flex flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
-      <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+      <div className="border-b border-slate-200 px-5 py-4">
         <h2 className="text-base font-semibold text-slate-900">Podmínky smlouvy</h2>
-        {contract.status === "confirmed" ? (
-          <Link
-            to="/app/contracts/$contractId/edit"
-            params={{ contractId: contract.id }}
-            className="text-[13px] font-medium text-brand-600 hover:text-brand-700"
-          >
-            Upravit
-          </Link>
-        ) : null}
       </div>
       <div className="grid grid-cols-1 gap-x-6 gap-y-4 px-5 py-5 sm:grid-cols-2">
         <div>
@@ -152,7 +170,6 @@ export function ContractTermsCard({ contract }: { contract: ContractSummary }) {
                   ? `do ${formatIsoDate(contract.pendingEndsOnChange.endsOn)}`
                   : "na dobu neurčitou"}
               </p>
-              <p className="text-xs text-amber-800">{contract.pendingEndsOnChange.note}</p>
             </div>
           ) : null}
           {canProposeChanges ? (
@@ -202,6 +219,58 @@ export function ContractTermsCard({ contract }: { contract: ContractSummary }) {
           <p className="text-sm text-slate-900">
             {formatMoney(contract.monthlyRentAmountMinor, contract.currencyCode)}
           </p>
+          {contract.pendingMonthlyRentAmountChange ? (
+            <div className="mt-1.5 rounded-md bg-amber-50 px-2 py-1.5">
+              <p className="text-xs text-amber-900">
+                Navrženo:{" "}
+                {formatMoney(
+                  contract.pendingMonthlyRentAmountChange.monthlyRentAmountMinor,
+                  contract.currencyCode,
+                )}
+              </p>
+            </div>
+          ) : null}
+          {canProposeChanges ? (
+            <div className="mt-1 flex gap-3">
+              {contract.pendingMonthlyRentAmountChange ? (
+                <>
+                  <button
+                    type="button"
+                    className="text-[13px] font-medium text-brand-600 hover:text-brand-700"
+                    onClick={() => {
+                      setRentError(null);
+                      setRentFieldErrors(null);
+                      setRentDialogOpen(true);
+                    }}
+                  >
+                    Upravit
+                  </button>
+                  <button
+                    type="button"
+                    className="text-[13px] font-medium text-red-600 hover:text-red-700"
+                    onClick={() => {
+                      setCancelRentError(null);
+                      setCancelRentOpen(true);
+                    }}
+                  >
+                    Zrušit
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="text-[13px] font-medium text-brand-600 hover:text-brand-700"
+                  onClick={() => {
+                    setRentError(null);
+                    setRentFieldErrors(null);
+                    setRentDialogOpen(true);
+                  }}
+                >
+                  Navrhnout změnu
+                </button>
+              )}
+            </div>
+          ) : null}
         </div>
         <div>
           <p className="text-sm text-slate-500">Vratná kauce (požadováno)</p>
@@ -217,7 +286,6 @@ export function ContractTermsCard({ contract }: { contract: ContractSummary }) {
               <p className="text-xs text-amber-900">
                 Navrženo: {contract.pendingPaymentDueDayChange.paymentDueDay}. den v měsíci
               </p>
-              <p className="text-xs text-amber-800">{contract.pendingPaymentDueDayChange.note}</p>
             </div>
           ) : null}
           {canProposeChanges ? (
@@ -366,6 +434,51 @@ export function ContractTermsCard({ contract }: { contract: ContractSummary }) {
           }}
         >
           Opravdu zrušit navrženou změnu dne splatnosti?
+        </ConfirmDialog>
+      ) : null}
+
+      {rentDialogOpen ? (
+        <ProposeMonthlyRentAmountChangeDialog
+          currentMonthlyRentAmountMinor={contract.monthlyRentAmountMinor}
+          currencyCode={contract.currencyCode}
+          existingPending={contract.pendingMonthlyRentAmountChange}
+          isSubmitting={proposeMonthlyRentAmountChange.isPending}
+          submitError={rentError}
+          fieldErrors={rentFieldErrors}
+          onCancel={() => setRentDialogOpen(false)}
+          onSubmit={submitMonthlyRentAmountChange}
+          onRequestCancelChange={
+            contract.pendingMonthlyRentAmountChange
+              ? () => {
+                  setRentDialogOpen(false);
+                  setCancelRentError(null);
+                  setCancelRentOpen(true);
+                }
+              : null
+          }
+        />
+      ) : null}
+
+      {cancelRentOpen ? (
+        <ConfirmDialog
+          open={cancelRentOpen}
+          title="Zrušit navrženou změnu nájemného?"
+          confirmLabel="Zrušit návrh"
+          confirmingLabel="Rušíme…"
+          cancelLabel="Zavřít"
+          isConfirming={cancelPendingMonthlyRentAmountChange.isPending}
+          errorMessage={cancelRentError}
+          onCancel={() => setCancelRentOpen(false)}
+          onConfirm={() => {
+            setCancelRentError(null);
+            cancelPendingMonthlyRentAmountChange.mutate(undefined, {
+              onSuccess: () => setCancelRentOpen(false),
+              onError: (error) =>
+                setCancelRentError(describePendingChangeError(error, "Návrh se nepodařilo zrušit.")),
+            });
+          }}
+        >
+          Opravdu zrušit navrženou změnu nájemného?
         </ConfirmDialog>
       ) : null}
     </div>
