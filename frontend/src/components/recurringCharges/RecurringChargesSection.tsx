@@ -501,8 +501,10 @@ export function RecurringChargesSection({ contract }: { contract: ContractSummar
           of `Card className="... p-0"`. */}
       <div className="flex flex-col gap-0 overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-5 py-3">
-          <h3 className="text-[15px] font-semibold text-slate-900">Historie změn</h3>
-          <p className="text-[13px] text-slate-500">Změna platí vždy od začátku zúčtovacího období.</p>
+          <div>
+            <h3 className="text-base font-semibold text-slate-900">Historie změn</h3>
+            <p className="text-[13px] text-slate-500">Změna platí vždy od začátku zúčtovacího období.</p>
+          </div>
         </div>
         <div role="list" aria-label="Historie změn">
           {plannedEntries.map((entry) => (

@@ -3,7 +3,6 @@ import { Link } from "@tanstack/react-router";
 import type { RecurringChargeSummary } from "@/api/recurringCharges";
 import type { ContractSummary } from "@/api/rentalContracts";
 import { useRecurringCharges } from "@/api/useRecurringCharges";
-import { Card } from "@/components/ui/Card";
 import {
   formatChargeCategory,
   groupChargesByDefinition,
@@ -28,8 +27,15 @@ export function ChargesSummaryCard({ contract }: { contract: ContractSummary }) 
   const today = todayIsoDate();
 
   return (
-    <Card className="flex flex-col gap-0 p-0">
-      <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+    // A plain div here, not `Card`: passing `p-0` to override `Card`'s own
+    // `p-6` doesn't actually win the cascade (equal specificity, `.p-6`
+    // compiles later — see RecurringChargesSection.tsx's identical
+    // comment), so this card was silently rendering with 24px of padding
+    // around the header and table on every side. `overflow-hidden` clips
+    // the header/footer's rounded corners; the table's own inner
+    // `overflow-x-auto` wrapper handles horizontal scrolling instead.
+    <div className="flex flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
+      <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
         <h2 className="text-[15px] font-semibold text-slate-900">Poplatky</h2>
         <Link
           to="/app/contracts/$contractId/poplatky"
@@ -41,13 +47,13 @@ export function ChargesSummaryCard({ contract }: { contract: ContractSummary }) 
       </div>
 
       {chargesQuery.isPending ? (
-        <p className="px-6 py-5 text-sm text-slate-500">Načítáme poplatky…</p>
+        <p className="px-5 py-5 text-sm text-slate-500">Načítáme poplatky…</p>
       ) : chargesQuery.isError ? (
-        <p className="px-6 py-5 text-sm text-slate-500">Poplatky se nepodařilo načíst.</p>
+        <p className="px-5 py-5 text-sm text-slate-500">Poplatky se nepodařilo načíst.</p>
       ) : (
         <ChargesSummaryBody contract={contract} charges={chargesQuery.data.charges} today={today} />
       )}
-    </Card>
+    </div>
   );
 }
 
