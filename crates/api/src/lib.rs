@@ -10,6 +10,7 @@ pub mod config;
 pub mod deposits;
 pub mod error;
 pub mod monthly_obligations;
+pub mod payments;
 pub mod people;
 pub mod properties;
 pub mod rate_limit;
@@ -35,6 +36,7 @@ use adjustments::routes as adjustments_routes;
 use auth::routes as auth_routes;
 use deposits::routes as deposit_routes;
 use monthly_obligations::routes as monthly_obligations_routes;
+use payments::routes as payments_routes;
 use people::routes as people_routes;
 use properties::routes as properties_routes;
 use rate_limit::AuthGovernorConfig;
@@ -215,6 +217,18 @@ pub fn build_router(state: AppState, auth_governor_config: Arc<AuthGovernorConfi
                 .delete(adjustments_routes::delete_planned_adjustment),
         );
 
+    // Manual payment records (Phase 3, PR 3.1) — always nested under
+    // their parent contract; see `payments`'s module doc comment.
+    let payments_router = Router::new()
+        .route(
+            "/rental-contracts/:contract_id/payments",
+            get(payments_routes::list_payments).post(payments_routes::create_payment),
+        )
+        .route(
+            "/rental-contracts/:contract_id/payments/:payment_id/reverse",
+            post(payments_routes::reverse_payment),
+        );
+
     // Utility meter registry (Phase 5, PR 5.1) — a meter belongs to a
     // property (main meter) or one of its units (sub-meter); see
     // `utility_meters`'s module doc comment.
@@ -248,6 +262,7 @@ pub fn build_router(state: AppState, auth_governor_config: Arc<AuthGovernorConfi
         .merge(recurring_charges_router)
         .merge(monthly_obligations_router)
         .merge(adjustments_router)
+        .merge(payments_router)
         .merge(utility_meters_router)
         .fallback(routes::not_found)
         .with_state(state)
