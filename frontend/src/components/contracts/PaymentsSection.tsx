@@ -2,8 +2,16 @@ import { useState } from "react";
 
 import type { Payment, PaymentMethod } from "@/api/payments";
 import { ApiRequestError } from "@/api/http";
-import { useCreatePayment, usePayments, useReversePayment } from "@/api/usePayments";
+import {
+  useAllocationPeriods,
+  useCreatePayment,
+  usePaymentReallocations,
+  usePayments,
+  useReallocatePayment,
+  useReversePayment,
+} from "@/api/usePayments";
 import { CreatePaymentDialog } from "@/components/contracts/CreatePaymentDialog";
+import { ReallocatePaymentDialog } from "@/components/contracts/ReallocatePaymentDialog";
 import { Alert } from "@/components/ui/Alert";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
@@ -20,7 +28,7 @@ const METHOD_LABELS: Record<PaymentMethod, string> = {
   other: "Jiný způsob",
 };
 
-const PAYMENTS_GRID_COLS = "grid-cols-[120px_1fr_140px_1.4fr_140px]";
+const PAYMENTS_GRID_COLS = "grid-cols-[120px_1fr_140px_1.4fr_170px]";
 
 function actionError(error: unknown) {
   if (!(error instanceof ApiRequestError)) return "Platbu se nepodařilo uložit.";
@@ -28,9 +36,58 @@ function actionError(error: unknown) {
     return "Tato platba už byla stornována. Historii jsme znovu načetli.";
   if (error.code === "payment_not_found") return "Platba už není dostupná. Historii jsme znovu načetli.";
   if (error.code === "invalid_payment_reversal") return "Stornovací záznam nelze znovu stornovat.";
+  if (error.code === "invalid_payment_reallocation")
+    return "Přealokovat lze jen nestornovanou přijatou platbu.";
+  if (error.code === "payment_reallocation_unchanged") return "Zvolené rozdělení je stejné jako současné.";
   if (error.code === "contract_cancelled") return "Tato smlouva je zrušená a nemůže mít nové platby.";
   if (error.code === "validation_failed") return "Zkontrolujte částku, datum a měnu platby.";
   return "Platbu se nepodařilo uložit.";
+}
+
+/** A single payment's own reallocation audit trail — fetched only once its
+ * disclosure is opened (Phase 3, PR 3.4). Shown for every payment row, not
+ * just receipts: an untouched row simply reports it has no history yet. */
+function PaymentReallocationHistory({ contractId, payment }: { contractId: string; payment: Payment }) {
+  const [open, setOpen] = useState(false);
+  const history = usePaymentReallocations(contractId, payment.id, open);
+
+  return (
+    <div className="mt-1">
+      <button
+        type="button"
+        className="text-xs font-medium text-brand-700 underline"
+        onClick={() => setOpen((prev) => !prev)}
+      >
+        {open ? "Skrýt historii přealokací" : "Historie přealokací"}
+      </button>
+      {open ? (
+        history.isPending ? (
+          <p className="mt-1 text-xs text-slate-500">Načítáme…</p>
+        ) : history.isError ? (
+          <p className="mt-1 text-xs text-slate-500">Historii se nepodařilo načíst.</p>
+        ) : history.data.reallocations.length === 0 ? (
+          <p className="mt-1 text-xs text-slate-500">Zatím žádné přealokace.</p>
+        ) : (
+          <ul className="mt-1 flex flex-col gap-1 text-xs text-slate-600">
+            {history.data.reallocations.map((event) => {
+              const describe = (entries: typeof event.before) =>
+                entries.length === 0
+                  ? "nealokováno"
+                  : entries
+                      .map((entry) => `${formatIsoDate(entry.periodStart)}: ${formatMoney(entry.amountMinor, payment.currencyCode)}`)
+                      .join(", ");
+              return (
+                <li key={event.id}>
+                  {formatIsoDate(event.createdAt.slice(0, 10))} — {event.reason} ({describe(event.before)} →{" "}
+                  {describe(event.after)})
+                </li>
+              );
+            })}
+          </ul>
+        )
+      ) : null}
+    </div>
+  );
 }
 
 export function PaymentsSection({
@@ -45,10 +102,13 @@ export function PaymentsSection({
   const payments = usePayments(contractId);
   const create = useCreatePayment(contractId);
   const reverseMutation = useReversePayment(contractId);
+  const reallocateMutation = useReallocatePayment(contractId);
   const [entryOpen, setEntryOpen] = useState(false);
   const [reversalTarget, setReversalTarget] = useState<Payment | null>(null);
   const [reversalReason, setReversalReason] = useState("");
+  const [reallocationTarget, setReallocationTarget] = useState<Payment | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const allocationPeriods = useAllocationPeriods(contractId, reallocationTarget !== null);
 
   if (payments.isPending) {
     return <p className="text-sm text-slate-500">Načítáme platby…</p>;
@@ -116,6 +176,9 @@ export function PaymentsSection({
                   ? rows.find((candidate) => candidate.id === row.reversesPaymentId)
                   : undefined;
                 const isReversed = reversedIds.has(row.id);
+                const canReallocate = canRecord && row.kind === "receipt" && !isReversed;
+                const allocatedMinor = row.allocations.reduce((sum, allocation) => sum + allocation.amountMinor, 0);
+                const unallocatedMinor = row.amountMinor - allocatedMinor;
                 return (
                   <div
                     key={row.id}
@@ -141,6 +204,23 @@ export function PaymentsSection({
                           Storno platby z {formatIsoDate(target.receivedOn)}
                         </span>
                       ) : null}
+                      {row.allocations.length > 0 ? (
+                        <span className="block text-xs font-normal text-slate-500">
+                          Alokace:{" "}
+                          {row.allocations
+                            .map(
+                              (allocation) =>
+                                `${formatIsoDate(allocation.periodStart)}: ${formatMoney(allocation.amountMinor, row.currencyCode)}`,
+                            )
+                            .join(", ")}
+                        </span>
+                      ) : null}
+                      {unallocatedMinor !== 0 ? (
+                        <span className="block text-xs font-normal text-amber-700">
+                          Nealokováno: {formatMoney(unallocatedMinor, row.currencyCode)}
+                        </span>
+                      ) : null}
+                      <PaymentReallocationHistory contractId={contractId} payment={row} />
                     </span>
                     <span role="cell" className="whitespace-nowrap text-right text-slate-900">
                       {row.amountMinor > 0 ? "+" : "−"}
@@ -149,7 +229,19 @@ export function PaymentsSection({
                     <span role="cell" className="text-slate-600">
                       {row.note ?? "—"}
                     </span>
-                    <span role="cell" className="flex justify-end">
+                    <span role="cell" className="flex flex-col items-end gap-1">
+                      {canReallocate ? (
+                        <Button
+                          variant="secondary"
+                          aria-label={`Přealokovat platbu ze dne ${formatIsoDate(row.receivedOn)}`}
+                          onClick={() => {
+                            setError(null);
+                            setReallocationTarget(row);
+                          }}
+                        >
+                          Přealokovat
+                        </Button>
+                      ) : null}
                       {canRecord && row.kind === "receipt" && !isReversed ? (
                         <Button
                           variant="secondary"
@@ -184,6 +276,32 @@ export function PaymentsSection({
               onSuccess: () => setEntryOpen(false),
               onError: (mutationError) => setError(actionError(mutationError)),
             });
+          }}
+        />
+      ) : null}
+      {reallocationTarget ? (
+        <ReallocatePaymentDialog
+          open
+          payment={reallocationTarget}
+          periods={allocationPeriods.data?.periods ?? []}
+          periodsLoading={allocationPeriods.isPending}
+          onClose={() => setReallocationTarget(null)}
+          isPending={reallocateMutation.isPending}
+          errorMessage={error}
+          onSubmit={(input) => {
+            setError(null);
+            reallocateMutation.mutate(
+              { paymentId: reallocationTarget.id, ...input },
+              {
+                onSuccess: () => setReallocationTarget(null),
+                onError: (mutationError) => {
+                  setError(actionError(mutationError));
+                  if (["payment_not_found", "invalid_payment_reallocation"].includes(mutationError.code)) {
+                    void payments.refetch();
+                  }
+                },
+              },
+            );
           }}
         />
       ) : null}
@@ -226,7 +344,7 @@ export function PaymentsSection({
               onChange={(event) => setReversalReason(event.target.value)}
             />
           </div>
-          {error ? (
+          {error && reversalTarget ? (
             <div className="mt-3">
               <Alert tone="warning">{error}</Alert>
             </div>

@@ -719,10 +719,27 @@ the same shape PR 3.1 had before PR 3.2 added its UI.
   batched query (`db::payment_allocations::list_for_contract`) rather
   than one per row.
 - **Out of scope, as planned**: a manual allocation editor/reallocation
-  UI (PR 3.4), an arrears/account-balance view as of a selected date
-  (PR 3.5), and bank statement import/matching (PR 3.6/3.7). Allocation
-  stays aggregate-per-month, not per-charge-category, for the same
-  landlord-chosen reason PR 3.2.5 already established.
+  UI (PR 3.4, see below), an arrears/account-balance view as of a
+  selected date (PR 3.5), and bank statement import/matching (PR
+  3.6/3.7). Allocation stays aggregate-per-month, not per-charge-category,
+  for the same landlord-chosen reason PR 3.2.5 already established.
+
+## Payment allocation review and correction
+
+PR 3.4 — `crates/domain/src/payment_allocation.rs`'s
+`validate_new_reallocation`/`validate_reallocation_total_within_payment_amount`,
+the new `db::payment_reallocations` module, `db::payments::reallocate`,
+three new routes, and `PaymentsSection.tsx`/`ReallocatePaymentDialog.tsx`
+on the frontend. See CLAUDE.md's "Payment allocation review and
+correction" section for the full rule set (eligibility, validation split,
+audit-trail schema); the architectural point worth repeating here:
+`payment_allocations` stays exactly the current-state table PR 3.3 built —
+this slice does not turn it into history. A reallocation's audit trail
+lives entirely in a separate pair of tables
+(`payment_reallocations`/`payment_reallocation_entries`) that `db::
+payments::reallocate` writes to in the same transaction as the live
+`payment_allocations` delete-and-reinsert, so the two can never disagree
+about what a reallocation actually did.
 
 ## What not to build yet
 

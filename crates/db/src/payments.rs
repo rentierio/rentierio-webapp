@@ -6,7 +6,7 @@
 
 use chrono::{DateTime, NaiveDate, Utc};
 use domain::payment::{ValidatedPayment, ValidatedPaymentReversal};
-use domain::payment_allocation::allocate_oldest_due_first;
+use domain::payment_allocation::{allocate_oldest_due_first, ValidatedReallocation};
 use domain::validation::FieldError;
 use sqlx::FromRow;
 use uuid::Uuid;
@@ -344,6 +344,197 @@ pub async fn reverse(
 
     tx.commit().await?;
     Ok(Some((created, mirrored_allocations)))
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ReallocatePaymentError {
+    #[error("payment not found in workspace/contract")]
+    PaymentNotFound,
+    #[error("contract not found in workspace")]
+    ContractNotFound,
+    /// Same rule as [`CreatePaymentError::ContractCancelled`].
+    #[error("contract is cancelled and cannot have its payments reallocated")]
+    ContractCancelled,
+    /// The target is itself a reversal (nothing of its own to
+    /// redistribute — it only ever mirrors another payment's allocation),
+    /// or it's a receipt that has already been reversed (reallocating it
+    /// now would desync from the reversal's own already-mirrored rows).
+    #[error("only an unreversed receipt can be reallocated")]
+    InvalidReallocation,
+    /// A proposed period isn't one this contract has generated
+    /// `monthly_obligations` for.
+    #[error("one or more fields are invalid for this reallocation")]
+    Validation(Vec<FieldError>),
+    /// The proposed distribution is identical to what's already live —
+    /// nothing would actually change, so nothing should be logged (the
+    /// same "a proposal that changes nothing is meaningless" rule
+    /// `rental_contracts::validate_proposed_ends_on_change` already
+    /// applies to a contract's own pending-change proposals).
+    #[error("this reallocation would not change anything")]
+    Unchanged,
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+}
+
+/// Replaces a receipt's *entire* current allocation with a landlord-chosen
+/// distribution across the contract's own periods, in one transaction that
+/// also records an immutable before/after audit row via
+/// `db::payment_reallocations::create` (see that module's doc comment for
+/// why this is a separate table from `payment_allocations` itself).
+/// Deliberately scoped to one payment's own money: moving an amount
+/// between two *different* payments isn't supported — a landlord who wants
+/// that reallocates each payment separately, since each is independently
+/// bounded by its own `amountMinor`.
+///
+/// Locks the contract row `FOR UPDATE` (the same read-then-decide
+/// reasoning [`create`]/`confirm_scheduled` already document), then the
+/// target payment `FOR UPDATE`. Only an unreversed receipt is eligible —
+/// see [`ReallocatePaymentError::InvalidReallocation`]. Rejects a period
+/// the contract has no generated `monthly_obligations` for, and a total
+/// exceeding the payment's own `amountMinor` (both DB-dependent checks
+/// `domain::payment_allocation::validate_new_reallocation` itself can't
+/// make — the latter calls back into
+/// `validate_reallocation_total_within_payment_amount` against the row
+/// locked here, mirroring `validate_payment_currency_matches_contract`'s
+/// split), and a proposal identical to the payment's current live
+/// allocation.
+///
+/// Returns the payment row itself (unchanged, but already locked and read
+/// here) alongside its new allocation rows and the reallocation event that
+/// was just recorded, the same reasoning [`create`]'s doc comment gives
+/// for avoiding a second, post-commit query.
+pub async fn reallocate(
+    pool: &PgPool,
+    payment_id: Uuid,
+    workspace_id: Uuid,
+    contract_id: Uuid,
+    reallocation: &ValidatedReallocation,
+) -> Result<
+    (
+        Payment,
+        Vec<crate::payment_allocations::PaymentAllocation>,
+        crate::payment_reallocations::PaymentReallocation,
+    ),
+    ReallocatePaymentError,
+> {
+    let mut tx = pool.begin().await?;
+
+    let contract = lock_contract_for_update(&mut tx, contract_id, workspace_id).await?;
+    let Some((status, _currency_code)) = contract else {
+        return Err(ReallocatePaymentError::ContractNotFound);
+    };
+    if status == "cancelled" {
+        return Err(ReallocatePaymentError::ContractCancelled);
+    }
+
+    let target = sqlx::query_as::<_, Payment>(&format!(
+        "SELECT {PAYMENT_COLUMNS} FROM payments
+         WHERE id = $1 AND contract_id = $2 AND workspace_id = $3
+         FOR UPDATE"
+    ))
+    .bind(payment_id)
+    .bind(contract_id)
+    .bind(workspace_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(target) = target else {
+        return Err(ReallocatePaymentError::PaymentNotFound);
+    };
+    if target.kind != "receipt" {
+        return Err(ReallocatePaymentError::InvalidReallocation);
+    }
+    let already_reversed: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM payments WHERE reverses_payment_id = $1)")
+            .bind(target.id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if already_reversed {
+        return Err(ReallocatePaymentError::InvalidReallocation);
+    }
+
+    let known_periods: std::collections::HashSet<NaiveDate> =
+        crate::payment_allocations::outstanding_periods_for_contract(
+            &mut *tx,
+            contract_id,
+            workspace_id,
+        )
+        .await?
+        .into_iter()
+        .map(|period| period.period_start)
+        .collect();
+    let mut errors = Vec::new();
+    for (index, entry) in reallocation.allocations.iter().enumerate() {
+        if !known_periods.contains(&entry.period_start) {
+            errors.push(FieldError::new(
+                format!("allocations[{index}].periodStart"),
+                "unknown_period",
+                "This contract has no generated obligations for this period.",
+            ));
+        }
+    }
+    if let Err(total_errors) =
+        domain::payment_allocation::validate_reallocation_total_within_payment_amount(
+            &reallocation.allocations,
+            target.amount_minor,
+        )
+    {
+        errors.extend(total_errors);
+    }
+    if !errors.is_empty() {
+        return Err(ReallocatePaymentError::Validation(errors));
+    }
+
+    let before: Vec<domain::payment_allocation::Allocation> =
+        crate::payment_allocations::list_for_payment(&mut *tx, target.id, workspace_id)
+            .await?
+            .into_iter()
+            .map(|row| domain::payment_allocation::Allocation {
+                period_start: row.period_start,
+                amount_minor: row.amount_minor,
+            })
+            .collect();
+
+    let mut before_sorted = before.clone();
+    before_sorted.sort_by_key(|entry| entry.period_start);
+    let mut after_sorted = reallocation.allocations.clone();
+    after_sorted.sort_by_key(|entry| entry.period_start);
+    if before_sorted == after_sorted {
+        return Err(ReallocatePaymentError::Unchanged);
+    }
+
+    sqlx::query("DELETE FROM payment_allocations WHERE payment_id = $1")
+        .bind(target.id)
+        .execute(&mut *tx)
+        .await?;
+
+    let mut new_allocations = Vec::with_capacity(reallocation.allocations.len());
+    for entry in &reallocation.allocations {
+        new_allocations.push(
+            crate::payment_allocations::insert(
+                &mut *tx,
+                workspace_id,
+                contract_id,
+                target.id,
+                entry.period_start,
+                entry.amount_minor,
+            )
+            .await?,
+        );
+    }
+
+    let (reallocation_row, _entries) = crate::payment_reallocations::create(
+        &mut tx,
+        workspace_id,
+        contract_id,
+        target.id,
+        &reallocation.reason,
+        &before,
+        &reallocation.allocations,
+    )
+    .await?;
+
+    tx.commit().await?;
+    Ok((target, new_allocations, reallocation_row))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -993,6 +1184,480 @@ mod tests {
         .unwrap();
         let march_balance = periods.iter().find(|p| p.period_start == march).unwrap();
         assert_eq!(march_balance.already_allocated_amount_minor, 0);
+    }
+
+    fn reallocation(
+        reason: &str,
+        allocations: Vec<domain::payment_allocation::Allocation>,
+    ) -> ValidatedReallocation {
+        domain::payment_allocation::validate_new_reallocation(
+            domain::payment_allocation::NewReallocation {
+                reason: reason.to_string(),
+                allocations,
+            },
+        )
+        .unwrap()
+    }
+
+    fn allocation_entry(
+        period_start: NaiveDate,
+        amount_minor: i64,
+    ) -> domain::payment_allocation::Allocation {
+        domain::payment_allocation::Allocation {
+            period_start,
+            amount_minor,
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn reallocate_moves_a_payments_amount_to_a_different_period() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+        let march = NaiveDate::from_ymd_opt(2027, 3, 1).unwrap();
+        let april = NaiveDate::from_ymd_opt(2027, 4, 1).unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_id, march)
+            .await
+            .unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_id, april)
+            .await
+            .unwrap();
+
+        let (created, allocations) = create(
+            &pool,
+            contract_id,
+            workspace_id,
+            &sample_payment(1_450_000, days_ago(1)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(allocations[0].period_start, march);
+
+        let (_payment, new_allocations, event) = reallocate(
+            &pool,
+            created.id,
+            workspace_id,
+            contract_id,
+            &reallocation(
+                "Tenant confirmed this was for April",
+                vec![allocation_entry(april, 1_450_000)],
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(new_allocations.len(), 1);
+        assert_eq!(new_allocations[0].period_start, april);
+        assert_eq!(new_allocations[0].amount_minor, 1_450_000);
+        assert_eq!(event.reason, "Tenant confirmed this was for April");
+        assert_eq!(event.payment_id, created.id);
+
+        let periods = crate::payment_allocations::outstanding_periods_for_contract(
+            &pool,
+            contract_id,
+            workspace_id,
+        )
+        .await
+        .unwrap();
+        let march_balance = periods.iter().find(|p| p.period_start == march).unwrap();
+        assert_eq!(march_balance.already_allocated_amount_minor, 0);
+        let april_balance = periods.iter().find(|p| p.period_start == april).unwrap();
+        assert_eq!(april_balance.already_allocated_amount_minor, 1_450_000);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn reallocate_records_a_before_and_after_audit_snapshot() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+        let march = NaiveDate::from_ymd_opt(2027, 3, 1).unwrap();
+        let april = NaiveDate::from_ymd_opt(2027, 4, 1).unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_id, march)
+            .await
+            .unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_id, april)
+            .await
+            .unwrap();
+
+        let (created, _allocations) = create(
+            &pool,
+            contract_id,
+            workspace_id,
+            &sample_payment(1_450_000, days_ago(1)),
+        )
+        .await
+        .unwrap();
+
+        let (_payment, _new_allocations, event) = reallocate(
+            &pool,
+            created.id,
+            workspace_id,
+            contract_id,
+            &reallocation("Moved to April", vec![allocation_entry(april, 1_450_000)]),
+        )
+        .await
+        .unwrap();
+
+        let history =
+            crate::payment_reallocations::list_for_payment(&pool, created.id, workspace_id)
+                .await
+                .unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].id, event.id);
+
+        let entries =
+            crate::payment_reallocations::list_entries_for_reallocations(&pool, &[event.id])
+                .await
+                .unwrap();
+        let before: Vec<_> = entries
+            .iter()
+            .filter(|(side, _)| side == "before")
+            .collect();
+        let after: Vec<_> = entries.iter().filter(|(side, _)| side == "after").collect();
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].1.period_start, march);
+        assert_eq!(before[0].1.amount_minor, 1_450_000);
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].1.period_start, april);
+        assert_eq!(after[0].1.amount_minor, 1_450_000);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn reallocate_can_split_across_two_periods() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+        let march = NaiveDate::from_ymd_opt(2027, 3, 1).unwrap();
+        let april = NaiveDate::from_ymd_opt(2027, 4, 1).unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_id, march)
+            .await
+            .unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_id, april)
+            .await
+            .unwrap();
+
+        let (created, _allocations) = create(
+            &pool,
+            contract_id,
+            workspace_id,
+            &sample_payment(1_450_000, days_ago(1)),
+        )
+        .await
+        .unwrap();
+
+        let (_payment, new_allocations, _event) = reallocate(
+            &pool,
+            created.id,
+            workspace_id,
+            contract_id,
+            &reallocation(
+                "Split evenly across both months",
+                vec![
+                    allocation_entry(march, 725_000),
+                    allocation_entry(april, 725_000),
+                ],
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(new_allocations.len(), 2);
+        let total: i64 = new_allocations.iter().map(|a| a.amount_minor).sum();
+        assert_eq!(total, 1_450_000);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn reallocate_can_leave_part_of_the_payment_unallocated() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+        let march = NaiveDate::from_ymd_opt(2027, 3, 1).unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_id, march)
+            .await
+            .unwrap();
+
+        let (created, _allocations) = create(
+            &pool,
+            contract_id,
+            workspace_id,
+            &sample_payment(1_450_000, days_ago(1)),
+        )
+        .await
+        .unwrap();
+
+        let (_payment, new_allocations, _event) = reallocate(
+            &pool,
+            created.id,
+            workspace_id,
+            contract_id,
+            &reallocation(
+                "Only part of this was actually for March",
+                vec![allocation_entry(march, 500_000)],
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(new_allocations.len(), 1);
+        assert_eq!(new_allocations[0].amount_minor, 500_000);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn reallocate_rejects_a_period_with_no_generated_obligations() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+        let march = NaiveDate::from_ymd_opt(2027, 3, 1).unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_id, march)
+            .await
+            .unwrap();
+        let never_generated = NaiveDate::from_ymd_opt(2028, 1, 1).unwrap();
+
+        let (created, _allocations) = create(
+            &pool,
+            contract_id,
+            workspace_id,
+            &sample_payment(1_450_000, days_ago(1)),
+        )
+        .await
+        .unwrap();
+
+        let result = reallocate(
+            &pool,
+            created.id,
+            workspace_id,
+            contract_id,
+            &reallocation(
+                "Bad guess",
+                vec![allocation_entry(never_generated, 1_450_000)],
+            ),
+        )
+        .await;
+        let Err(ReallocatePaymentError::Validation(errors)) = result else {
+            panic!("expected a Validation error, got {result:?}");
+        };
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "allocations[0].periodStart" && e.code == "unknown_period"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn reallocate_rejects_a_no_op_proposal() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+        let march = NaiveDate::from_ymd_opt(2027, 3, 1).unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_id, march)
+            .await
+            .unwrap();
+
+        let (created, allocations) = create(
+            &pool,
+            contract_id,
+            workspace_id,
+            &sample_payment(1_450_000, days_ago(1)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(allocations[0].period_start, march);
+
+        let result = reallocate(
+            &pool,
+            created.id,
+            workspace_id,
+            contract_id,
+            &reallocation("No actual change", vec![allocation_entry(march, 1_450_000)]),
+        )
+        .await;
+        assert!(matches!(result, Err(ReallocatePaymentError::Unchanged)));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn reallocate_rejects_an_already_reversed_receipt() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+        let march = NaiveDate::from_ymd_opt(2027, 3, 1).unwrap();
+        let april = NaiveDate::from_ymd_opt(2027, 4, 1).unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_id, march)
+            .await
+            .unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_id, april)
+            .await
+            .unwrap();
+
+        let (created, _allocations) = create(
+            &pool,
+            contract_id,
+            workspace_id,
+            &sample_payment(1_450_000, days_ago(1)),
+        )
+        .await
+        .unwrap();
+        reverse(
+            &pool,
+            created.id,
+            workspace_id,
+            contract_id,
+            &sample_reversal("Entered twice by mistake"),
+        )
+        .await
+        .unwrap();
+
+        let result = reallocate(
+            &pool,
+            created.id,
+            workspace_id,
+            contract_id,
+            &reallocation("Trying anyway", vec![allocation_entry(april, 1_450_000)]),
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(ReallocatePaymentError::InvalidReallocation)
+        ));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn reallocate_rejects_reallocating_a_reversal_itself() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+        let march = NaiveDate::from_ymd_opt(2027, 3, 1).unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_id, march)
+            .await
+            .unwrap();
+
+        let (created, _allocations) = create(
+            &pool,
+            contract_id,
+            workspace_id,
+            &sample_payment(1_450_000, days_ago(1)),
+        )
+        .await
+        .unwrap();
+        let (reversal, _reversal_allocations) = reverse(
+            &pool,
+            created.id,
+            workspace_id,
+            contract_id,
+            &sample_reversal("Entered twice by mistake"),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        let result = reallocate(
+            &pool,
+            reversal.id,
+            workspace_id,
+            contract_id,
+            &reallocation("Trying anyway", vec![allocation_entry(march, 1_450_000)]),
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(ReallocatePaymentError::InvalidReallocation)
+        ));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn reallocate_rejects_a_cancelled_contract() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let future_start = Utc::now().date_naive() + chrono::Duration::days(60);
+        let contract_id = create_contract_starting(&pool, workspace_id, future_start).await;
+        crate::rental_contracts::cancel(&pool, contract_id, workspace_id)
+            .await
+            .unwrap();
+
+        let result = reallocate(
+            &pool,
+            Uuid::new_v4(),
+            workspace_id,
+            contract_id,
+            &reallocation(
+                "Doesn't matter",
+                vec![allocation_entry(
+                    NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+                    1_000,
+                )],
+            ),
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(ReallocatePaymentError::ContractCancelled)
+        ));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn reallocate_returns_not_found_for_a_missing_payment() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+        let march = NaiveDate::from_ymd_opt(2027, 3, 1).unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_id, march)
+            .await
+            .unwrap();
+
+        let result = reallocate(
+            &pool,
+            Uuid::new_v4(),
+            workspace_id,
+            contract_id,
+            &reallocation("N/A", vec![allocation_entry(march, 1_000)]),
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(ReallocatePaymentError::PaymentNotFound)
+        ));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn reallocate_is_isolated_by_workspace() {
+        let pool = test_pool().await;
+        let workspace_a = create_workspace(&pool).await;
+        let workspace_b = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_a).await;
+        let march = NaiveDate::from_ymd_opt(2027, 3, 1).unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_a, march)
+            .await
+            .unwrap();
+
+        let (created, _allocations) = create(
+            &pool,
+            contract_id,
+            workspace_a,
+            &sample_payment(1_450_000, days_ago(1)),
+        )
+        .await
+        .unwrap();
+
+        let result = reallocate(
+            &pool,
+            created.id,
+            workspace_b,
+            contract_id,
+            &reallocation(
+                "Cross-workspace attempt",
+                vec![allocation_entry(march, 1_450_000)],
+            ),
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(ReallocatePaymentError::ContractNotFound)
+        ));
     }
 
     #[tokio::test]

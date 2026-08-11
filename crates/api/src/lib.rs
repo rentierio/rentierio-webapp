@@ -221,7 +221,10 @@ pub fn build_router(state: AppState, auth_governor_config: Arc<AuthGovernorConfi
         );
 
     // Manual payment records (Phase 3, PR 3.1) — always nested under
-    // their parent contract; see `payments`'s module doc comment.
+    // their parent contract; see `payments`'s module doc comment. The
+    // reallocate/reallocations/allocation-periods routes are Phase 3,
+    // PR 3.4's manual-correction layer on top of PR 3.3's automatic
+    // allocation.
     let payments_router = Router::new()
         .route(
             "/rental-contracts/:contract_id/payments",
@@ -230,6 +233,18 @@ pub fn build_router(state: AppState, auth_governor_config: Arc<AuthGovernorConfi
         .route(
             "/rental-contracts/:contract_id/payments/:payment_id/reverse",
             post(payments_routes::reverse_payment),
+        )
+        .route(
+            "/rental-contracts/:contract_id/payments/:payment_id/reallocate",
+            post(payments_routes::reallocate_payment),
+        )
+        .route(
+            "/rental-contracts/:contract_id/payments/:payment_id/reallocations",
+            get(payments_routes::list_payment_reallocations),
+        )
+        .route(
+            "/rental-contracts/:contract_id/payment-allocation-periods",
+            get(payments_routes::list_allocation_periods),
         );
 
     // Payment schedule (Phase 3, PR 3.3/3.5 pulled forward) — the

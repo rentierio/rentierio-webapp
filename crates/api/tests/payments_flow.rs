@@ -278,6 +278,67 @@ async fn reverse_payment(
         .unwrap()
 }
 
+async fn reallocate_payment(
+    app: &axum::Router,
+    token: &str,
+    contract_id: &str,
+    payment_id: &str,
+    reason: &str,
+    allocations: Vec<(NaiveDate, i64)>,
+) -> axum::response::Response {
+    app.clone()
+        .oneshot(request(
+            "POST",
+            &format!("/rental-contracts/{contract_id}/payments/{payment_id}/reallocate"),
+            token,
+            Some(json!({
+                "reason": reason,
+                "allocations": allocations
+                    .into_iter()
+                    .map(|(period_start, amount_minor)| json!({
+                        "periodStart": period_start.to_string(),
+                        "amountMinor": amount_minor,
+                    }))
+                    .collect::<Vec<_>>(),
+            })),
+        ))
+        .await
+        .unwrap()
+}
+
+async fn list_payment_reallocations(
+    app: &axum::Router,
+    token: &str,
+    contract_id: &str,
+    payment_id: &str,
+) -> axum::response::Response {
+    app.clone()
+        .oneshot(request(
+            "GET",
+            &format!("/rental-contracts/{contract_id}/payments/{payment_id}/reallocations"),
+            token,
+            None,
+        ))
+        .await
+        .unwrap()
+}
+
+async fn get_allocation_periods(
+    app: &axum::Router,
+    token: &str,
+    contract_id: &str,
+) -> axum::response::Response {
+    app.clone()
+        .oneshot(request(
+            "GET",
+            &format!("/rental-contracts/{contract_id}/payment-allocation-periods"),
+            token,
+            None,
+        ))
+        .await
+        .unwrap()
+}
+
 /// Viewing the payment schedule is what generates "this month"/"next
 /// month"'s `monthly_obligations` rows (see `payment_schedule_flow.rs`'s
 /// module doc comment) — every allocation-engine test needs this before
@@ -953,6 +1014,18 @@ async fn every_payment_endpoint_requires_authentication() {
             "POST",
             format!("/rental-contracts/{contract_id}/payments/{payment_id}/reverse"),
         ),
+        (
+            "POST",
+            format!("/rental-contracts/{contract_id}/payments/{payment_id}/reallocate"),
+        ),
+        (
+            "GET",
+            format!("/rental-contracts/{contract_id}/payments/{payment_id}/reallocations"),
+        ),
+        (
+            "GET",
+            format!("/rental-contracts/{contract_id}/payment-allocation-periods"),
+        ),
     ] {
         let response = app
             .clone()
@@ -971,4 +1044,338 @@ async fn every_payment_endpoint_requires_authentication() {
             "authentication_required"
         );
     }
+}
+
+/// Phase 3, PR 3.4's headline behavior: moving an already-auto-allocated
+/// payment's amount to a different period than the oldest-due-first
+/// algorithm picked, end to end through the public API.
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn reallocate_moves_a_payment_to_a_different_period() {
+    let (app, state) = test_app().await;
+    let (_workspace, token) = provision_workspace(&state, "payments-reallocate").await;
+    let contract_id = create_contract_via_http_starting(&app, &token, &days_ago(365)).await;
+    get_payment_schedule(&app, &token).await;
+
+    let created = json_body(
+        create_payment(
+            &app,
+            &token,
+            &contract_id,
+            sample_payment_payload(1_450_000, &days_ago(1)),
+        )
+        .await,
+    )
+    .await;
+    let payment_id = created["id"].as_str().unwrap();
+    assert_eq!(
+        created["allocations"][0]["periodStart"],
+        current_period_start().to_string()
+    );
+
+    let response = reallocate_payment(
+        &app,
+        &token,
+        &contract_id,
+        payment_id,
+        "Tenant confirmed this was for next month",
+        vec![(next_period_start(), 1_450_000)],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    let allocations = body["allocations"].as_array().unwrap();
+    assert_eq!(allocations.len(), 1);
+    assert_eq!(
+        allocations[0]["periodStart"],
+        next_period_start().to_string()
+    );
+    assert_eq!(allocations[0]["amountMinor"], 1_450_000);
+
+    let schedule = json_body(get_payment_schedule(&app, &token).await).await;
+    let entries = schedule["entries"].as_array().unwrap();
+    let current_entry = entries
+        .iter()
+        .find(|e| {
+            e["contractId"] == contract_id && e["periodStart"] == current_period_start().to_string()
+        })
+        .unwrap();
+    assert_eq!(current_entry["paidAmountMinor"], 0);
+    let next_entry = entries
+        .iter()
+        .find(|e| {
+            e["contractId"] == contract_id && e["periodStart"] == next_period_start().to_string()
+        })
+        .unwrap();
+    assert_eq!(next_entry["status"], "paid");
+}
+
+/// The reallocation's own before/after audit trail is retrievable through
+/// its dedicated history endpoint.
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn reallocate_records_a_retrievable_audit_history() {
+    let (app, state) = test_app().await;
+    let (_workspace, token) = provision_workspace(&state, "payments-reallocate-history").await;
+    let contract_id = create_contract_via_http_starting(&app, &token, &days_ago(365)).await;
+    get_payment_schedule(&app, &token).await;
+
+    let created = json_body(
+        create_payment(
+            &app,
+            &token,
+            &contract_id,
+            sample_payment_payload(1_450_000, &days_ago(1)),
+        )
+        .await,
+    )
+    .await;
+    let payment_id = created["id"].as_str().unwrap();
+
+    let response = reallocate_payment(
+        &app,
+        &token,
+        &contract_id,
+        payment_id,
+        "Moved to next month",
+        vec![(next_period_start(), 1_450_000)],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let history =
+        json_body(list_payment_reallocations(&app, &token, &contract_id, payment_id).await).await;
+    let events = history["reallocations"].as_array().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["reason"], "Moved to next month");
+    let before = events[0]["before"].as_array().unwrap();
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0]["periodStart"], current_period_start().to_string());
+    assert_eq!(before[0]["amountMinor"], 1_450_000);
+    let after = events[0]["after"].as_array().unwrap();
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0]["periodStart"], next_period_start().to_string());
+    assert_eq!(after[0]["amountMinor"], 1_450_000);
+}
+
+/// The candidate-periods endpoint the reallocation dialog reads from
+/// reflects the contract's own generated obligations and what's currently
+/// allocated to each, across every payment.
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn allocation_periods_reflects_expected_and_allocated_totals() {
+    let (app, state) = test_app().await;
+    let (_workspace, token) = provision_workspace(&state, "payments-allocation-periods").await;
+    let contract_id = create_contract_via_http_starting(&app, &token, &days_ago(365)).await;
+    get_payment_schedule(&app, &token).await;
+
+    create_payment(
+        &app,
+        &token,
+        &contract_id,
+        sample_payment_payload(1_450_000, &days_ago(1)),
+    )
+    .await;
+
+    let response = get_allocation_periods(&app, &token, &contract_id).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    let periods = body["periods"].as_array().unwrap();
+    let current = periods
+        .iter()
+        .find(|p| p["periodStart"] == current_period_start().to_string())
+        .unwrap();
+    assert_eq!(current["expectedAmountMinor"], 1_450_000);
+    assert_eq!(current["allocatedAmountMinor"], 1_450_000);
+    let next = periods
+        .iter()
+        .find(|p| p["periodStart"] == next_period_start().to_string())
+        .unwrap();
+    assert_eq!(next["allocatedAmountMinor"], 0);
+}
+
+/// A reallocation targeting a period the contract has no generated
+/// obligations for is rejected with field-level detail.
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn reallocate_rejects_an_unknown_period_with_field_details() {
+    let (app, state) = test_app().await;
+    let (_workspace, token) = provision_workspace(&state, "payments-reallocate-unknown").await;
+    let contract_id = create_contract_via_http_starting(&app, &token, &days_ago(365)).await;
+    get_payment_schedule(&app, &token).await;
+
+    let created = json_body(
+        create_payment(
+            &app,
+            &token,
+            &contract_id,
+            sample_payment_payload(1_450_000, &days_ago(1)),
+        )
+        .await,
+    )
+    .await;
+    let payment_id = created["id"].as_str().unwrap();
+    let never_generated = NaiveDate::from_ymd_opt(2031, 1, 1).unwrap();
+
+    let response = reallocate_payment(
+        &app,
+        &token,
+        &contract_id,
+        payment_id,
+        "Bad guess",
+        vec![(never_generated, 1_450_000)],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = json_body(response).await;
+    assert_eq!(body["error"]["code"], "validation_failed");
+    let fields = body["error"]["details"]["fields"].as_array().unwrap();
+    assert!(fields
+        .iter()
+        .any(|f| f["field"] == "allocations[0].periodStart" && f["code"] == "unknown_period"));
+}
+
+/// A no-op reallocation (identical to the payment's current allocation) is
+/// rejected rather than silently logged.
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn reallocate_rejects_a_no_op_proposal() {
+    let (app, state) = test_app().await;
+    let (_workspace, token) = provision_workspace(&state, "payments-reallocate-noop").await;
+    let contract_id = create_contract_via_http_starting(&app, &token, &days_ago(365)).await;
+    get_payment_schedule(&app, &token).await;
+
+    let created = json_body(
+        create_payment(
+            &app,
+            &token,
+            &contract_id,
+            sample_payment_payload(1_450_000, &days_ago(1)),
+        )
+        .await,
+    )
+    .await;
+    let payment_id = created["id"].as_str().unwrap();
+
+    let response = reallocate_payment(
+        &app,
+        &token,
+        &contract_id,
+        payment_id,
+        "No actual change",
+        vec![(current_period_start(), 1_450_000)],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        json_body(response).await["error"]["code"],
+        "payment_reallocation_unchanged"
+    );
+}
+
+/// Only an unreversed receipt can be reallocated — reallocating an
+/// already-reversed one, or the reversal row itself, is rejected.
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn reallocate_rejects_a_reversed_or_reversal_payment() {
+    let (app, state) = test_app().await;
+    let (_workspace, token) = provision_workspace(&state, "payments-reallocate-reversed").await;
+    let contract_id = create_contract_via_http_starting(&app, &token, &days_ago(365)).await;
+    get_payment_schedule(&app, &token).await;
+
+    let created = json_body(
+        create_payment(
+            &app,
+            &token,
+            &contract_id,
+            sample_payment_payload(1_450_000, &days_ago(1)),
+        )
+        .await,
+    )
+    .await;
+    let payment_id = created["id"].as_str().unwrap();
+
+    let reversal = json_body(
+        reverse_payment(
+            &app,
+            &token,
+            &contract_id,
+            payment_id,
+            "Entered twice by mistake",
+        )
+        .await,
+    )
+    .await;
+    let reversal_id = reversal["id"].as_str().unwrap();
+
+    let response_on_reversed_receipt = reallocate_payment(
+        &app,
+        &token,
+        &contract_id,
+        payment_id,
+        "Trying anyway",
+        vec![(next_period_start(), 1_450_000)],
+    )
+    .await;
+    assert_eq!(response_on_reversed_receipt.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        json_body(response_on_reversed_receipt).await["error"]["code"],
+        "invalid_payment_reallocation"
+    );
+
+    let response_on_reversal_itself = reallocate_payment(
+        &app,
+        &token,
+        &contract_id,
+        reversal_id,
+        "Trying anyway",
+        vec![(next_period_start(), 1_450_000)],
+    )
+    .await;
+    assert_eq!(response_on_reversal_itself.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        json_body(response_on_reversal_itself).await["error"]["code"],
+        "invalid_payment_reallocation"
+    );
+}
+
+/// A contract from another workspace must 404, matching every other
+/// payment action's isolation guarantee.
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn workspace_a_cannot_reallocate_a_payment_on_workspace_bs_contract() {
+    let (app, state) = test_app().await;
+    let (_workspace_a, token_a) =
+        provision_workspace(&state, "payments-reallocate-isolation-a").await;
+    let (_workspace_b, token_b) =
+        provision_workspace(&state, "payments-reallocate-isolation-b").await;
+    let contract_id = create_contract_via_http_starting(&app, &token_b, &days_ago(365)).await;
+    get_payment_schedule(&app, &token_b).await;
+
+    let created = json_body(
+        create_payment(
+            &app,
+            &token_b,
+            &contract_id,
+            sample_payment_payload(1_450_000, &days_ago(1)),
+        )
+        .await,
+    )
+    .await;
+    let payment_id = created["id"].as_str().unwrap();
+
+    let response = reallocate_payment(
+        &app,
+        &token_a,
+        &contract_id,
+        payment_id,
+        "Cross-workspace attempt",
+        vec![(next_period_start(), 1_450_000)],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        json_body(response).await["error"]["code"],
+        "contract_not_found"
+    );
 }

@@ -18,7 +18,9 @@
 //! bounded to "this month"/"next month", see `crate::payment_schedule`),
 //! not a design choice this module makes on its own.
 
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
+
+use crate::validation::{push_required, FieldError};
 
 /// One period's expected total and what's already been allocated to it
 /// from other payments, in `due_on` order — the caller
@@ -72,6 +74,110 @@ pub fn allocate_oldest_due_first(amount_minor: i64, periods: &[PeriodBalance]) -
     }
 
     allocations
+}
+
+pub const REALLOCATION_REASON_MAX_LEN: usize = 2000;
+
+/// What a caller supplies to manually reallocate an existing receipt's
+/// amount — a full replacement of its current distribution across periods,
+/// not an incremental add/remove (see `db::payments::reallocate`'s doc
+/// comment for why this stays scoped to one payment's own money rather
+/// than moving amounts between different payments). `reason` is required,
+/// the same "an audit trail nobody has to explain isn't one" rule
+/// `domain::adjustment`'s reason already follows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewReallocation {
+    pub reason: String,
+    pub allocations: Vec<Allocation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedReallocation {
+    pub reason: String,
+    pub allocations: Vec<Allocation>,
+}
+
+/// Validates a proposed reallocation's own shape — reason, and each
+/// entry's amount/period-start/no-duplicates — entirely from the request
+/// body, with no database dependency. Two further checks depend on data
+/// only the database has and stay out of this function, the same split
+/// `domain::payment::validate_payment_currency_matches_contract` already
+/// uses for a payment's own currency check: whether the total fits within
+/// the payment's own `amountMinor`
+/// ([`validate_reallocation_total_within_payment_amount`]) and whether
+/// each named period is one the contract actually has generated
+/// obligations for (checked by `db::payments::reallocate` itself, against
+/// the same `outstanding_periods_for_contract` rows
+/// [`allocate_oldest_due_first`] reads).
+pub fn validate_new_reallocation(
+    input: NewReallocation,
+) -> Result<ValidatedReallocation, Vec<FieldError>> {
+    let mut errors = Vec::new();
+
+    let reason = push_required(
+        &mut errors,
+        "reason",
+        &input.reason,
+        REALLOCATION_REASON_MAX_LEN,
+    );
+
+    let mut seen_periods = std::collections::HashSet::new();
+    for (index, entry) in input.allocations.iter().enumerate() {
+        let field = format!("allocations[{index}]");
+        if entry.amount_minor <= 0 {
+            errors.push(FieldError::new(
+                format!("{field}.amountMinor"),
+                "out_of_range",
+                "amountMinor must be a positive number of minor units.",
+            ));
+        }
+        if entry.period_start.day() != 1 {
+            errors.push(FieldError::new(
+                format!("{field}.periodStart"),
+                "not_period_start",
+                "periodStart must be the first day of a calendar month.",
+            ));
+        }
+        if !seen_periods.insert(entry.period_start) {
+            errors.push(FieldError::new(
+                format!("{field}.periodStart"),
+                "duplicate_period",
+                "Each period can only appear once in a reallocation.",
+            ));
+        }
+    }
+
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+
+    Ok(ValidatedReallocation {
+        reason: reason.expect("validated above: errors is empty"),
+        allocations: input.allocations,
+    })
+}
+
+/// A reallocation's total cannot exceed the payment's own `amountMinor` —
+/// it can only redistribute money the payment actually brought in, never
+/// invent more. Depends on the payment row's own amount, so `db::payments
+/// ::reallocate` calls this itself against the row it has locked, rather
+/// than the route handler calling it ahead of time from unlocked data.
+pub fn validate_reallocation_total_within_payment_amount(
+    allocations: &[Allocation],
+    payment_amount_minor: i64,
+) -> Result<(), Vec<FieldError>> {
+    let total_minor: i64 = allocations.iter().map(|entry| entry.amount_minor).sum();
+    if total_minor > payment_amount_minor {
+        Err(vec![FieldError::new(
+            "allocations",
+            "exceeds_payment_amount",
+            format!(
+                "The allocations' total ({total_minor}) cannot exceed the payment's own amount ({payment_amount_minor})."
+            ),
+        )])
+    } else {
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -224,5 +330,126 @@ mod tests {
         let periods = [balance(date(2027, 3, 1), 1_000, 0)];
         assert_eq!(allocate_oldest_due_first(0, &periods), vec![]);
         assert_eq!(allocate_oldest_due_first(-100, &periods), vec![]);
+    }
+
+    fn reallocation(reason: &str, allocations: Vec<Allocation>) -> NewReallocation {
+        NewReallocation {
+            reason: reason.to_string(),
+            allocations,
+        }
+    }
+
+    #[test]
+    fn accepts_a_valid_reallocation() {
+        let input = reallocation(
+            "Tenant said this was for June, not March",
+            vec![Allocation {
+                period_start: date(2027, 6, 1),
+                amount_minor: 1_000,
+            }],
+        );
+        let validated = validate_new_reallocation(input).unwrap();
+        assert_eq!(validated.reason, "Tenant said this was for June, not March");
+        assert_eq!(validated.allocations.len(), 1);
+    }
+
+    #[test]
+    fn accepts_an_empty_allocation_list_to_fully_unallocate() {
+        let input = reallocation("Payment was misattributed entirely", vec![]);
+        assert!(validate_new_reallocation(input).is_ok());
+    }
+
+    #[test]
+    fn rejects_a_blank_reason() {
+        let input = reallocation(
+            "   ",
+            vec![Allocation {
+                period_start: date(2027, 3, 1),
+                amount_minor: 500,
+            }],
+        );
+        let errors = validate_new_reallocation(input).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "reason" && e.code == "required"));
+    }
+
+    #[test]
+    fn rejects_a_non_positive_entry_amount() {
+        let input = reallocation(
+            "Fixing a typo",
+            vec![Allocation {
+                period_start: date(2027, 3, 1),
+                amount_minor: 0,
+            }],
+        );
+        let errors = validate_new_reallocation(input).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "allocations[0].amountMinor" && e.code == "out_of_range"));
+    }
+
+    #[test]
+    fn rejects_a_period_start_that_is_not_the_first_of_a_month() {
+        let input = reallocation(
+            "Fixing a typo",
+            vec![Allocation {
+                period_start: date(2027, 3, 15),
+                amount_minor: 500,
+            }],
+        );
+        let errors = validate_new_reallocation(input).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "allocations[0].periodStart" && e.code == "not_period_start"));
+    }
+
+    #[test]
+    fn rejects_a_duplicate_period_across_entries() {
+        let input = reallocation(
+            "Fixing a typo",
+            vec![
+                Allocation {
+                    period_start: date(2027, 3, 1),
+                    amount_minor: 500,
+                },
+                Allocation {
+                    period_start: date(2027, 3, 1),
+                    amount_minor: 200,
+                },
+            ],
+        );
+        let errors = validate_new_reallocation(input).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "allocations[1].periodStart" && e.code == "duplicate_period"));
+    }
+
+    #[test]
+    fn total_within_payment_amount_rejects_a_total_exceeding_the_payments_own_amount() {
+        let allocations = vec![Allocation {
+            period_start: date(2027, 3, 1),
+            amount_minor: 1_500,
+        }];
+        let errors =
+            validate_reallocation_total_within_payment_amount(&allocations, 1_000).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "allocations" && e.code == "exceeds_payment_amount"));
+    }
+
+    #[test]
+    fn total_within_payment_amount_accepts_a_total_exactly_equal_to_the_payments_own_amount() {
+        let allocations = vec![
+            Allocation {
+                period_start: date(2027, 3, 1),
+                amount_minor: 500,
+            },
+            Allocation {
+                period_start: date(2027, 4, 1),
+                amount_minor: 500,
+            },
+        ];
+        assert!(validate_reallocation_total_within_payment_amount(&allocations, 1_000).is_ok());
     }
 }

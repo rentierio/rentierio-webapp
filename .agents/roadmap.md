@@ -373,13 +373,26 @@ original plan, inserted here rather than renumbering everything after it.
   kind was added; this stays backend-only, the same shape PR 3.1 had
   before PR 3.2 added its UI.
 
-### PR 3.4 — Allocation review and correction UI
+### PR 3.4 — Allocation review and correction UI (done)
 
-- Show how each payment is allocated.
-- Allow manual reallocation within the same contract while preserving an audit
-  trail.
-- Explain unallocated and partially covered amounts.
-- Out of scope: bank import.
+- Added `payment_reallocations`/`payment_reallocation_entries` (an
+  append-only audit trail, separate from `payment_allocations` itself —
+  see CLAUDE.md's "Payment allocation review and correction" section for
+  why) and `db::payments::reallocate`, which replaces a receipt's entire
+  current allocation with a landlord-chosen distribution in one
+  transaction, scoped to that one payment's own money.
+- Added `POST .../payments/:payment_id/reallocate`,
+  `GET .../payments/:payment_id/reallocations` (a payment's own history),
+  and `GET .../payment-allocation-periods` (the candidate periods a
+  reallocation dialog offers).
+- Only an unreversed receipt is eligible; a proposed period must be one
+  the contract has generated obligations for; a no-op proposal (identical
+  to what's already live) is rejected.
+- Added `PaymentsSection.tsx`'s inline allocation/unallocated-remainder
+  display, the "Přealokovat" action, `ReallocatePaymentDialog.tsx`, and a
+  lazily-fetched "Historie přealokací" disclosure.
+- Out of scope, as planned: bank import (PR 3.6/3.7) and the
+  arrears/account-balance view (PR 3.5).
 
 ### PR 3.5 — Arrears and account balance
 

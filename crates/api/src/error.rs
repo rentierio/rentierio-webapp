@@ -197,6 +197,13 @@ pub enum ApiError {
     /// Confirmed payments already covering this period meet or exceed its
     /// expected total.
     PaymentSchedulePeriodAlreadyPaid,
+    /// A reallocation was requested against a payment that is itself a
+    /// reversal, or against a receipt that has already been reversed —
+    /// neither has "real" money left of its own to redistribute.
+    InvalidPaymentReallocation,
+    /// The proposed reallocation is identical to the payment's current
+    /// live allocation — nothing would actually change.
+    PaymentReallocationUnchanged,
 }
 
 impl ApiError {
@@ -249,7 +256,9 @@ impl ApiError {
             | ApiError::InvalidPaymentReversal
             | ApiError::PaymentAlreadyReversed
             | ApiError::ContractHasReceivedPayments
-            | ApiError::PaymentSchedulePeriodAlreadyPaid => StatusCode::CONFLICT,
+            | ApiError::PaymentSchedulePeriodAlreadyPaid
+            | ApiError::InvalidPaymentReallocation
+            | ApiError::PaymentReallocationUnchanged => StatusCode::CONFLICT,
         }
     }
 
@@ -309,6 +318,8 @@ impl ApiError {
             ApiError::ContractHasReceivedPayments => "contract_has_received_payments",
             ApiError::PaymentSchedulePeriodNotFound => "payment_schedule_period_not_found",
             ApiError::PaymentSchedulePeriodAlreadyPaid => "payment_schedule_period_already_paid",
+            ApiError::InvalidPaymentReallocation => "invalid_payment_reallocation",
+            ApiError::PaymentReallocationUnchanged => "payment_reallocation_unchanged",
         }
     }
 
@@ -417,6 +428,12 @@ impl ApiError {
             }
             ApiError::PaymentSchedulePeriodAlreadyPaid => {
                 "This period has already been confirmed as paid."
+            }
+            ApiError::InvalidPaymentReallocation => {
+                "Only an unreversed receipt can be reallocated."
+            }
+            ApiError::PaymentReallocationUnchanged => {
+                "This reallocation would not change anything."
             }
         }
     }
@@ -591,6 +608,8 @@ mod tests {
             ApiError::ContractHasReceivedPayments,
             ApiError::PaymentSchedulePeriodNotFound,
             ApiError::PaymentSchedulePeriodAlreadyPaid,
+            ApiError::InvalidPaymentReallocation,
+            ApiError::PaymentReallocationUnchanged,
         ] {
             let message = err.message();
             for forbidden in ["sqlx", "SELECT", "panic", "/home", "postgres://"] {
@@ -686,6 +705,14 @@ mod tests {
             (
                 ApiError::PaymentSchedulePeriodAlreadyPaid,
                 "payment_schedule_period_already_paid",
+            ),
+            (
+                ApiError::InvalidPaymentReallocation,
+                "invalid_payment_reallocation",
+            ),
+            (
+                ApiError::PaymentReallocationUnchanged,
+                "payment_reallocation_unchanged",
             ),
         ] {
             let response = err.into_response();
