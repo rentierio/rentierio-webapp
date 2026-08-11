@@ -959,6 +959,14 @@ pub enum CancelContractError {
     /// held with no permitted way to return or reverse it.
     #[error("a contract with a non-zero held deposit cannot be cancelled")]
     DepositBalanceNotCleared,
+    /// Cancellation means the tenancy never started, so it can never still
+    /// have unaccounted-for money recorded against it — the same
+    /// "money actually received/held must be dealt with first" rule the
+    /// held-deposit check above enforces, applied to `payments` (Phase 3,
+    /// PR 3.1). A payment that was itself fully reversed nets to zero and
+    /// does not block cancellation.
+    #[error("a contract with recorded net payments cannot be cancelled")]
+    PaymentsRecorded,
     #[error(transparent)]
     Database(#[from] sqlx::Error),
 }
@@ -969,6 +977,16 @@ pub enum CancelContractError {
 /// Terminated contracts, and contracts whose `starts_on` has already
 /// passed, cannot be cancelled (see
 /// [`CancelContractError::InvalidTransition`]) — use [`terminate`] instead.
+///
+/// Also rejects cancellation while the contract has a non-zero *net*
+/// amount recorded in `payments` (Phase 3, PR 3.1) — see
+/// [`CancelContractError::PaymentsRecorded`] — the same "money actually
+/// received must be dealt with before cancelling" rule the held-deposit
+/// check just above already enforces. Unlike the deposit ledger, a
+/// payment has no separate "closing" workflow to route a correction
+/// through; a landlord who over-recorded a payment against a contract
+/// they now want to cancel reverses it first (which nets the total back
+/// to zero), then cancels.
 ///
 /// Also deletes every `monthly_obligations` row already generated for
 /// this contract, in the same transaction as the status change. A
@@ -1023,6 +1041,16 @@ pub async fn cancel(
     .await?;
     if held_amount_minor != 0 {
         return Err(CancelContractError::DepositBalanceNotCleared);
+    }
+    let net_received_payments_minor: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(amount_minor), 0)::BIGINT\n         FROM payments\n         WHERE contract_id = $1 AND workspace_id = $2",
+    )
+    .bind(id)
+    .bind(workspace_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if net_received_payments_minor != 0 {
+        return Err(CancelContractError::PaymentsRecorded);
     }
 
     let cancelled = sqlx::query_as::<_, RentalContract>(&format!(
