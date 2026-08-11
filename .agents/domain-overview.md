@@ -111,33 +111,46 @@ spec.
   it is reversed by a second row with the exact opposite amount, linked
   back via `reverses_payment_id`. Cancelling a contract is blocked while
   it has a non-zero net recorded amount, mirroring the held-deposit
-  cancellation guard. A `Payment` optionally carries `coversPeriodStart`,
-  tagging it as satisfying one calendar month's aggregate expected amount
-  — this is what the payment schedule (below) confirms into existence;
-  an ad-hoc payment recorded outside the schedule simply leaves it unset.
-  *Implemented, including the repository, HTTP API, and React UI
-  (`.agents/roadmap.md`'s PR 3.1/3.2). Allocating a payment against what's
-  actually owed, and whether a deposit was actually received or returned,
-  remain later, focused PRs.*
+  cancellation guard. What a payment's amount actually covers is a
+  separate concept, `PaymentAllocation` (below) — a `Payment` itself only
+  ever records the fact that money arrived. *Implemented, including the
+  repository, HTTP API, and React UI (`.agents/roadmap.md`'s PR 3.1/3.2).
+  Whether a deposit was actually received or returned remains a later,
+  focused PR.*
+- **PaymentAllocation** (implemented as `payment_allocations`, no
+  frontend concept of its own) — the many-to-many link between a
+  `Payment` and the calendar-month period(s) its amount covers: a
+  `period_start`, and a signed `amount_minor` (positive for a receipt's
+  contribution, negative for a reversal's, so summing nets out a reversed
+  contribution automatically). A schedule confirmation
+  (see "Payment schedule" below) always writes exactly one allocation row
+  for the specific period it targets; an ad-hoc payment is automatically
+  spread across a contract's outstanding periods oldest-due-date-first,
+  partially covering one and spilling into the next if it overpays —
+  `domain::payment_allocation::allocate_oldest_due_first`. Any amount
+  beyond what the contract's already-generated periods can absorb is
+  simply left unallocated, derivable as a payment's own `amountMinor`
+  minus the sum of its allocations, never stored separately. Reversing a
+  payment mirrors every one of its allocation rows onto the reversal,
+  negated. *Implemented (`.agents/roadmap.md`'s PR 3.3), backend only —
+  no allocation review/editor UI yet, that's PR 3.4.*
 - **Payment schedule** (not a stored entity — a derived, per-contract,
-  per-month view over `MonthlyObligation` and `Payment`) — for each
-  calendar month, the sum of that month's `monthly_obligations` rows is
-  "expected", the sum of `Payment` rows whose `coversPeriodStart` is that
-  month is "paid", and a `Paid`/`Overdue`/`Upcoming` status is derived
-  fresh from those two totals plus the month's due date and today — never
-  stored. A landlord confirms a month as paid with one click ("arrived
-  today") or a chosen date; confirming just inserts an ordinary `Payment`
-  receipt for the outstanding difference, tagged with that month's
-  `coversPeriodStart` — reversing it (the existing `Payment` reversal
-  action, unchanged) makes the month unpaid again with no separate
-  "unconfirm" mechanism needed. `MonthlyObligation` rows for the current
-  and next calendar month are generated on demand, either by a daily
-  background sweep or by viewing the schedule page, so a landlord always
-  sees what's due without ever clicking "Vygenerovat" themselves.
-  *Implemented (`.agents/roadmap.md`'s PR 3.2.5) as a workspace-wide
-  "Platby" page, deliberately separate from the unchanged contract-detail
-  payment ledger tab. Partial/multi-payment allocation across periods
-  remains PR 3.3.*
+  per-month view over `MonthlyObligation` and `PaymentAllocation`) — for
+  each calendar month, the sum of that month's `monthly_obligations` rows
+  is "expected", the sum of `payment_allocations` rows for that month is
+  "paid", and a `Paid`/`Overdue`/`Upcoming` status is derived fresh from
+  those two totals plus the month's due date and today — never stored. A
+  landlord confirms a month as paid with one click ("arrived today") or a
+  chosen date; confirming just inserts an ordinary `Payment` receipt for
+  the outstanding difference with one allocation targeting that month —
+  reversing it (the existing `Payment` reversal action, unchanged) makes
+  the month unpaid again with no separate "unconfirm" mechanism needed.
+  `MonthlyObligation` rows for the current and next calendar month are
+  generated on demand, either by a daily background sweep or by viewing
+  the schedule page, so a landlord always sees what's due without ever
+  clicking "Vygenerovat" themselves. *Implemented (`.agents/roadmap.md`'s
+  PR 3.2.5) as a workspace-wide "Platby" page, deliberately separate from
+  the unchanged contract-detail payment ledger tab.*
 - **Utility Meter** (implemented as `UtilityMeter`) — a physical meter
   attached to a property (a "main meter") or, optionally, one of that
   property's units (a "sub-meter") — never directly to a tenant. Has a
@@ -175,7 +188,7 @@ Unit 1───* RentalContract *───* Person   (through ContractParty)
 RentalContract 1───* RecurringCharge
 RentalContract 1───* MonthlyObligation   (RecurringCharge 0..1───* MonthlyObligation)
 RentalContract 1───* Adjustment
-RentalContract 1───* Payment
+RentalContract 1───* Payment 1───* PaymentAllocation   (each targeting one calendar-month period)
 RentalContract 1───* AnnualSettlement
 (Property | Unit | Person | RentalContract | AnnualSettlement) 1───* Document
 ```
@@ -380,6 +393,35 @@ used to show — see "Resolved questions" below.
   viewing the Platby page generates the same window for its own
   workspace's contracts too, so a schedule is always populated whether or
   not the sweep has run yet that day.
+
+## Resolved questions (Phase 3, PR 3.3)
+
+- **Does `payments.covers_period_start` (PR 3.2.5's single nullable
+  column) still work once a payment's amount needs to be split across
+  more than one period?** Resolved: no — replaced outright with a proper
+  many-to-many `payment_allocations` table (`payment_id`, `period_start`,
+  `amount_minor`), backfilled from every existing `covers_period_start`
+  value before the column was dropped. A single column could only ever
+  represent "this whole payment covers this one period"; PR 3.3's own
+  requirement (an ad-hoc receipt overpaying one period and spilling into
+  the next) needs a row per period, not per payment.
+- **Does an ad-hoc receipt's automatic allocation need a general "spread
+  this across periods" mode for `confirm_scheduled` too, or is that
+  entry point exempt?** Resolved: exempt, permanently, not just for now.
+  A schedule confirmation already targets one specific period and its
+  amount is always defined as exactly that period's own remainder, so it
+  can never overpay it — the oldest-due-first algorithm
+  (`domain::payment_allocation::allocate_oldest_due_first`) only ever
+  runs for the ad-hoc entry point (`db::payments::create`), which has no
+  period attached at all.
+- **What happens to an ad-hoc payment's amount beyond what every
+  already-generated period can absorb?** Resolved: left unallocated,
+  derivable as the payment's own `amountMinor` minus the sum of its
+  allocations — not because this slice chose to leave it unapplied, but
+  because the payment schedule (PR 3.2.5) only ever generates "this
+  month" and "next month" ahead of time; there is nothing further to
+  allocate to until a later sweep or page view generates the next
+  period. No new "unallocated" field was added anywhere.
 
 ## Resolved questions (Phase 5, PR 5.1)
 

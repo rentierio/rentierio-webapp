@@ -80,6 +80,7 @@ describe("ContractPaymentsTab", () => {
                 source: "manual",
                 note: null,
                 reversesPaymentId: null,
+                allocations: [],
                 createdAt: "2027-01-15T10:00:00Z",
               },
             ],
@@ -103,7 +104,10 @@ describe("ContractPaymentsTab", () => {
         GET: () => jsonResponse({ payments: [] }),
         POST: (init) => {
           capturedBody = JSON.parse(init?.body as string) as Record<string, unknown>;
-          return jsonResponse({ id: "p1", contractId: CONTRACT_ID, kind: "receipt", ...capturedBody }, 201);
+          return jsonResponse(
+            { id: "p1", contractId: CONTRACT_ID, kind: "receipt", allocations: [], ...capturedBody },
+            201,
+          );
         },
       },
     });
@@ -139,7 +143,10 @@ describe("ContractPaymentsTab", () => {
         GET: () => jsonResponse({ payments: [] }),
         POST: (init) => {
           capturedBody = JSON.parse(init?.body as string) as Record<string, unknown>;
-          return jsonResponse({ id: "p1", contractId: CONTRACT_ID, kind: "receipt", ...capturedBody }, 201);
+          return jsonResponse(
+            { id: "p1", contractId: CONTRACT_ID, kind: "receipt", allocations: [], ...capturedBody },
+            201,
+          );
         },
       },
     });
@@ -201,6 +208,7 @@ describe("ContractPaymentsTab", () => {
                 source: "manual",
                 note: null,
                 reversesPaymentId: null,
+                allocations: [],
                 createdAt: "2027-01-15T10:00:00Z",
               },
               {
@@ -215,6 +223,7 @@ describe("ContractPaymentsTab", () => {
                 source: "manual",
                 note: "Chybná platba",
                 reversesPaymentId: "p1",
+                allocations: [],
                 createdAt: "2027-01-16T10:00:00Z",
               },
             ],
@@ -251,6 +260,7 @@ describe("ContractPaymentsTab", () => {
                 source: "manual",
                 note: null,
                 reversesPaymentId: null,
+                allocations: [],
                 createdAt: "2027-01-15T10:00:00Z",
               },
             ],
@@ -272,6 +282,7 @@ describe("ContractPaymentsTab", () => {
               source: "manual",
               note: capturedBody?.reason ?? null,
               reversesPaymentId: "p1",
+              allocations: [],
               createdAt: "2027-01-16T10:00:00Z",
             },
             201,
@@ -311,6 +322,7 @@ describe("ContractPaymentsTab", () => {
                 source: "manual",
                 note: null,
                 reversesPaymentId: null,
+                allocations: [],
                 createdAt: "2027-01-15T10:00:00Z",
               },
             ],

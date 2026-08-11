@@ -25,6 +25,7 @@ pub mod deposits;
 pub mod magic_links;
 pub mod memberships;
 pub mod monthly_obligations;
+pub mod payment_allocations;
 pub mod payment_schedule;
 pub mod payments;
 pub mod people;

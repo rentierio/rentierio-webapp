@@ -16,7 +16,7 @@ use api::config::Config;
 use api::state::AppState;
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
-use chrono::Utc;
+use chrono::{Datelike, NaiveDate, Utc};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -278,6 +278,31 @@ async fn reverse_payment(
         .unwrap()
 }
 
+/// Viewing the payment schedule is what generates "this month"/"next
+/// month"'s `monthly_obligations` rows (see `payment_schedule_flow.rs`'s
+/// module doc comment) — every allocation-engine test needs this before
+/// there's anything for an ad-hoc payment to allocate against.
+async fn get_payment_schedule(app: &axum::Router, token: &str) -> axum::response::Response {
+    app.clone()
+        .oneshot(request("GET", "/payment-schedule", token, None))
+        .await
+        .unwrap()
+}
+
+fn current_period_start() -> NaiveDate {
+    let today = Utc::now().date_naive();
+    NaiveDate::from_ymd_opt(today.year(), today.month(), 1).unwrap()
+}
+
+fn next_period_start() -> NaiveDate {
+    let current = current_period_start();
+    if current.month() == 12 {
+        NaiveDate::from_ymd_opt(current.year() + 1, 1, 1).unwrap()
+    } else {
+        NaiveDate::from_ymd_opt(current.year(), current.month() + 1, 1).unwrap()
+    }
+}
+
 async fn cancel_contract(
     app: &axum::Router,
     token: &str,
@@ -321,11 +346,15 @@ async fn creates_and_lists_a_payment() {
     assert_eq!(body["method"], "bank_transfer");
     assert_eq!(body["reference"], "VS 2027001");
     assert_eq!(body["source"], "manual");
+    // No monthly obligations have been generated for this contract yet
+    // (nothing has triggered it), so there's nothing to allocate to.
+    assert_eq!(body["allocations"], json!([]));
 
     let listed = json_body(list_payments(&app, &token, &contract_id).await).await;
     let payments = listed["payments"].as_array().unwrap();
     assert_eq!(payments.len(), 1);
     assert_eq!(payments[0]["id"], body["id"]);
+    assert_eq!(payments[0]["allocations"], json!([]));
 }
 
 #[tokio::test]
@@ -545,6 +574,184 @@ async fn reverses_a_payment_and_lists_both_rows() {
 
     let listed = json_body(list_payments(&app, &token, &contract_id).await).await;
     assert_eq!(listed["payments"].as_array().unwrap().len(), 2);
+}
+
+/// Phase 3, PR 3.3's headline behavior over HTTP: an ad-hoc payment larger
+/// than the oldest outstanding period spills the remainder into the next
+/// one, oldest due date first, and both effects are visible through the
+/// public API — the payment's own `allocations` and the "Platby" page's
+/// schedule listing.
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn create_auto_allocates_an_overpayment_across_two_periods() {
+    let (app, state) = test_app().await;
+    let (_workspace, token) = provision_workspace(&state, "payments-allocate").await;
+    // Must start well in the past relative to the real clock, not the
+    // fixed 2027 literal `create_contract_via_http` uses, so "this
+    // month"/"next month" generation actually falls inside the contract's
+    // occupied window — see `payment_schedule_flow.rs`'s identical note.
+    let contract_id = create_contract_via_http_starting(&app, &token, &days_ago(365)).await;
+    get_payment_schedule(&app, &token).await;
+
+    let created = json_body(
+        create_payment(
+            &app,
+            &token,
+            &contract_id,
+            sample_payment_payload(1_450_000 + 725_000, &days_ago(1)),
+        )
+        .await,
+    )
+    .await;
+    let allocations = created["allocations"].as_array().unwrap();
+    assert_eq!(allocations.len(), 2);
+    assert_eq!(
+        allocations[0]["periodStart"],
+        current_period_start().to_string()
+    );
+    assert_eq!(allocations[0]["amountMinor"], 1_450_000);
+    assert_eq!(
+        allocations[1]["periodStart"],
+        next_period_start().to_string()
+    );
+    assert_eq!(allocations[1]["amountMinor"], 725_000);
+
+    let schedule = json_body(get_payment_schedule(&app, &token).await).await;
+    let entries = schedule["entries"].as_array().unwrap();
+    let current_entry = entries
+        .iter()
+        .find(|e| {
+            e["contractId"] == contract_id && e["periodStart"] == current_period_start().to_string()
+        })
+        .unwrap();
+    assert_eq!(current_entry["status"], "paid");
+    let next_entry = entries
+        .iter()
+        .find(|e| {
+            e["contractId"] == contract_id && e["periodStart"] == next_period_start().to_string()
+        })
+        .unwrap();
+    assert_eq!(next_entry["paidAmountMinor"], 725_000);
+    assert_ne!(next_entry["status"], "paid");
+}
+
+/// Reversing an ad-hoc payment that was auto-allocated across two periods
+/// must drop both back to unpaid, not just one.
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn reversing_an_ad_hoc_payment_mirrors_every_allocation() {
+    let (app, state) = test_app().await;
+    let (_workspace, token) = provision_workspace(&state, "payments-reverse-allocate").await;
+    let contract_id = create_contract_via_http_starting(&app, &token, &days_ago(365)).await;
+    get_payment_schedule(&app, &token).await;
+
+    let created = json_body(
+        create_payment(
+            &app,
+            &token,
+            &contract_id,
+            sample_payment_payload(1_450_000 + 725_000, &days_ago(1)),
+        )
+        .await,
+    )
+    .await;
+    let payment_id = created["id"].as_str().unwrap();
+
+    let reversal = json_body(
+        reverse_payment(
+            &app,
+            &token,
+            &contract_id,
+            payment_id,
+            "Recorded twice by mistake",
+        )
+        .await,
+    )
+    .await;
+    let reversal_allocations = reversal["allocations"].as_array().unwrap();
+    assert_eq!(reversal_allocations.len(), 2);
+    assert!(reversal_allocations
+        .iter()
+        .any(|a| a["periodStart"] == current_period_start().to_string()
+            && a["amountMinor"] == -1_450_000));
+    assert!(reversal_allocations.iter().any(|a| a["periodStart"]
+        == next_period_start().to_string()
+        && a["amountMinor"] == -725_000));
+
+    let schedule = json_body(get_payment_schedule(&app, &token).await).await;
+    let entries = schedule["entries"].as_array().unwrap();
+    for entry in entries.iter().filter(|e| e["contractId"] == contract_id) {
+        assert_eq!(entry["paidAmountMinor"], 0);
+    }
+}
+
+/// `list_payments` batches every payment's allocations in one query (see
+/// `api::payments::routes::list_payments`'s doc comment) and re-groups
+/// them by `paymentId` in Rust — the only way a bug there could hide is by
+/// mapping one payment's allocation onto a *different* payment in the same
+/// response. With two payments on the same contract that each land on a
+/// different period (the first fully covers "this month", so the second
+/// spills onto "next month"), a swapped mapping would put the wrong period
+/// on the wrong payment; asserting each by its own id catches that.
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn list_payments_maps_allocations_to_the_correct_payment_among_several() {
+    let (app, state) = test_app().await;
+    let (_workspace, token) = provision_workspace(&state, "payments-map-allocations").await;
+    let contract_id = create_contract_via_http_starting(&app, &token, &days_ago(365)).await;
+    get_payment_schedule(&app, &token).await;
+
+    let first = json_body(
+        create_payment(
+            &app,
+            &token,
+            &contract_id,
+            sample_payment_payload(1_450_000, &days_ago(2)),
+        )
+        .await,
+    )
+    .await;
+    let first_id = first["id"].as_str().unwrap().to_string();
+
+    let second = json_body(
+        create_payment(
+            &app,
+            &token,
+            &contract_id,
+            sample_payment_payload(1_450_000, &days_ago(1)),
+        )
+        .await,
+    )
+    .await;
+    let second_id = second["id"].as_str().unwrap().to_string();
+
+    let listed = json_body(list_payments(&app, &token, &contract_id).await).await;
+    let payments = listed["payments"].as_array().unwrap();
+    assert_eq!(payments.len(), 2);
+
+    let first_listed = payments
+        .iter()
+        .find(|p| p["id"] == first_id)
+        .expect("first payment present in listing");
+    let first_allocations = first_listed["allocations"].as_array().unwrap();
+    assert_eq!(first_allocations.len(), 1);
+    assert_eq!(
+        first_allocations[0]["periodStart"],
+        current_period_start().to_string()
+    );
+    assert_eq!(first_allocations[0]["amountMinor"], 1_450_000);
+
+    let second_listed = payments
+        .iter()
+        .find(|p| p["id"] == second_id)
+        .expect("second payment present in listing");
+    let second_allocations = second_listed["allocations"].as_array().unwrap();
+    assert_eq!(second_allocations.len(), 1);
+    assert_eq!(
+        second_allocations[0]["periodStart"],
+        next_period_start().to_string()
+    );
+    assert_eq!(second_allocations[0]["amountMinor"], 1_450_000);
 }
 
 #[tokio::test]

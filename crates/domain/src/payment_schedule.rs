@@ -27,11 +27,13 @@ pub enum ScheduleStatus {
 
 /// Derives a payment-schedule period's status from its expected total,
 /// what's already been confirmed against it (`paid_amount_minor`, the net
-/// signed sum of every payment whose `coversPeriodStart` is this period —
-/// already zero for a fully-reversed confirmation), its due date, and
-/// today. `paid_amount_minor` reaching or exceeding `expected_amount_minor`
-/// always means [`ScheduleStatus::Paid`], regardless of the due date —
-/// paying early doesn't make a period "upcoming" forever.
+/// signed sum of every `payment_allocations` row for this period —
+/// already zero for a fully-reversed confirmation, since a reversal's
+/// allocation rows carry the exact opposite amounts of the receipt they
+/// reverse), its due date, and today. `paid_amount_minor` reaching or
+/// exceeding `expected_amount_minor` always means [`ScheduleStatus::Paid`],
+/// regardless of the due date — paying early doesn't make a period
+/// "upcoming" forever.
 pub fn derive_schedule_status(
     expected_amount_minor: i64,
     paid_amount_minor: i64,

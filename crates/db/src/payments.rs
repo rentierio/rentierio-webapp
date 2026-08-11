@@ -6,6 +6,7 @@
 
 use chrono::{DateTime, NaiveDate, Utc};
 use domain::payment::{ValidatedPayment, ValidatedPaymentReversal};
+use domain::payment_allocation::allocate_oldest_due_first;
 use domain::validation::FieldError;
 use sqlx::FromRow;
 use uuid::Uuid;
@@ -26,22 +27,21 @@ pub struct Payment {
     pub source: String,
     pub note: Option<String>,
     pub reverses_payment_id: Option<Uuid>,
-    /// The calendar month (always the first of a month) this receipt
-    /// confirms from the automatically-generated payment schedule — `None`
-    /// for an ad-hoc payment recorded outside the schedule via [`create`].
-    /// See [`confirm_scheduled`].
-    pub covers_period_start: Option<NaiveDate>,
     pub created_at: DateTime<Utc>,
 }
 
 const PAYMENT_COLUMNS: &str = "id, workspace_id, contract_id, kind, amount_minor, currency_code, \
-     received_on, method, reference, source, note, reverses_payment_id, covers_period_start, \
-     created_at";
+     received_on, method, reference, source, note, reverses_payment_id, created_at";
 
-/// Locks the parent contract `FOR SHARE` before any payment write — mirrors
-/// `recurring_charges::lock_and_check_contract`'s reasoning: every payment
-/// write needs the same cancelled/currency guard against the row locked
+/// Locks the parent contract `FOR SHARE` — mirrors `recurring_charges::
+/// lock_and_check_contract`'s reasoning: a guard against the row locked
 /// inside its own transaction, not a stale read from before it started.
+/// [`reverse`] is this function's only caller today — it only needs to
+/// serialize against a concurrent contract cancellation (which checks the
+/// net received amount), so it discards the returned `(status,
+/// currency_code)` entirely. [`create`] and [`confirm_scheduled`] both
+/// need the heavier [`lock_contract_for_update`] instead, for their own
+/// read-then-decide checks.
 async fn lock_contract(
     conn: &mut sqlx::PgConnection,
     contract_id: Uuid,
@@ -58,14 +58,15 @@ async fn lock_contract(
     .await
 }
 
-/// Locks the parent contract `FOR UPDATE` — used only by
-/// [`confirm_scheduled`], where the "already paid" check reads
-/// `paid_amount_minor` and then decides whether to insert: two concurrent
-/// confirmations for the same period must never both pass that check, unlike
-/// [`create`]/[`reverse`], which only need to guard against a concurrent
-/// contract cancellation and so use the lighter `FOR SHARE` in
-/// [`lock_contract`]. Mirrors `monthly_obligations::generate_for_period`'s
-/// own reasoning for choosing `FOR UPDATE` over `FOR SHARE`.
+/// Locks the parent contract `FOR UPDATE` — used by both [`confirm_scheduled`]
+/// and [`create`], each of which reads a balance and then decides whether to
+/// insert based on it: two concurrent confirmations for the same period, or
+/// two concurrent ad-hoc receipts for the same contract, must never both pass
+/// that read-then-decide check. [`reverse`] is the one write path that stays
+/// on the lighter `FOR SHARE` in [`lock_contract`] — it only guards against a
+/// concurrent contract cancellation, never reads a balance to decide what to
+/// write. Mirrors `monthly_obligations::generate_for_period`'s own reasoning
+/// for choosing `FOR UPDATE` over `FOR SHARE`.
 async fn lock_contract_for_update(
     conn: &mut sqlx::PgConnection,
     contract_id: Uuid,
@@ -100,21 +101,33 @@ pub enum CreatePaymentError {
     Database(#[from] sqlx::Error),
 }
 
-/// Records a manual receipt against a contract: locks the contract row
-/// `FOR SHARE` (the same pattern `recurring_charges::lock_and_check_contract`
-/// uses) and checks its existence/status/currency before inserting — a
-/// cancelled contract is rejected outright, and a currency mismatch is
-/// rejected as a `Validation` error. `source` is always written as
-/// `'manual'` — this function only ever backs the manual-entry endpoint.
+/// Records a manual receipt against a contract, then auto-allocates its
+/// amount across the contract's outstanding periods, oldest due date
+/// first (`domain::payment_allocation::allocate_oldest_due_first`) —
+/// unlike [`confirm_scheduled`], which the landlord points at one specific
+/// period, an ad-hoc receipt just says "the tenant paid X" and this
+/// figures out what it's for. Locks the contract row `FOR UPDATE`, not
+/// [`lock_contract`]'s lighter `FOR SHARE`: two concurrent ad-hoc receipts
+/// must never both read the same "outstanding" balance and over-allocate
+/// the same period, the same reasoning [`confirm_scheduled`] already
+/// documents for its own lock choice. A cancelled contract is rejected
+/// outright, and a currency mismatch is rejected as a `Validation` error.
+/// `source` is always written as `'manual'` — this function only ever
+/// backs the manual-entry endpoint.
+///
+/// Returns the new allocation rows alongside the payment itself (each
+/// already produced by its own `INSERT ... RETURNING`), so a caller never
+/// needs a second, post-commit query just to see what this call just
+/// wrote.
 pub async fn create(
     pool: &PgPool,
     contract_id: Uuid,
     workspace_id: Uuid,
     payment: &ValidatedPayment,
-) -> Result<Payment, CreatePaymentError> {
+) -> Result<(Payment, Vec<crate::payment_allocations::PaymentAllocation>), CreatePaymentError> {
     let mut tx = pool.begin().await?;
 
-    let contract = lock_contract(&mut tx, contract_id, workspace_id).await?;
+    let contract = lock_contract_for_update(&mut tx, contract_id, workspace_id).await?;
     let Some((status, contract_currency_code)) = contract else {
         return Err(CreatePaymentError::ContractNotFound);
     };
@@ -147,8 +160,29 @@ pub async fn create(
     .fetch_one(&mut *tx)
     .await?;
 
+    let periods = crate::payment_allocations::outstanding_periods_for_contract(
+        &mut *tx,
+        contract_id,
+        workspace_id,
+    )
+    .await?;
+    let mut allocations = Vec::new();
+    for allocation in allocate_oldest_due_first(created.amount_minor, &periods) {
+        allocations.push(
+            crate::payment_allocations::insert(
+                &mut *tx,
+                workspace_id,
+                contract_id,
+                created.id,
+                allocation.period_start,
+                allocation.amount_minor,
+            )
+            .await?,
+        );
+    }
+
     tx.commit().await?;
-    Ok(created)
+    Ok((created, allocations))
 }
 
 /// Every payment for a contract (receipts and reversals alike), oldest
@@ -217,13 +251,28 @@ pub enum ReversePaymentError {
 /// exact opposite amount, linked back via `reverses_payment_id`. The
 /// original row is never edited — see `domain::payment`'s module doc
 /// comment.
+///
+/// Every allocation row the target payment had is mirrored onto the
+/// reversal with the exact opposite amount, targeting the same periods —
+/// this is what makes `SUM(amount_minor)` over `payment_allocations` for a
+/// period self-netting, the same trick `payments.amount_minor` itself
+/// already uses. No new "unconfirm" logic needed: a period a reversed
+/// receipt was fully or partially allocated to simply drops back to its
+/// pre-reversal outstanding balance.
+///
+/// Returns the reversal's own new allocation rows alongside it, the same
+/// reasoning [`create`]'s doc comment gives for avoiding a second,
+/// post-commit query.
 pub async fn reverse(
     pool: &PgPool,
     payment_id: Uuid,
     workspace_id: Uuid,
     contract_id: Uuid,
     reversal: &ValidatedPaymentReversal,
-) -> Result<Option<Payment>, ReversePaymentError> {
+) -> Result<
+    Option<(Payment, Vec<crate::payment_allocations::PaymentAllocation>)>,
+    ReversePaymentError,
+> {
     let mut tx = pool.begin().await?;
 
     // Locked only to serialize against a concurrent contract cancellation
@@ -261,8 +310,8 @@ pub async fn reverse(
     let created = sqlx::query_as::<_, Payment>(&format!(
         "INSERT INTO payments
              (workspace_id, contract_id, kind, amount_minor, currency_code, received_on,
-              method, reference, source, note, reverses_payment_id, covers_period_start)
-         VALUES ($1, $2, 'reversal', $3, $4, $5, NULL, $6, 'manual', $7, $8, $9)
+              method, reference, source, note, reverses_payment_id)
+         VALUES ($1, $2, 'reversal', $3, $4, $5, NULL, $6, 'manual', $7, $8)
          RETURNING {PAYMENT_COLUMNS}"
     ))
     .bind(workspace_id)
@@ -273,12 +322,28 @@ pub async fn reverse(
     .bind(&target.reference)
     .bind(&reversal.reason)
     .bind(target.id)
-    .bind(target.covers_period_start)
     .fetch_one(&mut *tx)
     .await?;
 
+    let target_allocations =
+        crate::payment_allocations::list_for_payment(&mut *tx, target.id, workspace_id).await?;
+    let mut mirrored_allocations = Vec::with_capacity(target_allocations.len());
+    for allocation in target_allocations {
+        mirrored_allocations.push(
+            crate::payment_allocations::insert(
+                &mut *tx,
+                workspace_id,
+                contract_id,
+                created.id,
+                allocation.period_start,
+                -allocation.amount_minor,
+            )
+            .await?,
+        );
+    }
+
     tx.commit().await?;
-    Ok(Some(created))
+    Ok(Some((created, mirrored_allocations)))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -325,18 +390,26 @@ const SCHEDULED_PAYMENT_METHOD: &str = "bank_transfer";
 /// the caller — the amount is never user-typed for a schedule confirmation,
 /// unlike the ad-hoc [`create`] entry point), and inserts a receipt for the
 /// outstanding amount (the expected total minus whatever already covers
-/// this period) with `covers_period_start` set. Rejects a period with
-/// nothing scheduled, and a period already fully confirmed (see
+/// this period), with exactly one `payment_allocations` row targeting that
+/// same period. Unlike [`create`]'s oldest-due-first spillover, this never
+/// needs to touch a second period: the amount is always defined as exactly
+/// this period's remainder, so it can never overpay it. Rejects a period
+/// with nothing scheduled, and a period already fully confirmed (see
 /// [`ConfirmScheduledPaymentError::AlreadyPaid`]) — both checked against
 /// rows locked/read inside this same transaction, not a stale read from
 /// before it started.
+///
+/// Returns the new allocation row alongside the payment itself, the same
+/// reasoning [`create`]'s doc comment gives for avoiding a second,
+/// post-commit query.
 pub async fn confirm_scheduled(
     pool: &PgPool,
     contract_id: Uuid,
     workspace_id: Uuid,
     period_start: NaiveDate,
     received_on: NaiveDate,
-) -> Result<Payment, ConfirmScheduledPaymentError> {
+) -> Result<(Payment, crate::payment_allocations::PaymentAllocation), ConfirmScheduledPaymentError>
+{
     if let Err(errors) =
         domain::payment::validate_received_on_not_in_future(received_on, Utc::now().date_naive())
     {
@@ -367,8 +440,8 @@ pub async fn confirm_scheduled(
     }
 
     let paid_amount_minor: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(amount_minor), 0)::BIGINT FROM payments
-         WHERE contract_id = $1 AND workspace_id = $2 AND covers_period_start = $3",
+        "SELECT COALESCE(SUM(amount_minor), 0)::BIGINT FROM payment_allocations
+         WHERE contract_id = $1 AND workspace_id = $2 AND period_start = $3",
     )
     .bind(contract_id)
     .bind(workspace_id)
@@ -382,8 +455,8 @@ pub async fn confirm_scheduled(
     let created = sqlx::query_as::<_, Payment>(&format!(
         "INSERT INTO payments
              (workspace_id, contract_id, kind, amount_minor, currency_code, received_on,
-              method, source, covers_period_start)
-         VALUES ($1, $2, 'receipt', $3, $4, $5, $6, 'manual', $7)
+              method, source)
+         VALUES ($1, $2, 'receipt', $3, $4, $5, $6, 'manual')
          RETURNING {PAYMENT_COLUMNS}"
     ))
     .bind(workspace_id)
@@ -392,12 +465,21 @@ pub async fn confirm_scheduled(
     .bind(&currency_code)
     .bind(received_on)
     .bind(SCHEDULED_PAYMENT_METHOD)
-    .bind(period_start)
     .fetch_one(&mut *tx)
     .await?;
 
+    let allocation = crate::payment_allocations::insert(
+        &mut *tx,
+        workspace_id,
+        contract_id,
+        created.id,
+        period_start,
+        created.amount_minor,
+    )
+    .await?;
+
     tx.commit().await?;
-    Ok(created)
+    Ok((created, allocation))
 }
 
 #[cfg(test)]
@@ -539,7 +621,7 @@ mod tests {
         let contract_id = create_contract(&pool, workspace_id).await;
 
         let payment = sample_payment(145_000, days_ago(30));
-        let created = create(&pool, contract_id, workspace_id, &payment)
+        let (created, _allocations) = create(&pool, contract_id, workspace_id, &payment)
             .await
             .unwrap();
         assert_eq!(created.contract_id, contract_id);
@@ -700,7 +782,7 @@ mod tests {
         let workspace_id = create_workspace(&pool).await;
         let contract_id = create_contract(&pool, workspace_id).await;
 
-        let created = create(
+        let (created, _allocations) = create(
             &pool,
             contract_id,
             workspace_id,
@@ -709,7 +791,7 @@ mod tests {
         .await
         .unwrap();
 
-        let reversal = reverse(
+        let (reversal, _reversal_allocations) = reverse(
             &pool,
             created.id,
             workspace_id,
@@ -742,7 +824,7 @@ mod tests {
         let workspace_id = create_workspace(&pool).await;
         let contract_id = create_contract(&pool, workspace_id).await;
 
-        let created = create(
+        let (created, _allocations) = create(
             &pool,
             contract_id,
             workspace_id,
@@ -778,7 +860,7 @@ mod tests {
         let workspace_id = create_workspace(&pool).await;
         let contract_id = create_contract(&pool, workspace_id).await;
 
-        let created = create(
+        let (created, _allocations) = create(
             &pool,
             contract_id,
             workspace_id,
@@ -786,7 +868,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let reversal = reverse(
+        let (reversal, _reversal_allocations) = reverse(
             &pool,
             created.id,
             workspace_id,
@@ -834,7 +916,7 @@ mod tests {
         let workspace_b = create_workspace(&pool).await;
         let contract_id = create_contract(&pool, workspace_a).await;
 
-        let created = create(
+        let (created, _allocations) = create(
             &pool,
             contract_id,
             workspace_a,
@@ -853,6 +935,64 @@ mod tests {
         .await
         .unwrap();
         assert!(result.is_none());
+    }
+
+    /// Reversing an overpayment (only part of it landed on a generated
+    /// period, the rest left unallocated — see
+    /// `create_leaves_an_overpayment_beyond_every_generated_period_
+    /// unallocated`) mirrors only the allocated portion, not the
+    /// reversal's own full `amountMinor` — there is nothing to mirror for
+    /// the part that was never allocated in the first place. The period
+    /// still nets back to zero once the mirrored row lands.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn reverse_mirrors_only_the_allocated_portion_of_an_overpayment() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+        let march = NaiveDate::from_ymd_opt(2027, 3, 1).unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_id, march)
+            .await
+            .unwrap();
+
+        let (created, allocations) = create(
+            &pool,
+            contract_id,
+            workspace_id,
+            &sample_payment(1_450_000 + 500_000, days_ago(1)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(allocations.len(), 1);
+        assert_eq!(allocations[0].amount_minor, 1_450_000);
+
+        let (reversal, reversal_allocations) = reverse(
+            &pool,
+            created.id,
+            workspace_id,
+            contract_id,
+            &sample_reversal("Overpayment recorded by mistake"),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(reversal.amount_minor, -(1_450_000 + 500_000));
+        assert_eq!(reversal_allocations.len(), 1);
+        assert_eq!(reversal_allocations[0].period_start, march);
+        assert_eq!(reversal_allocations[0].amount_minor, -1_450_000);
+
+        let mirrored_total: i64 = reversal_allocations.iter().map(|a| a.amount_minor).sum();
+        assert!(mirrored_total.abs() < reversal.amount_minor.abs());
+
+        let periods = crate::payment_allocations::outstanding_periods_for_contract(
+            &pool,
+            contract_id,
+            workspace_id,
+        )
+        .await
+        .unwrap();
+        let march_balance = periods.iter().find(|p| p.period_start == march).unwrap();
+        assert_eq!(march_balance.already_allocated_amount_minor, 0);
     }
 
     #[tokio::test]
@@ -879,15 +1019,17 @@ mod tests {
             .unwrap();
 
         let today = Utc::now().date_naive();
-        let confirmed = confirm_scheduled(&pool, contract_id, workspace_id, period, today)
-            .await
-            .unwrap();
+        let (confirmed, allocation) =
+            confirm_scheduled(&pool, contract_id, workspace_id, period, today)
+                .await
+                .unwrap();
         assert_eq!(confirmed.kind, "receipt");
         assert_eq!(confirmed.amount_minor, 1_450_000);
         assert_eq!(confirmed.currency_code, "CZK");
         assert_eq!(confirmed.method.as_deref(), Some("bank_transfer"));
-        assert_eq!(confirmed.covers_period_start, Some(period));
         assert_eq!(confirmed.received_on, today);
+        assert_eq!(allocation.period_start, period);
+        assert_eq!(allocation.amount_minor, 1_450_000);
     }
 
     #[tokio::test]
@@ -1017,8 +1159,8 @@ mod tests {
         );
 
         let net: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(SUM(amount_minor), 0)::BIGINT FROM payments \
-             WHERE contract_id = $1 AND workspace_id = $2 AND covers_period_start = $3",
+            "SELECT COALESCE(SUM(amount_minor), 0)::BIGINT FROM payment_allocations \
+             WHERE contract_id = $1 AND workspace_id = $2 AND period_start = $3",
         )
         .bind(contract_id)
         .bind(workspace_id)
@@ -1029,12 +1171,12 @@ mod tests {
         assert_eq!(net, 1_450_000);
     }
 
-    /// Reversing a schedule-confirming receipt must copy its
-    /// `covers_period_start` onto the reversal row, or the period would
-    /// still look paid after the reversal.
+    /// Reversing a schedule-confirming receipt must mirror its allocation
+    /// onto the reversal row, or the period would still look paid after
+    /// the reversal.
     #[tokio::test]
     #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
-    async fn reversing_a_scheduled_confirmation_copies_covers_period_start() {
+    async fn reversing_a_scheduled_confirmation_mirrors_its_allocation() {
         let pool = test_pool().await;
         let workspace_id = create_workspace(&pool).await;
         let contract_id = create_contract(&pool, workspace_id).await;
@@ -1042,7 +1184,7 @@ mod tests {
         crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_id, period)
             .await
             .unwrap();
-        let confirmed = confirm_scheduled(
+        let (confirmed, _allocation) = confirm_scheduled(
             &pool,
             contract_id,
             workspace_id,
@@ -1052,7 +1194,7 @@ mod tests {
         .await
         .unwrap();
 
-        let reversal = reverse(
+        let (_reversal, reversal_allocations) = reverse(
             &pool,
             confirmed.id,
             workspace_id,
@@ -1062,11 +1204,14 @@ mod tests {
         .await
         .unwrap()
         .unwrap();
-        assert_eq!(reversal.covers_period_start, Some(period));
+
+        assert_eq!(reversal_allocations.len(), 1);
+        assert_eq!(reversal_allocations[0].period_start, period);
+        assert_eq!(reversal_allocations[0].amount_minor, -1_450_000);
 
         let net: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(SUM(amount_minor), 0)::BIGINT FROM payments \
-             WHERE contract_id = $1 AND workspace_id = $2 AND covers_period_start = $3",
+            "SELECT COALESCE(SUM(amount_minor), 0)::BIGINT FROM payment_allocations \
+             WHERE contract_id = $1 AND workspace_id = $2 AND period_start = $3",
         )
         .bind(contract_id)
         .bind(workspace_id)
@@ -1075,5 +1220,176 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(net, 0);
+    }
+
+    /// The main scenario PR 3.3 adds: an ad-hoc payment larger than the
+    /// oldest outstanding period spills the remainder into the next one.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn create_auto_allocates_an_overpayment_across_two_periods() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+        let march = NaiveDate::from_ymd_opt(2027, 3, 1).unwrap();
+        let april = NaiveDate::from_ymd_opt(2027, 4, 1).unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_id, march)
+            .await
+            .unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_id, april)
+            .await
+            .unwrap();
+
+        // Rent is 1_450_000/month; pay for March in full plus half of April.
+        let (_created, allocations) = create(
+            &pool,
+            contract_id,
+            workspace_id,
+            &sample_payment(1_450_000 + 725_000, days_ago(1)),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(allocations.len(), 2);
+        assert_eq!(allocations[0].period_start, march);
+        assert_eq!(allocations[0].amount_minor, 1_450_000);
+        assert_eq!(allocations[1].period_start, april);
+        assert_eq!(allocations[1].amount_minor, 725_000);
+    }
+
+    /// A payment for less than the oldest outstanding period's balance
+    /// allocates only what it can, leaving the rest outstanding — no
+    /// allocation row is created for the next period at all.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn create_partially_allocates_a_payment_smaller_than_the_oldest_period() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+        let march = NaiveDate::from_ymd_opt(2027, 3, 1).unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_id, march)
+            .await
+            .unwrap();
+
+        let (_created, allocations) = create(
+            &pool,
+            contract_id,
+            workspace_id,
+            &sample_payment(500_000, days_ago(1)),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(allocations.len(), 1);
+        assert_eq!(allocations[0].period_start, march);
+        assert_eq!(allocations[0].amount_minor, 500_000);
+    }
+
+    /// An amount exceeding every generated period's outstanding balance
+    /// leaves the remainder unallocated — there's nothing further to put
+    /// it toward yet.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn create_leaves_an_overpayment_beyond_every_generated_period_unallocated() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+        let march = NaiveDate::from_ymd_opt(2027, 3, 1).unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_id, march)
+            .await
+            .unwrap();
+
+        let (created, allocations) = create(
+            &pool,
+            contract_id,
+            workspace_id,
+            &sample_payment(1_450_000 + 500_000, days_ago(1)),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(allocations.len(), 1);
+        assert_eq!(allocations[0].period_start, march);
+        assert_eq!(allocations[0].amount_minor, 1_450_000);
+        let allocated_total: i64 = allocations.iter().map(|a| a.amount_minor).sum();
+        assert_eq!(created.amount_minor - allocated_total, 500_000);
+    }
+
+    /// A payment recorded before any period has been generated allocates
+    /// nothing at all — there's nowhere yet to put it.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn create_allocates_nothing_when_no_periods_have_been_generated_yet() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+
+        let (_created, allocations) = create(
+            &pool,
+            contract_id,
+            workspace_id,
+            &sample_payment(145_000, days_ago(1)),
+        )
+        .await
+        .unwrap();
+
+        assert!(allocations.is_empty());
+    }
+
+    /// Two concurrent ad-hoc payments for the same contract must not both
+    /// read the same "outstanding" balance and over-allocate a period —
+    /// the `FOR UPDATE` lock `create` now takes serializes them, so the
+    /// second sees the first's allocation and spills into the next period
+    /// instead of double-allocating the first.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn concurrent_ad_hoc_payments_do_not_double_allocate_the_same_period() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+        let march = NaiveDate::from_ymd_opt(2027, 3, 1).unwrap();
+        let april = NaiveDate::from_ymd_opt(2027, 4, 1).unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_id, march)
+            .await
+            .unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_id, april)
+            .await
+            .unwrap();
+
+        let payment_a = sample_payment(1_450_000, days_ago(1));
+        let payment_b = sample_payment(1_450_000, days_ago(1));
+        let (first, second) = tokio::join!(
+            create(&pool, contract_id, workspace_id, &payment_a),
+            create(&pool, contract_id, workspace_id, &payment_b),
+        );
+
+        let march_total: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(amount_minor), 0)::BIGINT FROM payment_allocations \
+             WHERE contract_id = $1 AND workspace_id = $2 AND period_start = $3",
+        )
+        .bind(contract_id)
+        .bind(workspace_id)
+        .bind(march)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(march_total, 1_450_000, "March must not be double-allocated");
+
+        let april_total: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(amount_minor), 0)::BIGINT FROM payment_allocations \
+             WHERE contract_id = $1 AND workspace_id = $2 AND period_start = $3",
+        )
+        .bind(contract_id)
+        .bind(workspace_id)
+        .bind(april)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            april_total, 1_450_000,
+            "second payment must spill into April"
+        );
+
+        assert!(first.is_ok());
+        assert!(second.is_ok());
     }
 }

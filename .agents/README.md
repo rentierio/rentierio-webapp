@@ -22,19 +22,22 @@ management** (Phase 1a), **people and rental contracts** (Phase 1b),
 (Phase 2, PRs 2.1-2.5), a **utility meter registry** (Phase 5, PR 5.1 —
 backend only, no UI yet), **manual payment records** (Phase 3, PRs
 3.1-3.2 — domain/schema, the repository/API, and the contract-level
-payment list/entry UI), and an **automatic payment schedule** (Phase 3,
+payment list/entry UI), an **automatic payment schedule** (Phase 3,
 PR 3.2.5 — a daily background sweep plus a workspace-wide "Platby" page
 that derives each current contract's monthly paid/overdue/upcoming status
-and lets a landlord confirm it with one click): a Rust Cargo workspace
-that builds, lints, and
+and lets a landlord confirm it with one click), and a **payment
+allocation engine** (Phase 3, PR 3.3 — backend only, no UI yet: an ad-hoc
+payment is automatically spread across a contract's outstanding periods
+oldest-due-date-first): a Rust Cargo workspace that builds, lints, and
 runs a real HTTP server with `/health` and `/ready`, structured logging,
 typed configuration for three environments, a PostgreSQL connection
 pool, and a schema covering `users`/`workspaces`/`workspace_memberships`/
 `magic_link_tokens`/`sessions` (auth), `properties`/`units` (Phase 1a),
 `persons`/`rental_contracts`/`rental_contract_parties` (Phase 1b),
 `recurring_charges`/`monthly_obligations`/`adjustments` (Phase 2),
-`utility_meters` (Phase 5, PR 5.1), and `payments` (Phase 3, PR 3.1,
-gaining a `covers_period_start` column in PR 3.2.5) — every business
+`utility_meters` (Phase 5, PR 5.1), `payments` (Phase 3, PR 3.1), and
+`payment_allocations` (Phase 3, PR 3.3 — replacing the `payments.
+covers_period_start` column PR 3.2.5 had added) — every business
 table scoped to a workspace via composite foreign keys,
 never a bare `WHERE id = $1`. The frontend (under `frontend/`) has a
 public landing page, a real login flow (email → magic-link → verify →
@@ -65,8 +68,13 @@ stored entity, backed by its own repository/HTTP API
 (`GET /payment-schedule`, `POST .../payment-schedule/:period_start/
 confirm` — see `CLAUDE.md`'s "Payment schedule" section) and the sidebar's
 "Platby" page; confirming a period just inserts an ordinary payment, so
-undoing one reuses the existing reversal action unchanged. Payment
-*allocation* against what's actually owed, settlement, and document
+undoing one reuses the existing reversal action unchanged. A payment's
+amount is automatically allocated across a contract's outstanding
+periods via `payment_allocations` (see `CLAUDE.md`'s "Payment allocation"
+section) — oldest-due-date-first, split across more than one period if
+it overpays the oldest; a schedule confirmation always allocates to
+exactly the one period it targets. A manual allocation-review/
+reallocation UI, settlement, and document
 business logic/tables, and
 public self-registration, are still to come; users are only ever created
 via the `provision_user` administrative binary. There is deliberately no
