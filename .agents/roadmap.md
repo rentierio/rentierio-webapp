@@ -297,6 +297,45 @@ was split into smaller implementation units.
   a follow-up, not blocking this UI from landing.
 - Out of scope, as planned: automatic allocation and bank import.
 
+### PR 3.2.5 — Automatic payment schedule (done)
+
+Pulled forward from PR 3.3 (allocation) and PR 3.5 (arrears) by explicit
+landlord request, immediately after PR 3.1/3.2 landed — not part of the
+original plan, inserted here rather than renumbering everything after it.
+
+- Added `domain::payment_schedule::derive_schedule_status` (paid/
+  overdue/upcoming, derived fresh from expected/paid totals and today,
+  mirroring `derive_temporal_state`), `db::monthly_obligations::
+  generate_current_and_next_period` (the automatic replacement for the
+  removed manual "Vygenerovat" button — see CLAUDE.md's "One-off
+  adjustments" section for why that button was removed rather than kept),
+  `db::payment_schedule::list_for_contract` (aggregates
+  `monthly_obligations` into one expected total + earliest due date per
+  calendar month), and `db::payments::confirm_scheduled` (records an
+  ordinary receipt for a period's already-computed total).
+- Added `crates/api/src/scheduler.rs`: a background daily sweep —
+  deliberately the *only* background job this codebase runs (see
+  `.agents/architecture.md`'s "what not to build yet") — that keeps every
+  current/terminated contract's schedule generated for "this month" and
+  "next month" without anyone opening a page first. The "Platby" page's
+  own `GET /payment-schedule` handler also regenerates on every view, so
+  a brand-new contract's schedule never waits up to 24h for the first
+  sweep.
+- Added the workspace-wide "Platby" page (`PaymentsOverviewPage`,
+  replacing what was previously a planned-only sidebar placeholder), with
+  one-click "Přišlo dnes"/"Přišlo…" (date-picker) confirmation actions.
+  **Deliberately separate from a contract's own "Předpisy a platby" tab**,
+  which stays exactly as PR 3.2 left it (plain ledger, manual entry,
+  reversal) — the landlord explicitly did not want the schedule merged
+  into the per-contract tab.
+- Undoing a confirmation reuses PR 3.1's existing payment-reversal action
+  unchanged; there is no separate "unconfirm" endpoint.
+- Out of scope, as planned: per-charge-category confirmation (the
+  landlord explicitly chose one aggregate figure per month), a
+  cross-contract arrears/balance report beyond the current-month
+  schedule list, and partial/split payments against a period — those
+  remain PR 3.3/3.4/3.5's own scope, still to come.
+
 ### PR 3.3 — Payment allocation engine
 
 - Add allocation rows from payments to obligations.
@@ -304,6 +343,11 @@ was split into smaller implementation units.
   unallocated overpayment.
 - Make allocation transactional and deterministic.
 - Out of scope: manual allocation editor and arrears UI.
+- **Note**: PR 3.2.5 already links one payment to one calendar month for
+  the common case (a single receipt fully covering a month's aggregate
+  total). This PR's own scope is the general case that slice explicitly
+  left out: partial allocation, multiple payments against one period, and
+  oldest-due-first allocation across periods.
 
 ### PR 3.4 — Allocation review and correction UI
 

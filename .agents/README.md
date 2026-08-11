@@ -20,17 +20,22 @@ development foundation**, a **React frontend foundation**,
 management** (Phase 1a), **people and rental contracts** (Phase 1b),
 **recurring charges, monthly obligations, and one-off adjustments**
 (Phase 2, PRs 2.1-2.5), a **utility meter registry** (Phase 5, PR 5.1 —
-backend only, no UI yet), and **manual payment records** (Phase 3, PRs
+backend only, no UI yet), **manual payment records** (Phase 3, PRs
 3.1-3.2 — domain/schema, the repository/API, and the contract-level
-payment list/entry UI): a Rust Cargo workspace that builds, lints, and
+payment list/entry UI), and an **automatic payment schedule** (Phase 3,
+PR 3.2.5 — a daily background sweep plus a workspace-wide "Platby" page
+that derives each current contract's monthly paid/overdue/upcoming status
+and lets a landlord confirm it with one click): a Rust Cargo workspace
+that builds, lints, and
 runs a real HTTP server with `/health` and `/ready`, structured logging,
 typed configuration for three environments, a PostgreSQL connection
 pool, and a schema covering `users`/`workspaces`/`workspace_memberships`/
 `magic_link_tokens`/`sessions` (auth), `properties`/`units` (Phase 1a),
 `persons`/`rental_contracts`/`rental_contract_parties` (Phase 1b),
 `recurring_charges`/`monthly_obligations`/`adjustments` (Phase 2),
-`utility_meters` (Phase 5, PR 5.1), and `payments` (Phase 3, PR 3.1) —
-every business table scoped to a workspace via composite foreign keys,
+`utility_meters` (Phase 5, PR 5.1), and `payments` (Phase 3, PR 3.1,
+gaining a `covers_period_start` column in PR 3.2.5) — every business
+table scoped to a workspace via composite foreign keys,
 never a bare `WHERE id = $1`. The frontend (under `frontend/`) has a
 public landing page, a real login flow (email → magic-link → verify →
 session), and an `/app` application shell requiring an authenticated
@@ -55,8 +60,14 @@ UI. Adjustments have a repository, HTTP API (create/list, same nesting —
 see `CLAUDE.md`'s "Recurring charges"/architecture.md's "Adjustments"
 section), and a React UI. Payments have a repository, HTTP API
 (create/list/reverse, same nesting — see `CLAUDE.md`'s "Payments"
-section), and a React UI; payment *allocation* against what's actually
-owed, settlement, and document business logic/tables, and
+section), and a React UI. The payment schedule is a derived view, not a
+stored entity, backed by its own repository/HTTP API
+(`GET /payment-schedule`, `POST .../payment-schedule/:period_start/
+confirm` — see `CLAUDE.md`'s "Payment schedule" section) and the sidebar's
+"Platby" page; confirming a period just inserts an ordinary payment, so
+undoing one reuses the existing reversal action unchanged. Payment
+*allocation* against what's actually owed, settlement, and document
+business logic/tables, and
 public self-registration, are still to come; users are only ever created
 via the `provision_user` administrative binary. There is deliberately no
 `Tenant` entity — a person becomes a tenant only through a `ContractParty`

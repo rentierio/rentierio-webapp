@@ -15,16 +15,20 @@ development foundation**, a **React frontend foundation**,
 **passwordless magic-link authentication**, **property and rentable
 unit management**, **people and rental contracts**, **recurring charges,
 monthly obligations, and one-off adjustments**, a **security-deposit
-ledger**, a **utility meter registry** (backend only), and **manual
-payment records**: a Rust workspace that builds and runs, a `/health`
+ledger**, a **utility meter registry** (backend only), **manual
+payment records**, and an **automatic payment schedule**: a Rust
+workspace that builds and runs, a `/health`
 and `/ready` HTTP surface, structured logging, a PostgreSQL connection
 pool, a Taskfile-driven workflow for development, staging, and
 production configuration, a public landing page, a working login flow
 (magic-link email → verify → session), an authenticated `/app` shell, a
 wizard to create properties with their rentable units, a wizard to
 create rental contracts linking people to units, contract-level charge/
-obligation/adjustment/deposit management, and a contract-level manual
-payment list and entry UI. There is still no payment *allocation*
+obligation/adjustment/deposit management, a contract-level manual
+payment list and entry UI, and a workspace-wide "Platby" page that
+derives each current contract's monthly paid/overdue/upcoming status
+from a daily background sweep and lets a landlord confirm a month as
+paid with one click. There is still no payment *allocation*
 against a specific obligation, no meter readings, no settlement, no
 document data, and no public self-registration — see
 [`Authentication`](#authentication),

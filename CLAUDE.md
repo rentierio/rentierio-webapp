@@ -771,11 +771,76 @@ in this area, not just its initial implementation:
   (history is never hidden); its reversal row shows a "Storno platby z
   …" back-reference. Only an unreversed receipt on a non-cancelled
   contract gets a "Stornovat" action.
-- Out of scope for this slice, do not build speculatively: allocating a
-  payment against a specific monthly obligation or period, an
-  arrears/account-balance view, and bank statement import/matching.
-  These land in later, focused PRs — see `.agents/roadmap.md`'s Phase 3,
-  PR 3.3 onward.
+- Out of scope for this slice, do not build speculatively: a full
+  allocation engine (partial allocation, oldest-due-first automatic
+  allocation across many payments), a cross-contract arrears/account-
+  balance view, and bank statement import/matching. **The narrow case of
+  linking one payment to one calendar month is not out of scope** — see
+  "Payment schedule" below, pulled forward from PR 3.3/3.5 by explicit
+  landlord request; the rest of those PRs' scope remains untouched.
+
+## Payment schedule
+
+Pulled forward from PR 3.3 (allocation) and PR 3.5 (arrears) by explicit
+landlord request, on top of the manual payment ledger above: rather than
+a landlord typing in every payment by hand, the app now predicts what
+each contract owes every month and the landlord just confirms it
+arrived. See `.agents/architecture.md`'s "Payment schedule" section for
+the implementation; the rules that matter for future work in this area:
+
+- **The "schedule" is not a new stored concept — it's `monthly_obligation`
+  rows grouped into one aggregate figure per `(contract, period)`.**
+  `db::payment_schedule::list_for_contract` sums a period's
+  `monthly_obligations.amount_minor` (rent plus every other charge due
+  that month) into one `expectedAmountMinor`, and takes the *earliest*
+  `due_on` among that period's rows as the aggregate's own due date —
+  deliberately per-month, not per-charge-category, per the landlord's
+  explicit choice (one "Přišlo" action per month, not one per rent/water/
+  electricity line).
+- **Confirming is just recording an ordinary `Payment`.** `db::payments::
+  confirm_scheduled` computes the period's expected total itself (never
+  trusted from the request — there is no amount field on the confirm
+  endpoint at all) and inserts a `receipt` for exactly that amount, tagged
+  with `coversPeriodStart`. Undoing a mistaken confirmation is the
+  existing `POST .../payments/:payment_id/reverse` action, completely
+  unchanged — reversing a schedule-confirming receipt already drops the
+  period back to unpaid, since `paidAmountMinor` is just
+  `SUM(amount_minor)` over every payment covering that period and a
+  reversal's amount is always the exact negative of its target.
+- **A period is `paid` once `paidAmountMinor >= expectedAmountMinor`,
+  `overdue` once its due date has passed without that, otherwise
+  `upcoming`** (`domain::payment_schedule::derive_schedule_status`) —
+  derived fresh on every read, exactly like `derive_temporal_state`,
+  never stored. Confirming already-paid period again is rejected
+  (`ApiError::PaymentSchedulePeriodAlreadyPaid`) rather than silently
+  double-recording it.
+- **Nothing generates a schedule entry retroactively for old periods.**
+  Only "this month" and "next month" (relative to the real clock) are
+  (re)generated, both by a background daily sweep (`api::scheduler`) and
+  by viewing the "Platby" page itself (so a brand-new contract's schedule
+  never waits up to 24h for the first sweep) — see
+  `payment_schedule::routes`'s module doc comment. A period further in
+  the past only has a schedule entry if it was already generated while
+  it was still "this month" or "next month" at the time; there is no
+  backfill for a contract that predates this feature.
+- **The "Platby" page (workspace-wide, not contract-nested) is the only
+  place this schedule appears.** It replaced what was previously a
+  planned-only sidebar placeholder (`APP_NAV_GROUPS`'s "Platby" entry).
+  **A contract's own "Předpisy a platby" tab is deliberately unchanged**
+  — it still shows only the plain payment ledger (`PaymentsSection`) and
+  manual entry/reversal flow from the previous slice, by explicit
+  landlord direction; do not merge the schedule table into that tab.
+- **`list_ids_for_scheduled_generation` is the one deliberate exception
+  to this codebase's "always constrain by `workspace_id`" rule** — it
+  spans every workspace, since the daily sweep is a legitimate background
+  process, not a per-tenant request. Never expose it (or a handler built
+  on it) through an HTTP route.
+- Out of scope, do not build speculatively: per-charge-category
+  confirmation (rent separately from water/electricity — the landlord
+  explicitly chose the aggregate-per-month shape), a cross-contract
+  arrears/dashboard view (the "Platby" page already *is* cross-contract,
+  but shows only current contracts' upcoming schedule, not a historical
+  balance/arrears report), and partial/split payments against a period.
 
 ## Security deposits
 
