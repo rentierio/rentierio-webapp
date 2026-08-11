@@ -620,17 +620,34 @@ arrived. Points worth knowing when touching this code:
   `domain::payment_schedule::derive_schedule_status`, mirroring
   `derive_temporal_state`'s shape exactly: `paid` once
   `paidAmountMinor >= expectedAmountMinor`, `overdue` once the due date
-  has passed without that, otherwise `upcoming`.
+  has passed without that, otherwise `upcoming`. Two concurrent
+  confirmations for the same period can't both pass this check at once:
+  `confirm_scheduled` locks the contract row `FOR UPDATE`, unlike
+  `create`/`reverse`'s lighter `FOR SHARE`, for the same reason
+  `generate_for_period` chose `FOR UPDATE` over `FOR SHARE`.
 - **Generation is bounded to "this month" and "next month" relative to
   the real clock**, triggered two ways: a background daily sweep
   (`scheduler::spawn_daily_sweep`/`run_scheduled_generation_once`, the
   first background job this codebase runs — see "What not to build yet"
-  below) and the
+  below, and supervised: a panic inside the sweep loop is logged and the
+  loop respawned, rather than silently losing the job for good) and the
   "Platby" page's own `GET /payment-schedule` handler regenerating on
   every view — so a brand-new contract's schedule never waits up to 24h
-  for the first sweep. Nothing backfills a historical period
+  for the first sweep. `generate_current_and_next_period` skips a period
+  that already has at least one row rather than unconditionally
+  regenerating it, since every operation that would make a row stale
+  already deletes it in the same transaction — this is what keeps
+  repeated page views cheap instead of re-locking every current
+  contract's row on each one. Nothing backfills a historical period
   retroactively; a past period only has a schedule entry if it was
-  already generated while it was still "this month"/"next month".
+  already generated while it was still "this month"/"next month" — and
+  even then, `list_payment_schedule` filters the response back down to
+  just those two periods (`db::payment_schedule::list_for_contract`
+  itself has no such limit, so without this filter the page would grow
+  by one row per contract per month, forever). The cross-contract listing
+  is one batched query (`db::payment_schedule::list_for_workspace`)
+  rather than one query per contract in a loop; only generation stays
+  per-contract, since each needs its own contract-row lock.
 - **`list_ids_for_scheduled_generation` is a deliberate, narrow exception
   to the "always constrain by `workspace_id`" rule** — it spans every
   workspace, since the daily sweep is a legitimate background process,

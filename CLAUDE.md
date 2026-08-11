@@ -800,8 +800,11 @@ the implementation; the rules that matter for future work in this area:
 - **Confirming is just recording an ordinary `Payment`.** `db::payments::
   confirm_scheduled` computes the period's expected total itself (never
   trusted from the request — there is no amount field on the confirm
-  endpoint at all) and inserts a `receipt` for exactly that amount, tagged
-  with `coversPeriodStart`. Undoing a mistaken confirmation is the
+  endpoint at all) and inserts a `receipt` for the outstanding amount (the
+  expected total minus whatever already covers this period, so a second
+  confirmation after a partial ad-hoc payment tops up rather than
+  double-counts), tagged with `coversPeriodStart`. Undoing a mistaken
+  confirmation is the
   existing `POST .../payments/:payment_id/reverse` action, completely
   unchanged — reversing a schedule-confirming receipt already drops the
   period back to unpaid, since `paidAmountMinor` is just
@@ -811,9 +814,13 @@ the implementation; the rules that matter for future work in this area:
   `overdue` once its due date has passed without that, otherwise
   `upcoming`** (`domain::payment_schedule::derive_schedule_status`) —
   derived fresh on every read, exactly like `derive_temporal_state`,
-  never stored. Confirming already-paid period again is rejected
+  never stored. Confirming an already-paid period again is rejected
   (`ApiError::PaymentSchedulePeriodAlreadyPaid`) rather than silently
-  double-recording it.
+  double-recording it — `confirm_scheduled` locks the contract row `FOR
+  UPDATE`, not the lighter `FOR SHARE` `create`/`reverse` use, precisely
+  so two concurrent confirmations for the same period can't both pass
+  this check at once, the same reasoning `generate_for_period` already
+  documents for its own lock choice.
 - **Nothing generates a schedule entry retroactively for old periods.**
   Only "this month" and "next month" (relative to the real clock) are
   (re)generated, both by a background daily sweep (`api::scheduler`) and
@@ -823,6 +830,27 @@ the implementation; the rules that matter for future work in this area:
   the past only has a schedule entry if it was already generated while
   it was still "this month" or "next month" at the time; there is no
   backfill for a contract that predates this feature.
+  `generate_current_and_next_period` skips a period that already has at
+  least one `monthly_obligations` row, rather than unconditionally
+  deleting and reinserting it on every call — safe because every
+  operation that would make a row stale already deletes it as part of
+  that same transaction (see "Monthly obligations" above), so "a row
+  exists" reliably means "nothing invalidated it since". Without this,
+  every view of the "Platby" page re-ran a `FOR UPDATE`-locked
+  delete-and-reinsert for every current contract even when nothing had
+  changed.
+- **The list a caller actually sees is also bounded to "this month" and
+  "next month"**, not just what gets generated: `db::payment_schedule::
+  list_for_contract` itself returns every period a contract has *ever*
+  had obligations generated for (no time-based expiry), so
+  `api::payment_schedule::list_payment_schedule` — the only caller —
+  filters the result down to those two periods itself before responding.
+  Skipping this filter would make the "Platby" page grow by one row per
+  contract per month, forever. The cross-contract listing itself is one
+  batched query (`db::payment_schedule::list_for_workspace`, grouped by
+  `contract_id`) rather than one query per contract in a loop —
+  generation still has to stay one call per contract (each needs its own
+  `FOR UPDATE` lock), but listing doesn't.
 - **The "Platby" page (workspace-wide, not contract-nested) is the only
   place this schedule appears.** It replaced what was previously a
   planned-only sidebar placeholder (`APP_NAV_GROUPS`'s "Platby" entry).
