@@ -28,6 +28,7 @@ import { AddPersonPage } from "@/routes/people/AddPersonPage";
 import { EditPersonPage } from "@/routes/people/EditPersonPage";
 import { PeopleListPage } from "@/routes/people/PeopleListPage";
 import { PersonDetailPage } from "@/routes/people/PersonDetailPage";
+import { PaymentsOverviewPage } from "@/routes/payments/PaymentsOverviewPage";
 import { AddUnitPage } from "@/routes/properties/AddUnitPage";
 import { EditUnitPage } from "@/routes/properties/EditUnitPage";
 import { PropertiesListPage } from "@/routes/properties/PropertiesListPage";
@@ -197,6 +198,12 @@ const peopleListRoute = createRoute({
   component: PeopleListPage,
 });
 
+const paymentsOverviewRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/platby",
+  component: PaymentsOverviewPage,
+});
+
 const addPersonRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "/people/new",
@@ -352,6 +359,7 @@ const routeTree = rootRoute.addChildren([
     addPersonRoute,
     personDetailRoute,
     editPersonRoute,
+    paymentsOverviewRoute,
     contractsListRoute,
     newContractRoute,
     contractDetailRoute.addChildren([
