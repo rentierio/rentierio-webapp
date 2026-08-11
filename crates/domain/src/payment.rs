@@ -131,14 +131,8 @@ pub fn validate_new_payment(
         }
     };
 
-    // A payment records money already received — a received date in the
-    // future would describe money that hasn't actually arrived yet.
-    if input.received_on > today {
-        errors.push(FieldError::new(
-            "receivedOn",
-            "in_the_future",
-            "receivedOn cannot be in the future.",
-        ));
+    if let Err(received_on_errors) = validate_received_on_not_in_future(input.received_on, today) {
+        errors.extend(received_on_errors);
     }
 
     let reference = push_optional(
@@ -163,6 +157,26 @@ pub fn validate_new_payment(
         reference,
         note,
     })
+}
+
+/// A payment records money already received — a received date in the
+/// future would describe money that hasn't actually arrived yet. Shared
+/// between [`validate_new_payment`] (a manual, ad-hoc receipt) and
+/// `db::payments::confirm_scheduled` (confirming a generated payment-
+/// schedule entry), since both ultimately record the same kind of fact.
+pub fn validate_received_on_not_in_future(
+    received_on: NaiveDate,
+    today: NaiveDate,
+) -> Result<(), Vec<FieldError>> {
+    if received_on > today {
+        Err(vec![FieldError::new(
+            "receivedOn",
+            "in_the_future",
+            "receivedOn cannot be in the future.",
+        )])
+    } else {
+        Ok(())
+    }
 }
 
 /// A payment's currency must match its contract's — the same rule
