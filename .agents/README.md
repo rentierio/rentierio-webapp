@@ -17,18 +17,19 @@ this repository. Read these files before making non-trivial changes.
 As of this commit, the repository has an **application runtime and local
 development foundation**, a **React frontend foundation**,
 **passwordless magic-link authentication**, **property and rentable-unit
-management** (Phase 1a), **people and rental contracts** (Phase 1b), and
+management** (Phase 1a), **people and rental contracts** (Phase 1b),
 **recurring charges, monthly obligations, and one-off adjustments**
-(Phase 2, PRs 2.1-2.5 — domain/schema, the repository/API, the
-contract-level charge management UI, the monthly obligation engine, and
-the obligation timeline/adjustments UI): a Rust Cargo
-workspace that builds, lints, and runs a
-real HTTP server with `/health` and `/ready`, structured logging, typed
-configuration for three environments, a PostgreSQL connection pool, and a
-schema covering `users`/`workspaces`/`workspace_memberships`/
+(Phase 2, PRs 2.1-2.5), a **utility meter registry** (Phase 5, PR 5.1 —
+backend only, no UI yet), and **manual payment records** (Phase 3, PRs
+3.1-3.2 — domain/schema, the repository/API, and the contract-level
+payment list/entry UI): a Rust Cargo workspace that builds, lints, and
+runs a real HTTP server with `/health` and `/ready`, structured logging,
+typed configuration for three environments, a PostgreSQL connection
+pool, and a schema covering `users`/`workspaces`/`workspace_memberships`/
 `magic_link_tokens`/`sessions` (auth), `properties`/`units` (Phase 1a),
-`persons`/`rental_contracts`/`rental_contract_parties` (Phase 1b), and
-`recurring_charges`/`monthly_obligations`/`adjustments` (Phase 2) —
+`persons`/`rental_contracts`/`rental_contract_parties` (Phase 1b),
+`recurring_charges`/`monthly_obligations`/`adjustments` (Phase 2),
+`utility_meters` (Phase 5, PR 5.1), and `payments` (Phase 3, PR 3.1) —
 every business table scoped to a workspace via composite foreign keys,
 never a bare `WHERE id = $1`. The frontend (under `frontend/`) has a
 public landing page, a real login flow (email → magic-link → verify →
@@ -38,28 +39,31 @@ edit, archive) and people/rental-contract management (a person CRUD, a
 unit-occupancy detail page, a 5-step rental-contract wizard, cancel/
 terminate), recurring-charge management (a contract-level charge list,
 create/edit/end-date flows, and a currently-effective fixed/settleable
-total), and an obligation timeline plus one-off adjustments (a month
-picker/generate/breakdown, an adjustments list with an add-adjustment
-dialog, and client-side expected totals by month and as of a selected
-date) all wired in. See the root [`README.md`](../README.md) for the
-environment model, frontend stack, authentication flow, and local
-development workflow, and [`CLAUDE.md`](../CLAUDE.md) for
-repository-wide rules — this document set doesn't repeat either.
-Recurring charges have a repository, HTTP API (create/list/supersede/
-end, nested under `/rental-contracts/:contract_id` — see `CLAUDE.md`'s
-"Recurring charges" section), and a React UI. Monthly obligations have a
-repository, HTTP API (generate/list, same nesting — see `CLAUDE.md`'s
-"Monthly obligations" section), and a React UI. Adjustments have a
-repository, HTTP API (create/list, same nesting — see `CLAUDE.md`'s
-"Recurring charges"/architecture.md's "Adjustments" section), and a
-React UI. `Payment`, utility meter, settlement, and document business
-logic/tables, and public self-registration, are still to come; users are
-only ever created via the `provision_user` administrative binary. There
-is deliberately no `Tenant` entity — a person becomes a tenant only
-through a `ContractParty` linking it to a `RentalContract`, never a
-direct reference on a unit. Do not assume anything beyond what's listed
-here has been started — check the crates and `frontend/` directly rather
-than inferring from this document set.
+total), an obligation timeline plus one-off adjustments (folded into the
+Poplatky tab's "Historie změn" log), and a contract-level manual payment
+list/entry UI (the "Předpisy a platby" tab: list, net-received total,
+manual entry dialog, and reversal with a required reason) all wired in.
+See the root [`README.md`](../README.md) for the environment model,
+frontend stack, authentication flow, and local development workflow, and
+[`CLAUDE.md`](../CLAUDE.md) for repository-wide rules — this document
+set doesn't repeat either. Recurring charges have a repository, HTTP API
+(create/list/supersede/end, nested under `/rental-contracts/:contract_id`
+— see `CLAUDE.md`'s "Recurring charges" section), and a React UI.
+Monthly obligations have a repository, HTTP API (generate/list, same
+nesting — see `CLAUDE.md`'s "Monthly obligations" section), and a React
+UI. Adjustments have a repository, HTTP API (create/list, same nesting —
+see `CLAUDE.md`'s "Recurring charges"/architecture.md's "Adjustments"
+section), and a React UI. Payments have a repository, HTTP API
+(create/list/reverse, same nesting — see `CLAUDE.md`'s "Payments"
+section), and a React UI; payment *allocation* against what's actually
+owed, settlement, and document business logic/tables, and
+public self-registration, are still to come; users are only ever created
+via the `provision_user` administrative binary. There is deliberately no
+`Tenant` entity — a person becomes a tenant only through a `ContractParty`
+linking it to a `RentalContract`, never a direct reference on a unit. Do
+not assume anything beyond what's listed here has been started — check
+the crates and `frontend/` directly rather than inferring from this
+document set.
 
 ## How to use these docs
 

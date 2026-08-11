@@ -679,6 +679,104 @@ its initial implementation:
   adjustment or obligation. These land in later, focused PRs — see
   `.agents/roadmap.md`.
 
+## Payments
+
+The first Phase 3 slice (`.agents/roadmap.md`'s PR 3.1 and PR 3.2,
+combined into one PR at the requester's explicit direction rather than
+shipping the backend-only PR 3.1 first) — see `.agents/domain-overview.md`
+for the full entity model. Rules from this slice apply to all future work
+in this area, not just its initial implementation:
+
+- A payment (`domain::payment::ValidatedPayment`) is a manual record of
+  money actually received against a rental contract — amount, currency,
+  received date, method (`bank_transfer`/`cash`/`card`/`other`), an
+  optional bank reference/variable symbol, `source` (currently always
+  `manual`), and an optional note. It exists entirely outside the
+  recurring-charge/monthly-obligation/adjustment machinery: a payment is
+  never priced, prorated, or allocated against a specific obligation —
+  it only records that money arrived. Linked to a `contract_id` only,
+  the same linkage every other financial term on a tenancy uses.
+- **Mirrors the security-deposit ledger's reversal shape below, not
+  one-off adjustments' append-only-forever shape.** A payment row's
+  `kind` is either `receipt` (a positive `amountMinor`) or `reversal` (a
+  negative `amountMinor`, the exact opposite of the receipt it targets
+  via `reversesPaymentId`) — there is no increase/return/deduction/
+  correction kind the way `deposit_transactions` has, since a payment has
+  no running "held balance" invariant to protect (a payment is a plain
+  fact, not money still held pending return). `create` only ever inserts
+  a `receipt`; a mistaken one is corrected exclusively through the
+  dedicated `POST /rental-contracts/:contract_id/payments/:payment_id/
+  reverse` action (requiring a `reason`, which becomes the reversal row's
+  own `note`) — there is no `PATCH`/`DELETE` route on a payment at all.
+  Reversing an already-reversed payment, or reversing a reversal itself,
+  is rejected (`ApiError::PaymentAlreadyReversed`/
+  `ApiError::InvalidPaymentReversal`) — enforced both in
+  `db::payments::reverse` and by the database's
+  `payments_one_reversal_per_payment` partial unique index (mirroring
+  `deposit_transactions_one_reversal_per_transaction`), so it holds under
+  concurrent reversal attempts too.
+- **A cancelled contract can never receive a new payment.** Same rule as
+  recurring charges/adjustments: cancellation means the tenancy never
+  started, so it can never have received money either —
+  `db::payments::create` locks the contract row `FOR SHARE` (the same
+  pattern `recurring_charges::lock_and_check_contract` uses) and checks
+  its status before inserting. A `confirmed` or `terminated` contract can
+  still receive a new payment (e.g. one backfilled for a date before
+  termination).
+- **A payment's `currencyCode` must match its contract's** — the same
+  rule every other financial term on a tenancy already follows
+  (`domain::payment::validate_payment_currency_matches_contract`,
+  validated against the contract row locked in `create`'s own
+  transaction). The frontend never shows a currency field on
+  `CreatePaymentDialog` for the same reason `RecurringChargesSection`/the
+  adjustments dialog don't: there is no other valid choice, so it sends
+  the contract's own currency automatically.
+- **`receivedOn` cannot be in the future**
+  (`domain::payment::validate_new_payment`, checked against the real
+  clock, both server-side and via the entry dialog's own `max` date
+  attribute) — a payment records money already received, so a future
+  date would describe money that hasn't arrived yet. This is deliberately
+  different from an adjustment's `effectiveOn`, which is unbounded in
+  both directions since an adjustment can be planned ahead of time; a
+  payment cannot, since money either has or hasn't arrived.
+- **Cancelling a contract is blocked while its `payments` rows sum to a
+  non-zero net amount** (`CancelContractError::PaymentsRecorded` →
+  `ApiError::ContractHasReceivedPayments`) — the same "money actually
+  held/received must be dealt with before cancelling" rule the
+  held-deposit check below already enforces on `rental_contracts::
+  cancel`, applied to `payments` too. This is deliberately **not** the
+  "delete every row on cancel" treatment `monthly_obligations`/
+  `adjustments` get: unlike those, a payment represents real money that
+  changed hands, so it must be reversed (netting back to zero) rather
+  than silently discarded before the contract can be cancelled. A
+  contract with only a fully-reversed payment (net zero) cancels
+  normally.
+- **`source` is always `'manual'` today**, written by `db::payments::
+  create` itself rather than trusted from the request body — the create
+  endpoint's input shape (`domain::payment::NewPayment`) doesn't even
+  carry the field. There is exactly one legal value until a future
+  bank-statement-import PR (`.agents/roadmap.md`'s Phase 3, PR 3.6/3.7)
+  adds a `'bank_import'` value once staged import candidates land — do
+  not add that value, or a `PaymentSource` domain enum, ahead of that PR
+  actually needing it (this codebase's own "no speculative fields" rule).
+- The contract-level payment UI (`PaymentsSection`/`CreatePaymentDialog`,
+  wired into the "Předpisy a platby" tab — previously a planned-only
+  placeholder in `ContractDetailLayout`) shows every payment (receipts
+  and reversals alike) in one list, newest-`receivedOn`-last, with a net
+  "Celkem přijato" total computed by summing every row's own signed
+  `amountMinor` — a reversed receipt's contribution nets to zero this way
+  without a separate filtering step, the same trick
+  `DepositLedgerSection` uses for its own "held" figure. A reversed
+  receipt's row gets a "(stornováno)" badge and stays in the list
+  (history is never hidden); its reversal row shows a "Storno platby z
+  …" back-reference. Only an unreversed receipt on a non-cancelled
+  contract gets a "Stornovat" action.
+- Out of scope for this slice, do not build speculatively: allocating a
+  payment against a specific monthly obligation or period, an
+  arrears/account-balance view, and bank statement import/matching.
+  These land in later, focused PRs — see `.agents/roadmap.md`'s Phase 3,
+  PR 3.3 onward.
+
 ## Security deposits
 
 The immutable deposit ledger is the source of truth for actual money held;
@@ -872,15 +970,17 @@ implementation:
 ## Boundaries for this stage of the project
 
 - Authentication, property/rentable-unit management, people/rental
-  contracts, recurring charges, monthly obligations, and one-off
-  adjustments exist (see "Properties and units", "People and rental
-  contracts", "Recurring charges", "Monthly obligations", and "One-off
-  adjustments" above), but no `Payment`, utility meter, settlement, or
-  document data/tables yet — those land in later, focused PRs
-  (`.agents/roadmap.md`'s Phase 3 onward). There is still no public
-  self-registration; `/register` remains a presentation-only
-  placeholder, and every user is created via the `provision_user`
-  administrative binary.
+  contracts, recurring charges, monthly obligations, one-off adjustments,
+  a utility meter registry, and manual payment records exist (see
+  "Properties and units", "People and rental contracts", "Recurring
+  charges", "Monthly obligations", "One-off adjustments", "Payments", and
+  "Utility meters" above), but there is no payment *allocation* against a
+  specific obligation, no meter readings/consumption, no settlement, and
+  no document data/tables yet — those land in later, focused PRs
+  (`.agents/roadmap.md`'s Phase 3 PR 3.3 onward, Phase 5 PR 5.2 onward,
+  and Phase 7/8). There is still no public self-registration; `/register`
+  remains a presentation-only placeholder, and every user is created via
+  the `provision_user` administrative binary.
 - No staging/production deployment configuration and no Caddy
   configuration in this repository; that belongs to a separate
   infrastructure repository. This includes serving the frontend's

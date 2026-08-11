@@ -13,20 +13,26 @@ today — rather than a general-purpose multi-tenant SaaS product.
 This repository currently contains the **application runtime and local
 development foundation**, a **React frontend foundation**,
 **passwordless magic-link authentication**, **property and rentable
-unit management**, and **people and rental contracts**: a Rust workspace
-that builds and runs, a `/health` and `/ready` HTTP surface, structured
-logging, a PostgreSQL connection pool, a Taskfile-driven workflow for
-development, staging, and production configuration, a public landing
-page, a working login flow (magic-link email → verify → session), an
-authenticated `/app` shell, a wizard to create properties with their
-rentable units, and a wizard to create rental contracts linking people to
-units. There is still no payment, utility meter, settlement, or document
-data, and no public self-registration — see
+unit management**, **people and rental contracts**, **recurring charges,
+monthly obligations, and one-off adjustments**, a **security-deposit
+ledger**, a **utility meter registry** (backend only), and **manual
+payment records**: a Rust workspace that builds and runs, a `/health`
+and `/ready` HTTP surface, structured logging, a PostgreSQL connection
+pool, a Taskfile-driven workflow for development, staging, and
+production configuration, a public landing page, a working login flow
+(magic-link email → verify → session), an authenticated `/app` shell, a
+wizard to create properties with their rentable units, a wizard to
+create rental contracts linking people to units, contract-level charge/
+obligation/adjustment/deposit management, and a contract-level manual
+payment list and entry UI. There is still no payment *allocation*
+against a specific obligation, no meter readings, no settlement, no
+document data, and no public self-registration — see
 [`Authentication`](#authentication),
 [`Properties and units`](#properties-and-units), and
 [`People and rental contracts`](#people-and-rental-contracts) below for
-what exists and [`.agents/roadmap.md`](./.agents/roadmap.md) for what
-comes next.
+what exists, [`.agents/README.md`](./.agents/README.md) for the fuller
+current-state summary, and [`.agents/roadmap.md`](./.agents/roadmap.md)
+for what comes next.
 
 ## Technology stack
 
@@ -398,15 +404,17 @@ change.
 
 ### Current limitations (by design)
 
-- No payment, utility meter, settlement, or document data or UI yet —
-  only properties/rentable units and people/rental contracts (see
-  [Properties and units](#properties-and-units) and
-  [People and rental contracts](#people-and-rental-contracts)). Rent
-  prescriptions, service advances, deposits actually received/returned,
-  contract PDFs/amendments/signatures, key handover, and tenant
-  invitations/accounts are all still out of scope. The `/app` dashboard
-  still shows only neutral placeholders (e.g. "Zatím bez dat") for
-  anything beyond that, never fabricated counts.
+- No payment *allocation* against a specific obligation/period, no
+  meter readings/consumption, no settlement, and no document data or UI
+  yet — see [`.agents/README.md`](./.agents/README.md) for exactly what
+  has shipped so far ([Properties and units](#properties-and-units) and
+  [People and rental contracts](#people-and-rental-contracts) below cover
+  the first two slices in this README specifically). Rent prescriptions,
+  service advances, deposits actually received/returned, contract PDFs/
+  amendments/signatures, key handover, and tenant invitations/accounts
+  are all still out of scope. The `/app` dashboard still shows only
+  neutral placeholders (e.g. "Zatím bez dat") for anything beyond that,
+  never fabricated counts.
 - No public self-registration; `/register` remains a presentation-only
   placeholder. Every user is created via the `provision_user`
   administrative binary — see [Authentication](#authentication).

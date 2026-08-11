@@ -528,6 +528,61 @@ worth knowing when touching this code:
   adjustments" section for the current state and what a real fix needs
   (automatic generation, not just a friendlier button).
 
+## Payments
+
+The first Phase 3 slice (`.agents/roadmap.md`'s PR 3.1/3.2, combined into
+one PR) — `crates/domain/src/payment.rs`, the `payments` migration,
+`crates/db/src/payments.rs`, `crates/api/src/payments/`, and the
+`PaymentsSection`/`CreatePaymentDialog` React UI wired into the "Předpisy
+a platby" contract tab. A manual record of money received against a
+contract, entirely outside the recurring-charge/monthly-obligation/
+adjustment machinery — it records that money arrived, not what it's for
+or against. Points worth knowing when touching this code:
+
+- **Mirrors the security-deposit ledger's reversal shape, not
+  `domain::adjustment`'s append-only-forever shape.** A payment row is
+  either a `receipt` (positive `amount_minor`) or a `reversal` (negative,
+  the exact opposite of the receipt it targets via
+  `reverses_payment_id`) — there is no increase/return/deduction/
+  correction kind like `deposit_transactions` has, since a payment has no
+  running "held balance" invariant to protect; only `create` (always a
+  receipt) and a dedicated `POST .../payments/:payment_id/reverse` action
+  exist, no `PATCH`/`DELETE`. A `payments_one_reversal_per_payment`
+  partial unique index (mirroring
+  `deposit_transactions_one_reversal_per_transaction`) enforces at most
+  one reversal per receipt at the database level; reversing a reversal is
+  rejected by `db::payments::reverse` checking `kind == "receipt"` first.
+- **The same cross-cutting rules PRs 2.1-2.5 already established apply
+  unchanged**: workspace-isolated queries (`db::payments::create`/
+  `reverse` lock the parent contract row `FOR SHARE`, the same pattern
+  `recurring_charges::lock_and_check_contract` uses), a `cancelled`
+  contract rejected outright for new receipts, and a payment's
+  `currencyCode` must match its contract's.
+- **`receivedOn` cannot be in the future** (`domain::payment::
+  validate_new_payment`, checked against the real clock) — a payment
+  records money already received, so a future date would describe money
+  that hasn't arrived yet. This is a payment-specific rule; it has no
+  analog in `domain::adjustment`'s `effectiveOn` (deliberately unbounded
+  in both directions) since an adjustment can be planned ahead of time.
+- **`rental_contracts::cancel` now also rejects cancellation while the
+  contract's `payments` rows sum to a non-zero net amount**
+  (`CancelContractError::PaymentsRecorded`) — the same "money actually
+  held must be dealt with before cancelling" rule the held-deposit check
+  already enforces, not the "delete on cancel" treatment
+  `monthly_obligations`/`adjustments` get. A payment that was itself
+  fully reversed nets to zero and does not block cancellation; there is
+  no other mechanism (yet) to clear a non-zero net payment total off a
+  contract someone wants to cancel besides reversing it first.
+- **`source` is always `'manual'` today**, written by the `db` crate
+  itself rather than trusted from the request body — there is exactly
+  one legal value until the bank-statement-import PRs (roadmap Phase 3,
+  PR 3.6/3.7) add a `'bank_import'` value once staged import candidates
+  land. Do not add that value, or a `PaymentSource` domain enum, ahead of
+  that PR actually needing it.
+- **Out of scope, as planned**: allocating a payment against a specific
+  obligation/period (PR 3.3), an arrears/account-balance view (PR 3.5),
+  and bank statement import/matching (PR 3.6/3.7).
+
 ## What not to build yet
 
 - No message queue, background job runner, or cron system until a

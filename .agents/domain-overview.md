@@ -101,11 +101,20 @@ spec.
   for "expected totals by month"/"as of a date" purposes, and a currency
   that must match its contract's. *Implemented, including the repository,
   HTTP API, and React UI (`.agents/roadmap.md`'s PR 2.5).*
-- **Payment** — a record of rent (and possibly other charges) paid by a
-  tenant against a contract: amount, date, and what it covers (e.g. which
-  billing period), including whether/when a deposit was actually
-  received or returned. Needed to answer "who is current, who is behind."
-  *Not implemented.*
+- **Payment** (implemented as `Payment`) — a manual record of money
+  received against a contract: amount, currency, received date, method
+  (bank transfer, cash, card, other), an optional bank reference/variable
+  symbol, source (currently always `manual`), and an optional note. Lives
+  entirely outside the recurring-charge/monthly-obligation/adjustment
+  machinery — it records that money arrived, not what it's for. Like the
+  security-deposit ledger, a mistaken receipt is never edited or deleted:
+  it is reversed by a second row with the exact opposite amount, linked
+  back via `reverses_payment_id`. Cancelling a contract is blocked while
+  it has a non-zero net recorded amount, mirroring the held-deposit
+  cancellation guard. *Implemented, including the repository, HTTP API,
+  and React UI (`.agents/roadmap.md`'s PR 3.1/3.2). Allocating a payment
+  against what's actually owed, and whether a deposit was actually
+  received or returned, remain later, focused PRs.*
 - **Utility Meter** (implemented as `UtilityMeter`) — a physical meter
   attached to a property (a "main meter") or, optionally, one of that
   property's units (a "sub-meter") — never directly to a tenant. Has a
@@ -162,6 +171,8 @@ used to show — see "Resolved questions" below.
   application-level check.*
 - A payment should be attributable to a specific contract and period, so
   arrears can be computed (expected rent so far vs. paid so far).
+  *Implemented for "specific contract" (PR 3.1); attribution to a
+  specific period is the later payment-allocation PR (3.3).*
 - A meter reading's value should not be lower than the previous reading
   for the same meter (absent a meter replacement, which needs its own
   handling).
