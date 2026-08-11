@@ -127,7 +127,7 @@ describe("ContractTabBar", () => {
     expect(await bar.findByRole("link", { name: "Poplatky" })).toBeInTheDocument();
   });
 
-  it("renders the not-yet-built tabs as non-interactive, unrouted spans", async () => {
+  it("renders the not-yet-built Vyúčtování tab as a non-interactive, unrouted span", async () => {
     fetchSpy = mockFetchRoutesByMethod({
       ...baseAuthHandlers(),
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: { GET: () => jsonResponse(contractSummary()) },
@@ -136,9 +136,23 @@ describe("ContractTabBar", () => {
     renderApp(`/app/contracts/${CONTRACT_ID}`);
 
     const bar = await tabBar();
-    expect(bar.getByText("Předpisy a platby")).toBeInTheDocument();
-    expect(bar.queryByRole("link", { name: "Předpisy a platby" })).not.toBeInTheDocument();
     expect(bar.getByText("Vyúčtování")).toBeInTheDocument();
     expect(bar.queryByRole("link", { name: "Vyúčtování" })).not.toBeInTheDocument();
+  });
+
+  // Phase 3, PR 3.1/3.2: "Předpisy a platby" was the last of the originally
+  // planned tabs to gain a real page (manual payment records) — it now
+  // links to `ContractPaymentsTab` exactly like every other built tab.
+  it("renders Předpisy a platby as a real, routed link", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}`]: { GET: () => jsonResponse(contractSummary()) },
+    });
+
+    renderApp(`/app/contracts/${CONTRACT_ID}`);
+
+    const bar = await tabBar();
+    const paymentsTab = await bar.findByRole("link", { name: "Předpisy a platby" });
+    expect(paymentsTab).toHaveAttribute("href", `/app/contracts/${CONTRACT_ID}/predpisy-a-platby`);
   });
 });

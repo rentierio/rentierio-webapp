@@ -17,6 +17,7 @@ import { ContractDetailLayout } from "@/routes/contracts/ContractDetailLayout";
 import { ContractDocumentsTab } from "@/routes/contracts/ContractDocumentsTab";
 import { ContractHandoverTab } from "@/routes/contracts/ContractHandoverTab";
 import { ContractOverviewTab } from "@/routes/contracts/ContractOverviewTab";
+import { ContractPaymentsTab } from "@/routes/contracts/ContractPaymentsTab";
 import { ContractTenantsTab } from "@/routes/contracts/ContractTenantsTab";
 import { ContractsListPage } from "@/routes/contracts/ContractsListPage";
 import type { ContractStateFilter } from "@/routes/contracts/contractsListFilters";
@@ -323,6 +324,12 @@ const contractHandoverRoute = createRoute({
   component: ContractHandoverTab,
 });
 
+const contractPaymentsRoute = createRoute({
+  getParentRoute: () => contractDetailRoute,
+  path: "/predpisy-a-platby",
+  component: ContractPaymentsTab,
+});
+
 const routeTree = rootRoute.addChildren([
   publicLayoutRoute.addChildren([
     indexRoute,
@@ -354,6 +361,7 @@ const routeTree = rootRoute.addChildren([
       contractTenantsRoute,
       contractDocumentsRoute,
       contractHandoverRoute,
+      contractPaymentsRoute,
     ]),
   ]),
 ]);

@@ -10,7 +10,7 @@ import { groupChargesByDefinition } from "@/components/recurringCharges/chargeCa
 import { computeCurrentChargeTotals } from "@/lib/chargeTotals";
 import { todayIsoDate } from "@/lib/date";
 
-// The parent layout route for `/app/contracts/$contractId` and its six tab
+// The parent layout route for `/app/contracts/$contractId` and its seven tab
 // children — renders the breadcrumb, title row, and tab bar once, so every
 // tab shares the same page chrome via `<Outlet/>` instead of duplicating it.
 export function ContractDetailLayout() {
@@ -82,7 +82,11 @@ export function ContractDetailLayout() {
       to: "/app/contracts/$contractId/predani-a-klice",
       params: { contractId },
     },
-    { label: "Předpisy a platby", planned: true },
+    {
+      label: "Předpisy a platby",
+      to: "/app/contracts/$contractId/predpisy-a-platby",
+      params: { contractId },
+    },
     { label: "Vyúčtování", planned: true },
   ];
 
