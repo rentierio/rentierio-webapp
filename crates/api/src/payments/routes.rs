@@ -12,6 +12,8 @@
 //! second row with the exact opposite amount rather than editing or
 //! removing the original.
 
+use std::collections::HashMap;
+
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
@@ -52,6 +54,22 @@ async fn require_contract(
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PaymentAllocationResponse {
+    pub period_start: NaiveDate,
+    pub amount_minor: i64,
+}
+
+impl From<db::payment_allocations::PaymentAllocation> for PaymentAllocationResponse {
+    fn from(row: db::payment_allocations::PaymentAllocation) -> Self {
+        PaymentAllocationResponse {
+            period_start: row.period_start,
+            amount_minor: row.amount_minor,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PaymentResponse {
     pub id: Uuid,
     pub contract_id: Uuid,
@@ -64,34 +82,45 @@ pub struct PaymentResponse {
     pub source: String,
     pub note: Option<String>,
     pub reverses_payment_id: Option<Uuid>,
-    /// The calendar month this receipt confirms from the payment schedule
-    /// — `None` for an ad-hoc payment recorded outside the schedule. See
-    /// `db::payments::Payment::covers_period_start`.
-    pub covers_period_start: Option<NaiveDate>,
+    /// Which calendar-month period(s) this payment's amount has been
+    /// allocated to (Phase 3, PR 3.3) — empty for a payment not yet
+    /// allocated to anything (e.g. an ad-hoc receipt that arrived before
+    /// any period had generated obligations). See
+    /// `domain::payment_allocation`'s module doc comment.
+    pub allocations: Vec<PaymentAllocationResponse>,
     pub created_at: DateTime<Utc>,
 }
 
-impl From<db::payments::Payment> for PaymentResponse {
-    fn from(row: db::payments::Payment) -> Self {
-        PaymentResponse {
-            id: row.id,
-            contract_id: row.contract_id,
-            kind: row.kind,
-            amount_minor: row.amount_minor,
-            currency_code: row.currency_code,
-            received_on: row.received_on,
-            method: row.method.map(|value| {
-                value
-                    .parse()
-                    .expect("method is protected by the database CHECK constraint")
-            }),
-            reference: row.reference,
-            source: row.source,
-            note: row.note,
-            reverses_payment_id: row.reverses_payment_id,
-            covers_period_start: row.covers_period_start,
-            created_at: row.created_at,
-        }
+/// Builds a `PaymentResponse` from a payment row and its already-fetched
+/// allocations — not a plain `From` impl, since hydrating allocations
+/// needs its own database round trip the caller has already made (batched
+/// across a whole contract for [`list_payments`], or a single lookup for
+/// [`create_payment`]/[`reverse_payment`]).
+pub(crate) fn to_payment_response(
+    row: db::payments::Payment,
+    allocations: Vec<db::payment_allocations::PaymentAllocation>,
+) -> PaymentResponse {
+    PaymentResponse {
+        id: row.id,
+        contract_id: row.contract_id,
+        kind: row.kind,
+        amount_minor: row.amount_minor,
+        currency_code: row.currency_code,
+        received_on: row.received_on,
+        method: row.method.map(|value| {
+            value
+                .parse()
+                .expect("method is protected by the database CHECK constraint")
+        }),
+        reference: row.reference,
+        source: row.source,
+        note: row.note,
+        reverses_payment_id: row.reverses_payment_id,
+        allocations: allocations
+            .into_iter()
+            .map(PaymentAllocationResponse::from)
+            .collect(),
+        created_at: row.created_at,
     }
 }
 
@@ -116,8 +145,30 @@ pub async fn list_payments(
         .await
         .map_err(|err| map_db_error("listing payments", err))?;
 
+    // One batched query for every payment's allocations, rather than one
+    // query per row — the same reasoning `payment_schedule::
+    // list_for_workspace` already applies to its own cross-contract read.
+    let allocations =
+        db::payment_allocations::list_for_contract(&state.db_pool, contract_id, ctx.workspace_id)
+            .await
+            .map_err(|err| map_db_error("listing payment allocations", err))?;
+    let mut allocations_by_payment: HashMap<Uuid, Vec<db::payment_allocations::PaymentAllocation>> =
+        HashMap::new();
+    for allocation in allocations {
+        allocations_by_payment
+            .entry(allocation.payment_id)
+            .or_default()
+            .push(allocation);
+    }
+
     Ok(Json(PaymentListResponse {
-        payments: rows.into_iter().map(PaymentResponse::from).collect(),
+        payments: rows
+            .into_iter()
+            .map(|row| {
+                let allocations = allocations_by_payment.remove(&row.id).unwrap_or_default();
+                to_payment_response(row, allocations)
+            })
+            .collect(),
     }))
 }
 
@@ -160,8 +211,15 @@ pub async fn create_payment(
     let created = db::payments::create(&state.db_pool, contract_id, ctx.workspace_id, &validated)
         .await
         .map_err(map_create_error)?;
+    let allocations =
+        db::payment_allocations::list_for_payment(&state.db_pool, created.id, ctx.workspace_id)
+            .await
+            .map_err(|err| map_db_error("listing payment allocations", err))?;
 
-    Ok((StatusCode::CREATED, Json(PaymentResponse::from(created))))
+    Ok((
+        StatusCode::CREATED,
+        Json(to_payment_response(created, allocations)),
+    ))
 }
 
 fn map_create_error(err: db::payments::CreatePaymentError) -> ApiError {
@@ -210,8 +268,15 @@ pub async fn reverse_payment(
     .await
     .map_err(map_reverse_error)?
     .ok_or(ApiError::PaymentNotFound)?;
+    let allocations =
+        db::payment_allocations::list_for_payment(&state.db_pool, reversal.id, ctx.workspace_id)
+            .await
+            .map_err(|err| map_db_error("listing payment allocations", err))?;
 
-    Ok((StatusCode::CREATED, Json(PaymentResponse::from(reversal))))
+    Ok((
+        StatusCode::CREATED,
+        Json(to_payment_response(reversal, allocations)),
+    ))
 }
 
 fn map_reverse_error(err: db::payments::ReversePaymentError) -> ApiError {

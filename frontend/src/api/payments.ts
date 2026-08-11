@@ -4,6 +4,11 @@ import { requestJson } from "@/api/http";
 export type PaymentMethod = "bank_transfer" | "cash" | "card" | "other";
 export type PaymentKind = "receipt" | "reversal";
 
+export interface PaymentAllocation {
+  periodStart: string;
+  amountMinor: number;
+}
+
 export interface Payment {
   id: string;
   contractId: string;
@@ -16,7 +21,8 @@ export interface Payment {
   source: string;
   note: string | null;
   reversesPaymentId: string | null;
-  coversPeriodStart: string | null;
+  /** Which calendar-month period(s) this payment's amount covers (Phase 3, PR 3.3) — empty if not yet allocated to anything. */
+  allocations: PaymentAllocation[];
   createdAt: string;
 }
 

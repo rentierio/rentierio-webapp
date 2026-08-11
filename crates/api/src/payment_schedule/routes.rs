@@ -19,8 +19,9 @@
 //!
 //! `POST .../confirm` is the one-click "Přišlo dnes"/"Přišlo…" action: it
 //! creates an ordinary receipt (`domain::payment`) for the period's
-//! already-computed expected total, tagged with `coversPeriodStart` — see
-//! `db::payments::confirm_scheduled`. Reversing that receipt (the existing
+//! already-computed expected total, with one `payment_allocations` row
+//! targeting that period — see `db::payments::confirm_scheduled` and
+//! `domain::payment_allocation`. Reversing that receipt (the existing
 //! `POST /rental-contracts/:contract_id/payments/:payment_id/reverse`
 //! endpoint, unchanged) is how a mistaken confirmation is undone; there is
 //! no separate "unconfirm" action.
@@ -35,7 +36,7 @@ use uuid::Uuid;
 
 use crate::auth::context::AuthContext;
 use crate::error::{ApiError, AppJson, AppPath};
-use crate::payments::routes::PaymentResponse;
+use crate::payments::routes::{to_payment_response, PaymentResponse};
 use crate::state::AppState;
 
 fn map_db_error(context: &'static str, err: db::Error) -> ApiError {
@@ -242,8 +243,15 @@ pub async fn confirm_scheduled_payment(
     )
     .await
     .map_err(map_confirm_error)?;
+    let allocations =
+        db::payment_allocations::list_for_payment(&state.db_pool, created.id, ctx.workspace_id)
+            .await
+            .map_err(|err| map_db_error("listing payment allocations", err))?;
 
-    Ok((StatusCode::CREATED, Json(PaymentResponse::from(created))))
+    Ok((
+        StatusCode::CREATED,
+        Json(to_payment_response(created, allocations)),
+    ))
 }
 
 fn map_confirm_error(err: db::payments::ConfirmScheduledPaymentError) -> ApiError {
