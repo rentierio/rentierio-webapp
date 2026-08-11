@@ -419,6 +419,39 @@ async fn the_daily_sweep_generates_schedules_without_anyone_viewing_the_page() {
 
 #[tokio::test]
 #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn the_schedule_list_excludes_periods_outside_this_month_and_next_month() {
+    let (app, state) = test_app().await;
+    let (workspace_id, token) = provision_workspace(&state, "schedule-window").await;
+    let contract_id = create_contract_via_http(&app, &token, "Barbora").await;
+    let contract_uuid: Uuid = contract_id.parse().unwrap();
+
+    // Directly generate a long-past period the same way an old sweep run
+    // once would have — the schedule listing must never surface it, even
+    // though `db::payment_schedule::list_for_contract` itself still would.
+    let stale_period = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
+    db::monthly_obligations::generate_for_period(
+        &state.db_pool,
+        contract_uuid,
+        workspace_id,
+        stale_period,
+    )
+    .await
+    .unwrap();
+
+    let schedule = json_body(get_payment_schedule(&app, &token).await).await;
+    let entries = schedule["entries"].as_array().unwrap();
+    assert!(
+        entries
+            .iter()
+            .all(|e| e["contractId"] != contract_id || e["periodStart"] != stale_period.to_string()),
+        "a period outside this month/next month must not appear in the schedule list"
+    );
+    assert!(entries.iter().any(|e| e["contractId"] == contract_id
+        && e["periodStart"] == current_period_start().to_string()));
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
 async fn every_payment_schedule_endpoint_requires_authentication() {
     let (app, _state) = test_app().await;
     let contract_id = Uuid::new_v4();

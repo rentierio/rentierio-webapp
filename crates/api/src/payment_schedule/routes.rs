@@ -28,7 +28,7 @@
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
-use chrono::{NaiveDate, Utc};
+use chrono::{Datelike, NaiveDate, Utc};
 use domain::payment_schedule::{derive_schedule_status, ScheduleStatus};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -100,11 +100,33 @@ fn primary_tenant_name(
         .unwrap_or_else(|| "—".to_string())
 }
 
+/// The first of the calendar month `date` falls in.
+fn first_of_month(date: NaiveDate) -> NaiveDate {
+    NaiveDate::from_ymd_opt(date.year(), date.month(), 1)
+        .expect("every valid date has a first-of-its-month")
+}
+
+/// The first of the calendar month right after `period_start` (which must
+/// itself already be the first of a month) — the same pair of helpers
+/// `db::monthly_obligations` uses internally, duplicated here (rather than
+/// exposed from that module) since this is the only other place that needs
+/// to name "this month" and "next month" rather than just generate them.
+fn first_of_next_month(period_start: NaiveDate) -> NaiveDate {
+    let (year, month) = if period_start.month() == 12 {
+        (period_start.year() + 1, 1)
+    } else {
+        (period_start.year(), period_start.month() + 1)
+    };
+    NaiveDate::from_ymd_opt(year, month, 1).expect("adding one month stays in range")
+}
+
 pub async fn list_payment_schedule(
     State(state): State<AppState>,
     ctx: AuthContext,
 ) -> Result<Json<PaymentScheduleListResponse>, ApiError> {
     let today = Utc::now().date_naive();
+    let current_period = first_of_month(today);
+    let next_period = first_of_next_month(current_period);
 
     let contracts = db::rental_contracts::list_for_workspace(
         &state.db_pool,
@@ -123,7 +145,11 @@ pub async fn list_payment_schedule(
     .await
     .map_err(|err| map_db_error("listing contract parties for payment schedule", err))?;
 
-    let mut entries = Vec::new();
+    // Generation stays one call per contract — each one needs its own
+    // `FOR UPDATE` lock on that contract row (see `generate_for_period`'s
+    // doc comment), so it can't be batched into a single query. The
+    // listing that follows can be, though: one grouped join across every
+    // contract instead of one query per contract in this loop.
     for contract in &contracts {
         db::monthly_obligations::generate_current_and_next_period(
             &state.db_pool,
@@ -133,33 +159,52 @@ pub async fn list_payment_schedule(
         )
         .await
         .map_err(map_generate_error)?;
+    }
 
-        let schedule =
-            db::payment_schedule::list_for_contract(&state.db_pool, contract.id, ctx.workspace_id)
-                .await
-                .map_err(|err| map_db_error("listing payment schedule", err))?;
+    let schedule =
+        db::payment_schedule::list_for_workspace(&state.db_pool, ctx.workspace_id, &contract_ids)
+            .await
+            .map_err(|err| map_db_error("listing payment schedule", err))?;
 
-        let tenant_name = primary_tenant_name(&parties, contract.id);
-        for row in schedule {
-            let status = derive_schedule_status(
-                row.expected_amount_minor,
-                row.paid_amount_minor,
-                row.due_on,
-                today,
-            );
-            entries.push(PaymentScheduleEntryResponse {
-                contract_id: contract.id,
-                property_name: contract.property_name.clone(),
-                unit_name: contract.unit_name.clone(),
-                tenant_name: tenant_name.clone(),
-                period_start: row.period_start,
-                due_on: row.due_on,
-                expected_amount_minor: row.expected_amount_minor,
-                paid_amount_minor: row.paid_amount_minor,
-                currency_code: row.currency_code,
-                status,
-            });
-        }
+    let contracts_by_id: std::collections::HashMap<
+        Uuid,
+        &db::rental_contracts::ContractWithLocation,
+    > = contracts
+        .iter()
+        .map(|contract| (contract.id, contract))
+        .collect();
+
+    let mut entries = Vec::new();
+    // `list_for_workspace` returns every period each contract has ever had
+    // obligations generated for; the "Platby" page only ever shows "this
+    // month" and "next month" (see CLAUDE.md's "Payment schedule"
+    // section) — without this filter the list would grow by one row per
+    // contract per month, forever.
+    for row in schedule
+        .into_iter()
+        .filter(|row| row.period_start == current_period || row.period_start == next_period)
+    {
+        let Some(contract) = contracts_by_id.get(&row.contract_id) else {
+            continue;
+        };
+        let status = derive_schedule_status(
+            row.expected_amount_minor,
+            row.paid_amount_minor,
+            row.due_on,
+            today,
+        );
+        entries.push(PaymentScheduleEntryResponse {
+            contract_id: row.contract_id,
+            property_name: contract.property_name.clone(),
+            unit_name: contract.unit_name.clone(),
+            tenant_name: primary_tenant_name(&parties, row.contract_id),
+            period_start: row.period_start,
+            due_on: row.due_on,
+            expected_amount_minor: row.expected_amount_minor,
+            paid_amount_minor: row.paid_amount_minor,
+            currency_code: row.currency_code,
+            status,
+        });
     }
 
     entries.sort_by(|a, b| {

@@ -62,25 +62,59 @@ pub async fn run_scheduled_generation_once(pool: &db::PgPool) -> Result<SweepSum
     Ok(summary)
 }
 
-/// Spawns the daily sweep as a background task: runs once immediately (so
-/// a freshly deployed instance doesn't wait up to 24h for the first pass —
-/// harmless to run redundantly, since `generate_for_period` is idempotent),
-/// then every [`SWEEP_INTERVAL`] after that. Never returns; the returned
-/// `JoinHandle` is only for tests that want to await/abort it.
+/// How long to wait before respawning the sweep loop after it panics —
+/// short enough that a one-off panic barely delays the next attempt, long
+/// enough that a persistently panicking bug doesn't spin the process in a
+/// tight, log-flooding crash loop.
+const RESPAWN_BACKOFF: Duration = Duration::from_secs(5);
+
+/// Runs the sweep loop itself: once immediately (so a freshly deployed
+/// instance doesn't wait up to 24h for the first pass — harmless to run
+/// redundantly, since `generate_for_period` is idempotent), then every
+/// [`SWEEP_INTERVAL`] after that. An ordinary database error inside a
+/// single sweep is already caught and logged by
+/// [`run_scheduled_generation_once`] itself and never reaches here; this
+/// function only returns at all if something unexpected panics, which
+/// [`spawn_daily_sweep`] treats as a bug to recover from, not a reason to
+/// lose the job for the rest of the process's lifetime.
+async fn run_sweep_loop(state: AppState) {
+    loop {
+        match run_scheduled_generation_once(&state.db_pool).await {
+            Ok(summary) => tracing::info!(
+                contracts_processed = summary.contracts_processed,
+                contracts_failed = summary.contracts_failed,
+                "payment schedule sweep completed"
+            ),
+            Err(error) => {
+                tracing::error!(%error, "payment schedule sweep failed to even list contracts")
+            }
+        }
+        tokio::time::sleep(SWEEP_INTERVAL).await;
+    }
+}
+
+/// Spawns the daily sweep as a supervised background task. `run_sweep_loop`
+/// never returns under normal operation — the only way this task's
+/// `JoinHandle` ever resolves is a panic inside it, which would otherwise
+/// kill the sweep silently for good: the application would quietly degrade
+/// to "the schedule only regenerates when someone opens the Platby page",
+/// indistinguishable from working correctly. This logs the panic and
+/// respawns the loop instead of losing the job. Never returns itself; the
+/// returned `JoinHandle` is only for tests that want to await/abort it.
 pub fn spawn_daily_sweep(state: AppState) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
-            match run_scheduled_generation_once(&state.db_pool).await {
-                Ok(summary) => tracing::info!(
-                    contracts_processed = summary.contracts_processed,
-                    contracts_failed = summary.contracts_failed,
-                    "payment schedule sweep completed"
+            let handle = tokio::spawn(run_sweep_loop(state.clone()));
+            match handle.await {
+                Ok(()) => tracing::error!(
+                    "payment schedule sweep loop returned unexpectedly; respawning after backoff"
                 ),
-                Err(error) => {
-                    tracing::error!(%error, "payment schedule sweep failed to even list contracts")
-                }
+                Err(join_error) => tracing::error!(
+                    error = %join_error,
+                    "payment schedule sweep loop panicked; respawning after backoff"
+                ),
             }
-            tokio::time::sleep(SWEEP_INTERVAL).await;
+            tokio::time::sleep(RESPAWN_BACKOFF).await;
         }
     })
 }

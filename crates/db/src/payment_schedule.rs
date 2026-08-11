@@ -22,10 +22,16 @@ pub struct ScheduleEntry {
 }
 
 /// Every period this contract has a generated obligation for, oldest
-/// first — includes past periods with no confirmed payment (so the tab
-/// can show them as a permanent overdue record, never silently dropped)
-/// and any future period already generated ahead of time (see
-/// `generate_current_and_next_period`).
+/// first — every `monthly_obligations` row `generate_for_period` has ever
+/// written for this contract stays queryable here, none of it is deleted
+/// by the passage of time. The only caller today
+/// (`api::payment_schedule::list_payment_schedule`) narrows this down to
+/// just "this month" and "next month" before returning it, matching
+/// `generate_current_and_next_period`'s own generation window and
+/// `CLAUDE.md`'s "Payment schedule" section — this function itself makes
+/// no such promise, so a future caller wanting a full historical view (an
+/// arrears report, out of scope for now) can read every period without a
+/// schema change.
 pub async fn list_for_contract(
     pool: &PgPool,
     contract_id: Uuid,
@@ -53,6 +59,62 @@ pub async fn list_for_contract(
     )
     .bind(contract_id)
     .bind(workspace_id)
+    .fetch_all(pool)
+    .await
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct WorkspaceScheduleEntry {
+    pub contract_id: Uuid,
+    pub period_start: NaiveDate,
+    pub currency_code: String,
+    pub expected_amount_minor: i64,
+    pub due_on: NaiveDate,
+    pub paid_amount_minor: i64,
+}
+
+/// The same aggregation as [`list_for_contract`], batched across every
+/// contract in `contract_ids` at once — one grouped join instead of one
+/// query per contract, matching the batching
+/// `rental_contracts::list_parties_with_person_for_contracts` already does
+/// for the same caller (`api::payment_schedule::list_payment_schedule`),
+/// rather than looping `list_for_contract` per contract in the API layer.
+/// Callers that only need a single contract's schedule (tests, a future
+/// contract-level view) should keep using [`list_for_contract`]; this
+/// exists only for the cross-contract "Platby" page listing.
+pub async fn list_for_workspace(
+    pool: &PgPool,
+    workspace_id: Uuid,
+    contract_ids: &[Uuid],
+) -> Result<Vec<WorkspaceScheduleEntry>, sqlx::Error> {
+    if contract_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_as::<_, WorkspaceScheduleEntry>(
+        "WITH expected AS (
+             SELECT contract_id, period_start, currency_code,
+                    SUM(amount_minor)::BIGINT AS expected_amount_minor, MIN(due_on) AS due_on
+             FROM monthly_obligations
+             WHERE workspace_id = $1 AND contract_id = ANY($2)
+             GROUP BY contract_id, period_start, currency_code
+         ),
+         paid AS (
+             SELECT contract_id, covers_period_start, SUM(amount_minor)::BIGINT AS paid_amount_minor
+             FROM payments
+             WHERE workspace_id = $1 AND contract_id = ANY($2) AND covers_period_start IS NOT NULL
+             GROUP BY contract_id, covers_period_start
+         )
+         SELECT expected.contract_id, expected.period_start, expected.currency_code,
+                expected.expected_amount_minor, expected.due_on,
+                COALESCE(paid.paid_amount_minor, 0)::BIGINT AS paid_amount_minor
+         FROM expected
+         LEFT JOIN paid
+             ON paid.contract_id = expected.contract_id
+             AND paid.covers_period_start = expected.period_start
+         ORDER BY expected.contract_id, expected.period_start",
+    )
+    .bind(workspace_id)
+    .bind(contract_ids)
     .fetch_all(pool)
     .await
 }
@@ -196,6 +258,77 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(after[0].paid_amount_minor, 1_450_000);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn list_for_workspace_batches_every_contracts_schedule_in_one_call() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_a = create_contract(
+            &pool,
+            workspace_id,
+            NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+        )
+        .await;
+        let contract_b = create_contract(
+            &pool,
+            workspace_id,
+            NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+        )
+        .await;
+        let period = NaiveDate::from_ymd_opt(2027, 3, 1).unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_a, workspace_id, period)
+            .await
+            .unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_b, workspace_id, period)
+            .await
+            .unwrap();
+        crate::payments::confirm_scheduled(
+            &pool,
+            contract_a,
+            workspace_id,
+            period,
+            Utc::now().date_naive(),
+        )
+        .await
+        .unwrap();
+
+        let listed = list_for_workspace(&pool, workspace_id, &[contract_a, contract_b])
+            .await
+            .unwrap();
+        assert_eq!(listed.len(), 2);
+
+        let entry_a = listed.iter().find(|e| e.contract_id == contract_a).unwrap();
+        assert_eq!(entry_a.expected_amount_minor, 1_450_000);
+        assert_eq!(entry_a.paid_amount_minor, 1_450_000);
+
+        let entry_b = listed.iter().find(|e| e.contract_id == contract_b).unwrap();
+        assert_eq!(entry_b.expected_amount_minor, 1_450_000);
+        assert_eq!(entry_b.paid_amount_minor, 0);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn list_for_workspace_is_isolated_by_workspace() {
+        let pool = test_pool().await;
+        let workspace_a = create_workspace(&pool).await;
+        let workspace_b = create_workspace(&pool).await;
+        let contract_id = create_contract(
+            &pool,
+            workspace_a,
+            NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+        )
+        .await;
+        let period = NaiveDate::from_ymd_opt(2027, 3, 1).unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_a, period)
+            .await
+            .unwrap();
+
+        let listed = list_for_workspace(&pool, workspace_b, &[contract_id])
+            .await
+            .unwrap();
+        assert!(listed.is_empty());
     }
 
     #[tokio::test]

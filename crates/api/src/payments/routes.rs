@@ -64,6 +64,10 @@ pub struct PaymentResponse {
     pub source: String,
     pub note: Option<String>,
     pub reverses_payment_id: Option<Uuid>,
+    /// The calendar month this receipt confirms from the payment schedule
+    /// — `None` for an ad-hoc payment recorded outside the schedule. See
+    /// `db::payments::Payment::covers_period_start`.
+    pub covers_period_start: Option<NaiveDate>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -85,6 +89,7 @@ impl From<db::payments::Payment> for PaymentResponse {
             source: row.source,
             note: row.note,
             reverses_payment_id: row.reverses_payment_id,
+            covers_period_start: row.covers_period_start,
             created_at: row.created_at,
         }
     }
