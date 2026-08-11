@@ -13,7 +13,7 @@
 //! constrains every query on it — see `.agents/architecture.md`'s
 //! workspace-isolation rule.
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use domain::monthly_obligation::{
     generate_obligations_for_period, validate_period_start, ChargeVersionForObligation,
     ContractObligationContext,
@@ -218,6 +218,47 @@ pub async fn generate_for_period(
 
     tx.commit().await?;
     Ok(inserted)
+}
+
+/// The first of the calendar month `date` falls in.
+fn first_of_month(date: NaiveDate) -> NaiveDate {
+    NaiveDate::from_ymd_opt(date.year(), date.month(), 1)
+        .expect("every valid date has a first-of-its-month")
+}
+
+/// The first of the calendar month right after `period_start` (which must
+/// itself already be the first of a month).
+fn first_of_next_month(period_start: NaiveDate) -> NaiveDate {
+    let (year, month) = if period_start.month() == 12 {
+        (period_start.year() + 1, 1)
+    } else {
+        (period_start.year(), period_start.month() + 1)
+    };
+    NaiveDate::from_ymd_opt(year, month, 1).expect("adding one month stays in range")
+}
+
+/// Ensures this contract's payment schedule is up to date for "this month"
+/// and "next month" (relative to `today`), by (re)generating both periods'
+/// obligations — the automatic replacement for the manual "Vygenerovat"
+/// button the roadmap always intended here (see `CLAUDE.md`'s "One-off
+/// adjustments" section on why that button was removed rather than kept as
+/// the fix). Called from two places: the payment-schedule HTTP handler
+/// (so opening the tab always reflects the latest charge terms immediately,
+/// even for a contract nobody's daily-swept yet) and the background daily
+/// sweep (`api::scheduler`, so it stays fresh without anyone opening the
+/// tab at all). `generate_for_period` is idempotent and cheap to call
+/// redundantly from both, by design.
+pub async fn generate_current_and_next_period(
+    pool: &PgPool,
+    contract_id: Uuid,
+    workspace_id: Uuid,
+    today: NaiveDate,
+) -> Result<(), GenerateObligationsError> {
+    let current = first_of_month(today);
+    let next = first_of_next_month(current);
+    generate_for_period(pool, contract_id, workspace_id, current).await?;
+    generate_for_period(pool, contract_id, workspace_id, next).await?;
+    Ok(())
 }
 
 /// Every obligation ever generated for a contract, across every period —
@@ -687,6 +728,48 @@ mod tests {
             listed.len(),
             2,
             "concurrent generation must not leave duplicate rows"
+        );
+    }
+
+    #[test]
+    fn first_of_month_and_first_of_next_month_handle_year_rollover() {
+        assert_eq!(
+            first_of_month(NaiveDate::from_ymd_opt(2027, 3, 17).unwrap()),
+            NaiveDate::from_ymd_opt(2027, 3, 1).unwrap()
+        );
+        assert_eq!(
+            first_of_next_month(NaiveDate::from_ymd_opt(2027, 3, 1).unwrap()),
+            NaiveDate::from_ymd_opt(2027, 4, 1).unwrap()
+        );
+        assert_eq!(
+            first_of_next_month(NaiveDate::from_ymd_opt(2027, 12, 1).unwrap()),
+            NaiveDate::from_ymd_opt(2028, 1, 1).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn generate_current_and_next_period_covers_both_months() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+        let today = NaiveDate::from_ymd_opt(2027, 3, 17).unwrap();
+
+        generate_current_and_next_period(&pool, contract_id, workspace_id, today)
+            .await
+            .unwrap();
+
+        let listed = list_for_contract(&pool, contract_id, workspace_id)
+            .await
+            .unwrap();
+        let periods: std::collections::BTreeSet<_> =
+            listed.iter().map(|o| o.period_start).collect();
+        assert_eq!(
+            periods,
+            std::collections::BTreeSet::from([
+                NaiveDate::from_ymd_opt(2027, 3, 1).unwrap(),
+                NaiveDate::from_ymd_opt(2027, 4, 1).unwrap(),
+            ])
         );
     }
 }
