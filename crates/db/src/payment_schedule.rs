@@ -1,10 +1,11 @@
 //! Read-only aggregation of a contract's payment schedule: for each
 //! calendar month a `monthly_obligations` row exists for, the total
 //! expected amount, the earliest due date among that month's rows, and
-//! the net amount already confirmed against it via `payments.
-//! covers_period_start`. Never writes anything — generation is
-//! `monthly_obligations::generate_current_and_next_period`, confirming a
-//! period is `payments::confirm_scheduled`.
+//! the net amount already allocated to it via `payment_allocations`
+//! (Phase 3, PR 3.3 — see `domain::payment_allocation`). Never writes
+//! anything — generation is `monthly_obligations::
+//! generate_current_and_next_period`, confirming a period is `payments::
+//! confirm_scheduled`, and ad-hoc allocation is `payments::create`.
 
 use chrono::NaiveDate;
 use sqlx::FromRow;
@@ -45,16 +46,16 @@ pub async fn list_for_contract(
              WHERE contract_id = $1 AND workspace_id = $2
              GROUP BY period_start, currency_code
          ),
-         paid AS (
-             SELECT covers_period_start, SUM(amount_minor)::BIGINT AS paid_amount_minor
-             FROM payments
-             WHERE contract_id = $1 AND workspace_id = $2 AND covers_period_start IS NOT NULL
-             GROUP BY covers_period_start
+         allocated AS (
+             SELECT period_start, SUM(amount_minor)::BIGINT AS paid_amount_minor
+             FROM payment_allocations
+             WHERE contract_id = $1 AND workspace_id = $2
+             GROUP BY period_start
          )
          SELECT expected.period_start, expected.currency_code, expected.expected_amount_minor,
-                expected.due_on, COALESCE(paid.paid_amount_minor, 0)::BIGINT AS paid_amount_minor
+                expected.due_on, COALESCE(allocated.paid_amount_minor, 0)::BIGINT AS paid_amount_minor
          FROM expected
-         LEFT JOIN paid ON paid.covers_period_start = expected.period_start
+         LEFT JOIN allocated ON allocated.period_start = expected.period_start
          ORDER BY expected.period_start",
     )
     .bind(contract_id)
@@ -98,19 +99,19 @@ pub async fn list_for_workspace(
              WHERE workspace_id = $1 AND contract_id = ANY($2)
              GROUP BY contract_id, period_start, currency_code
          ),
-         paid AS (
-             SELECT contract_id, covers_period_start, SUM(amount_minor)::BIGINT AS paid_amount_minor
-             FROM payments
-             WHERE workspace_id = $1 AND contract_id = ANY($2) AND covers_period_start IS NOT NULL
-             GROUP BY contract_id, covers_period_start
+         allocated AS (
+             SELECT contract_id, period_start, SUM(amount_minor)::BIGINT AS paid_amount_minor
+             FROM payment_allocations
+             WHERE workspace_id = $1 AND contract_id = ANY($2)
+             GROUP BY contract_id, period_start
          )
          SELECT expected.contract_id, expected.period_start, expected.currency_code,
                 expected.expected_amount_minor, expected.due_on,
-                COALESCE(paid.paid_amount_minor, 0)::BIGINT AS paid_amount_minor
+                COALESCE(allocated.paid_amount_minor, 0)::BIGINT AS paid_amount_minor
          FROM expected
-         LEFT JOIN paid
-             ON paid.contract_id = expected.contract_id
-             AND paid.covers_period_start = expected.period_start
+         LEFT JOIN allocated
+             ON allocated.contract_id = expected.contract_id
+             AND allocated.period_start = expected.period_start
          ORDER BY expected.contract_id, expected.period_start",
     )
     .bind(workspace_id)
@@ -258,6 +259,49 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(after[0].paid_amount_minor, 1_450_000);
+    }
+
+    /// PR 3.3's headline change: an ad-hoc payment (not a schedule
+    /// confirmation) now also counts toward a period's paid total, once
+    /// it's auto-allocated.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn an_ad_hoc_payment_also_counts_toward_the_periods_paid_total() {
+        use domain::payment::{validate_new_payment, NewPayment, PaymentMethod};
+
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(
+            &pool,
+            workspace_id,
+            NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+        )
+        .await;
+        let period = NaiveDate::from_ymd_opt(2027, 3, 1).unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_id, period)
+            .await
+            .unwrap();
+
+        let payment = validate_new_payment(
+            NewPayment {
+                amount_minor: 1_450_000,
+                currency_code: "CZK".to_string(),
+                received_on: Utc::now().date_naive(),
+                method: PaymentMethod::Cash,
+                reference: None,
+                note: None,
+            },
+            Utc::now().date_naive(),
+        )
+        .unwrap();
+        crate::payments::create(&pool, contract_id, workspace_id, &payment)
+            .await
+            .unwrap();
+
+        let listed = list_for_contract(&pool, contract_id, workspace_id)
+            .await
+            .unwrap();
+        assert_eq!(listed[0].paid_amount_minor, 1_450_000);
     }
 
     #[tokio::test]
