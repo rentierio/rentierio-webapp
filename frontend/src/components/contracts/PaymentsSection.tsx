@@ -33,7 +33,15 @@ function actionError(error: unknown) {
   return "Platbu se nepodařilo uložit.";
 }
 
-export function PaymentsSection({ contractId, canRecord }: { contractId: string; canRecord: boolean }) {
+export function PaymentsSection({
+  contractId,
+  currencyCode,
+  canRecord,
+}: {
+  contractId: string;
+  currencyCode: string;
+  canRecord: boolean;
+}) {
   const payments = usePayments(contractId);
   const create = useCreatePayment(contractId);
   const reverseMutation = useReversePayment(contractId);
@@ -57,7 +65,6 @@ export function PaymentsSection({ contractId, canRecord }: { contractId: string;
 
   const rows = payments.data.payments;
   const reversedIds = new Set(rows.map((row) => row.reversesPaymentId).filter(Boolean));
-  const currencyCode = rows[0]?.currencyCode ?? "CZK";
   const netReceivedMinor = rows.reduce((sum, row) => sum + row.amountMinor, 0);
 
   return (
@@ -167,6 +174,7 @@ export function PaymentsSection({ contractId, canRecord }: { contractId: string;
       {entryOpen ? (
         <CreatePaymentDialog
           open
+          currencyCode={currencyCode}
           onClose={() => setEntryOpen(false)}
           isPending={create.isPending}
           errorMessage={error}

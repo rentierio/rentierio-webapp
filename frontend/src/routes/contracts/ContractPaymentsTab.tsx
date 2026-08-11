@@ -28,5 +28,11 @@ export function ContractPaymentsTab() {
 
   const contract = contractQuery.data;
 
-  return <PaymentsSection contractId={contractId} canRecord={contract.status !== "cancelled"} />;
+  return (
+    <PaymentsSection
+      contractId={contractId}
+      currencyCode={contract.currencyCode}
+      canRecord={contract.status !== "cancelled"}
+    />
+  );
 }

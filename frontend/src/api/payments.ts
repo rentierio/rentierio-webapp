@@ -16,6 +16,7 @@ export interface Payment {
   source: string;
   note: string | null;
   reversesPaymentId: string | null;
+  coversPeriodStart: string | null;
   createdAt: string;
 }
 

@@ -7,7 +7,7 @@ import { Dialog } from "@/components/ui/Dialog";
 import { SelectInput } from "@/components/ui/SelectInput";
 import { TextareaInput } from "@/components/ui/TextareaInput";
 import { TextInput } from "@/components/ui/TextInput";
-import { todayIsoDate } from "@/lib/date";
+import { utcTodayIsoDate } from "@/lib/date";
 import { parseMoneyToMinor } from "@/lib/money";
 
 const METHOD_OPTIONS: Record<PaymentMethod, string> = {
@@ -19,18 +19,24 @@ const METHOD_OPTIONS: Record<PaymentMethod, string> = {
 
 export function CreatePaymentDialog({
   open,
+  currencyCode,
   onClose,
   onSubmit,
   isPending,
   errorMessage,
 }: {
   open: boolean;
+  currencyCode: string;
   onClose: () => void;
   onSubmit: (input: CreatePaymentInput) => void;
   isPending: boolean;
   errorMessage: string | null;
 }) {
-  const today = todayIsoDate();
+  // The server validates `receivedOn` against its own UTC clock
+  // (`Utc::now().date_naive()`), not the browser's local timezone — using
+  // `todayIsoDate()` here would let a Prague user pick a date the server
+  // still considers "in the future" between midnight and ~2am local time.
+  const today = utcTodayIsoDate();
   const [amount, setAmount] = useState("");
   const [receivedOn, setReceivedOn] = useState(today);
   const [method, setMethod] = useState<PaymentMethod>("bank_transfer");
@@ -48,7 +54,7 @@ export function CreatePaymentDialog({
           if (valid && !isPending) {
             onSubmit({
               amountMinor,
-              currencyCode: "CZK",
+              currencyCode,
               receivedOn,
               method,
               reference: reference.trim() || null,
@@ -63,6 +69,7 @@ export function CreatePaymentDialog({
             value={amount}
             onChange={(event) => setAmount(event.target.value)}
             placeholder="14 500,00"
+            hint={`Měna se přebírá ze smlouvy (${currencyCode}).`}
           />
           <TextInput
             label="Datum přijetí"

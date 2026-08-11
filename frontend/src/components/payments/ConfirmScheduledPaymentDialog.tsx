@@ -4,7 +4,7 @@ import { Alert } from "@/components/ui/Alert";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
 import { TextInput } from "@/components/ui/TextInput";
-import { todayIsoDate } from "@/lib/date";
+import { utcTodayIsoDate } from "@/lib/date";
 
 export function ConfirmScheduledPaymentDialog({
   open,
@@ -19,7 +19,9 @@ export function ConfirmScheduledPaymentDialog({
   isPending: boolean;
   errorMessage: string | null;
 }) {
-  const today = todayIsoDate();
+  // The server validates `receivedOn` against its own UTC clock — see
+  // `CreatePaymentDialog`'s identical comment.
+  const today = utcTodayIsoDate();
   const [receivedOn, setReceivedOn] = useState(today);
   const valid = receivedOn !== "" && receivedOn <= today;
 

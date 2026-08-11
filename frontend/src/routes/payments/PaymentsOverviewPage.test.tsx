@@ -90,6 +90,20 @@ describe("PaymentsOverviewPage", () => {
     expect(screen.queryByRole("button", { name: "Přišlo dnes" })).not.toBeInTheDocument();
   });
 
+  it("shows how much was already received for a partially paid period", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [scheduleUrl()]: {
+        GET: () =>
+          jsonResponse({ entries: [scheduleEntry({ paidAmountMinor: 500_000 })] }),
+      },
+    });
+
+    renderApp("/app/platby");
+    await screen.findByRole("heading", { name: "Platby" });
+    expect(await screen.findByText("Přijato 5 000,00 Kč")).toBeInTheDocument();
+  });
+
   it("marks an overdue entry as overdue", async () => {
     fetchSpy = mockFetchRoutesByMethod({
       ...baseAuthHandlers(),

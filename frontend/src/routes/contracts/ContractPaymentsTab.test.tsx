@@ -130,6 +130,32 @@ describe("ContractPaymentsTab", () => {
     );
   });
 
+  it("sends the contract's own currency, not a hardcoded one, when recording a payment", async () => {
+    let capturedBody: Record<string, unknown> | undefined;
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [contractUrl()]: { GET: () => jsonResponse(contractSummary({ currencyCode: "EUR" })) },
+      [paymentsUrl()]: {
+        GET: () => jsonResponse({ payments: [] }),
+        POST: (init) => {
+          capturedBody = JSON.parse(init?.body as string) as Record<string, unknown>;
+          return jsonResponse({ id: "p1", contractId: CONTRACT_ID, kind: "receipt", ...capturedBody }, 201);
+        },
+      },
+    });
+    const user = userEvent.setup();
+    renderApp(`/app/contracts/${CONTRACT_ID}/predpisy-a-platby`);
+    await screen.findByRole("heading", { name: "Platby" });
+    await user.click(screen.getByRole("button", { name: "Zapsat platbu" }));
+    const dialog = await screen.findByRole("dialog", { name: "Zapsat přijatou platbu" });
+    expect(within(dialog).getByText("Měna se přebírá ze smlouvy (EUR).")).toBeInTheDocument();
+    await user.type(within(dialog).getByLabelText("Částka"), "500");
+    fireEvent.change(within(dialog).getByLabelText("Datum přijetí"), { target: { value: "2026-01-15" } });
+    await user.click(within(dialog).getByRole("button", { name: "Uložit platbu" }));
+
+    await waitFor(() => expect(capturedBody).toMatchObject({ currencyCode: "EUR" }));
+  });
+
   it("dismisses a valid payment entry without submitting it", async () => {
     let postCalls = 0;
     fetchSpy = mockFetchRoutesByMethod({

@@ -7,7 +7,7 @@ import {
   paymentScheduleKeys,
   type ConfirmScheduledPaymentInput,
 } from "@/api/paymentSchedule";
-import type { Payment } from "@/api/payments";
+import { paymentKeys, type Payment } from "@/api/payments";
 import { useAuth } from "@/auth/useAuth";
 
 export function usePaymentSchedule() {
@@ -28,6 +28,12 @@ export function useConfirmScheduledPayment() {
   >({
     mutationFn: ({ contractId, periodStart, receivedOn }) =>
       confirmScheduledPayment(authenticatedFetch, contractId, periodStart, { receivedOn }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: paymentScheduleKeys.list }),
+    onSuccess: (_result, { contractId }) => {
+      void queryClient.invalidateQueries({ queryKey: paymentScheduleKeys.list });
+      // A confirmation inserts an ordinary payment — the contract's own
+      // "Předpisy a platby" ledger would otherwise miss it until its own
+      // unrelated refetch happens to run.
+      void queryClient.invalidateQueries({ queryKey: paymentKeys.list(contractId) });
+    },
   });
 }

@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { PageHeading } from "@/components/ui/PageHeading";
 import { StatusBadge, type StatusTone } from "@/components/ui/StatusBadge";
-import { formatIsoDate, todayIsoDate } from "@/lib/date";
+import { formatIsoDate, utcTodayIsoDate } from "@/lib/date";
 import { formatMoney } from "@/lib/money";
 
 const STATUS_LABELS: Record<ScheduleStatus, string> = {
@@ -143,6 +143,11 @@ export function PaymentsOverviewPage() {
                     </span>
                     <span role="cell" className="whitespace-nowrap text-right text-slate-900">
                       {formatMoney(entry.expectedAmountMinor, entry.currencyCode)}
+                      {entry.paidAmountMinor > 0 && entry.paidAmountMinor < entry.expectedAmountMinor ? (
+                        <span className="block text-xs font-normal text-slate-500">
+                          Přijato {formatMoney(entry.paidAmountMinor, entry.currencyCode)}
+                        </span>
+                      ) : null}
                     </span>
                     <span role="cell">
                       <StatusBadge tone={STATUS_TONES[entry.status]}>
@@ -155,7 +160,10 @@ export function PaymentsOverviewPage() {
                           <Button
                             variant="secondary"
                             disabled={isPending}
-                            onClick={() => submit(entry, todayIsoDate(), () => {})}
+                            // The server validates `receivedOn` against its own
+                            // UTC clock, not the browser's local timezone — see
+                            // `CreatePaymentDialog`'s identical comment.
+                            onClick={() => submit(entry, utcTodayIsoDate(), () => {})}
                           >
                             Přišlo dnes
                           </Button>
