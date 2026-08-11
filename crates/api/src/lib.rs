@@ -10,6 +10,7 @@ pub mod config;
 pub mod deposits;
 pub mod error;
 pub mod monthly_obligations;
+pub mod payment_schedule;
 pub mod payments;
 pub mod people;
 pub mod properties;
@@ -17,6 +18,7 @@ pub mod rate_limit;
 pub mod recurring_charges;
 pub mod rental_contracts;
 pub mod routes;
+pub mod scheduler;
 pub mod secret;
 pub mod state;
 pub mod telemetry;
@@ -36,6 +38,7 @@ use adjustments::routes as adjustments_routes;
 use auth::routes as auth_routes;
 use deposits::routes as deposit_routes;
 use monthly_obligations::routes as monthly_obligations_routes;
+use payment_schedule::routes as payment_schedule_routes;
 use payments::routes as payments_routes;
 use people::routes as people_routes;
 use properties::routes as properties_routes;
@@ -229,6 +232,20 @@ pub fn build_router(state: AppState, auth_governor_config: Arc<AuthGovernorConfi
             post(payments_routes::reverse_payment),
         );
 
+    // Payment schedule (Phase 3, PR 3.3/3.5 pulled forward) — the
+    // workspace-wide listing is top-level (backs the "Platby" sidebar
+    // page), the confirm action is nested under its contract; see
+    // `payment_schedule`'s module doc comment.
+    let payment_schedule_router = Router::new()
+        .route(
+            "/payment-schedule",
+            get(payment_schedule_routes::list_payment_schedule),
+        )
+        .route(
+            "/rental-contracts/:contract_id/payment-schedule/:period_start/confirm",
+            post(payment_schedule_routes::confirm_scheduled_payment),
+        );
+
     // Utility meter registry (Phase 5, PR 5.1) — a meter belongs to a
     // property (main meter) or one of its units (sub-meter); see
     // `utility_meters`'s module doc comment.
@@ -263,6 +280,7 @@ pub fn build_router(state: AppState, auth_governor_config: Arc<AuthGovernorConfi
         .merge(monthly_obligations_router)
         .merge(adjustments_router)
         .merge(payments_router)
+        .merge(payment_schedule_router)
         .merge(utility_meters_router)
         .fallback(routes::not_found)
         .with_state(state)

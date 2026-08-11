@@ -190,6 +190,13 @@ pub enum ApiError {
     /// means the tenancy never started and so can never have received
     /// money either.
     ContractHasReceivedPayments,
+    /// A payment-schedule confirmation was requested against a
+    /// `(contractId, periodStart)` with no generated `monthly_obligations`
+    /// rows — there is nothing to confirm.
+    PaymentSchedulePeriodNotFound,
+    /// Confirmed payments already covering this period meet or exceed its
+    /// expected total.
+    PaymentSchedulePeriodAlreadyPaid,
 }
 
 impl ApiError {
@@ -205,7 +212,8 @@ impl ApiError {
             | ApiError::AdjustmentNotFound
             | ApiError::DepositTransactionNotFound
             | ApiError::UtilityMeterNotFound
-            | ApiError::PaymentNotFound => StatusCode::NOT_FOUND,
+            | ApiError::PaymentNotFound
+            | ApiError::PaymentSchedulePeriodNotFound => StatusCode::NOT_FOUND,
             ApiError::InvalidCredentials
             | ApiError::AuthenticationRequired
             | ApiError::SessionExpired => StatusCode::UNAUTHORIZED,
@@ -240,7 +248,8 @@ impl ApiError {
             | ApiError::UtilityMeterDuplicateSerialNumber
             | ApiError::InvalidPaymentReversal
             | ApiError::PaymentAlreadyReversed
-            | ApiError::ContractHasReceivedPayments => StatusCode::CONFLICT,
+            | ApiError::ContractHasReceivedPayments
+            | ApiError::PaymentSchedulePeriodAlreadyPaid => StatusCode::CONFLICT,
         }
     }
 
@@ -298,6 +307,8 @@ impl ApiError {
             ApiError::InvalidPaymentReversal => "invalid_payment_reversal",
             ApiError::PaymentAlreadyReversed => "payment_already_reversed",
             ApiError::ContractHasReceivedPayments => "contract_has_received_payments",
+            ApiError::PaymentSchedulePeriodNotFound => "payment_schedule_period_not_found",
+            ApiError::PaymentSchedulePeriodAlreadyPaid => "payment_schedule_period_already_paid",
         }
     }
 
@@ -400,6 +411,12 @@ impl ApiError {
             }
             ApiError::ContractHasReceivedPayments => {
                 "The contract has money recorded as received and cannot be cancelled."
+            }
+            ApiError::PaymentSchedulePeriodNotFound => {
+                "No expected payment is scheduled for this period."
+            }
+            ApiError::PaymentSchedulePeriodAlreadyPaid => {
+                "This period has already been confirmed as paid."
             }
         }
     }
@@ -572,6 +589,8 @@ mod tests {
             ApiError::InvalidPaymentReversal,
             ApiError::PaymentAlreadyReversed,
             ApiError::ContractHasReceivedPayments,
+            ApiError::PaymentSchedulePeriodNotFound,
+            ApiError::PaymentSchedulePeriodAlreadyPaid,
         ] {
             let message = err.message();
             for forbidden in ["sqlx", "SELECT", "panic", "/home", "postgres://"] {
@@ -596,6 +615,10 @@ mod tests {
             ),
             (ApiError::UtilityMeterNotFound, "utility_meter_not_found"),
             (ApiError::PaymentNotFound, "payment_not_found"),
+            (
+                ApiError::PaymentSchedulePeriodNotFound,
+                "payment_schedule_period_not_found",
+            ),
         ] {
             let response = err.into_response();
             assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -659,6 +682,10 @@ mod tests {
             (
                 ApiError::ContractHasReceivedPayments,
                 "contract_has_received_payments",
+            ),
+            (
+                ApiError::PaymentSchedulePeriodAlreadyPaid,
+                "payment_schedule_period_already_paid",
             ),
         ] {
             let response = err.into_response();
