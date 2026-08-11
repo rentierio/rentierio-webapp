@@ -2,9 +2,9 @@
 //! (see `.agents/roadmap.md`). A payment is a single fact: money was
 //! received against a rental contract, on a given date, by a given
 //! method. It exists entirely outside the recurring-charge/monthly-
-//! obligation/adjustment machinery — allocating a payment against what's
-//! actually owed is a separate, later PR (3.3); this module only records
-//! that the money arrived.
+//! obligation/adjustment machinery — this module only records that the
+//! money arrived. What it's *for* is a separate concern, `crate::
+//! payment_allocation`'s oldest-due-first algorithm (Phase 3, PR 3.3).
 //!
 //! Mistakes are never edited or deleted (the same "append-only, correct
 //! by adding a row" shape [`crate::deposit`] and [`crate::adjustment`]

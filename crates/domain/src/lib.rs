@@ -35,6 +35,7 @@ pub mod deposit;
 pub mod email;
 pub mod monthly_obligation;
 pub mod payment;
+pub mod payment_allocation;
 pub mod payment_schedule;
 pub mod person;
 pub mod property;
