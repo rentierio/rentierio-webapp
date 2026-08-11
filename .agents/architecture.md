@@ -553,9 +553,10 @@ or against. Points worth knowing when touching this code:
   one reversal per receipt at the database level; reversing a reversal is
   rejected by `db::payments::reverse` checking `kind == "receipt"` first.
 - **The same cross-cutting rules PRs 2.1-2.5 already established apply
-  unchanged**: workspace-isolated queries (`db::payments::create`/
-  `reverse` lock the parent contract row `FOR SHARE`, the same pattern
-  `recurring_charges::lock_and_check_contract` uses), a `cancelled`
+  unchanged**: workspace-isolated queries (`db::payments::reverse` locks
+  the parent contract row `FOR SHARE`, the same pattern
+  `recurring_charges::lock_and_check_contract` uses — `create` was
+  upgraded to `FOR UPDATE` by the allocation engine below), a `cancelled`
   contract rejected outright for new receipts, and a payment's
   `currencyCode` must match its contract's.
 - **`receivedOn` cannot be in the future** (`domain::payment::
@@ -579,12 +580,12 @@ or against. Points worth knowing when touching this code:
   PR 3.6/3.7) add a `'bank_import'` value once staged import candidates
   land. Do not add that value, or a `PaymentSource` domain enum, ahead of
   that PR actually needing it.
-- **Out of scope, as planned**: a full allocation engine (partial/
-  oldest-due-first automatic allocation across many payments, PR 3.3), a
-  cross-contract arrears/account-balance view (PR 3.5), and bank
-  statement import/matching (PR 3.6/3.7). The narrow case below (one
-  payment linked to one calendar month) was pulled forward ahead of
-  those, by explicit landlord request.
+- **Out of scope, as planned**: a cross-contract arrears/account-balance
+  view (PR 3.5) and bank statement import/matching (PR 3.6/3.7) remain
+  untouched. Two narrower pieces were pulled forward ahead of those, by
+  explicit landlord request: one payment linked to one calendar month
+  (below), and the oldest-due-first allocation engine itself ("Payment
+  allocation" below).
 
 ## Payment schedule
 
@@ -608,14 +609,16 @@ arrived. Points worth knowing when touching this code:
 - **Confirming records an ordinary `Payment`, nothing new.**
   `db::payments::confirm_scheduled` computes the period's expected total
   itself (never client-supplied — the confirm endpoint has no amount
-  field at all) and inserts a `receipt` tagged with
-  `coversPeriodStart`. Undoing a confirmation is the *existing*
-  `POST .../payments/:payment_id/reverse` action, completely unchanged:
-  a reversal's amount is always the exact negative of its target, and
-  `paidAmountMinor` is just `SUM(amount_minor)` over every payment
-  covering a period, so reversing a schedule-confirming receipt already
-  drops the period back to unpaid with no schedule-specific "unconfirm"
-  code at all.
+  field at all) and inserts a `receipt` with exactly one
+  `payment_allocations` row targeting that period (see "Payment
+  allocation" below for the table itself and the general, multi-period
+  case an ad-hoc receipt uses instead). Undoing a confirmation is the
+  *existing* `POST .../payments/:payment_id/reverse` action, completely
+  unchanged: a reversal's allocation amounts are always the exact
+  negative of the receipt's own, and `paidAmountMinor` is just
+  `SUM(amount_minor)` over every `payment_allocations` row for a period,
+  so reversing a schedule-confirming receipt already drops the period
+  back to unpaid with no schedule-specific "unconfirm" code at all.
 - **Status is derived fresh on every read, never stored** —
   `domain::payment_schedule::derive_schedule_status`, mirroring
   `derive_temporal_state`'s shape exactly: `paid` once
@@ -659,6 +662,66 @@ arrived. Points worth knowing when touching this code:
   contract's "Předpisy a platby" tab (`PaymentsSection`) is deliberately
   **unchanged** — still only the plain ledger and manual entry/reversal
   flow; the schedule table was never merged into it.
+
+## Payment allocation
+
+PR 3.3's own remaining scope, layered on top of the payment schedule
+above — `crates/domain/src/payment_allocation.rs`,
+`crates/db/src/payment_allocations.rs`, the `payment_allocations`
+migration, and the corresponding changes to `db::payments`/
+`crates/api/src/payments/routes.rs`. `payments.covers_period_start` (a
+single nullable column, PR 3.2.5) is gone — a payment's amount can now be
+split across more than one calendar-month period, and a period can be
+covered by more than one payment. No new UI; this stays backend-only,
+the same shape PR 3.1 had before PR 3.2 added its UI.
+
+- **`payment_allocations`** (`workspace_id`, `contract_id`, `payment_id`,
+  `period_start`, `amount_minor`) is the many-to-many link. A migration
+  backfilled every existing `covers_period_start` row into exactly one
+  allocation row before dropping that column. `amount_minor` always
+  carries the same sign as the contribution it represents — positive for
+  a receipt's allocation, negative for a reversal's — so
+  `SUM(amount_minor)` grouped by period nets out a reversed contribution
+  automatically, the same trick `payments.amount_minor` itself uses.
+- **`domain::payment_allocation::allocate_oldest_due_first`** is a pure,
+  framework-free function: given an amount and a list of periods (each
+  with its expected total and what's already allocated, ordered
+  oldest-`due_on`-first by the caller), it fills each period's remaining
+  balance before moving on, skipping an already-fully-covered period
+  entirely and stopping once the amount is exhausted.
+- **Only `db::payments::create` (the ad-hoc entry point) calls this —
+  `confirm_scheduled` never needs to.** A schedule confirmation already
+  targets one specific period for exactly its own remainder, so it can
+  never overpay it. An ad-hoc receipt has no period attached at all, so
+  `create` looks up the contract's outstanding periods
+  (`db::payment_allocations::outstanding_periods_for_contract`, ordered
+  by `due_on`) and lets the algorithm decide: a small payment only
+  partially covers the oldest period; a large one spills into the next.
+  Any amount left over once every already-generated period (bounded to
+  "this month"/"next month" by the payment schedule above) is fully
+  covered is simply never allocated — not a choice this function makes,
+  a consequence of there being nothing further to allocate to yet. It's
+  never stored separately, always derivable as a payment's `amountMinor`
+  minus the sum of its own allocations.
+- **`create` now locks the contract row `FOR UPDATE`**, upgraded from the
+  `FOR SHARE` it used before this slice — the same reasoning
+  `confirm_scheduled` already applies: two concurrent ad-hoc receipts
+  must never both read the same outstanding balance and over-allocate
+  the same period.
+- **`reverse` mirrors every allocation row onto the reversal**, negated,
+  targeting the same periods — a generalization of PR 3.2.5's single-
+  column copy, so a payment split across two periods correctly drops
+  both back to their pre-reversal balance.
+- **`PaymentResponse.allocations`** (`[{periodStart, amountMinor}]`)
+  replaces the removed `coversPeriodStart` field. `api::payments::
+  list_payments` hydrates every listed payment's allocations with one
+  batched query (`db::payment_allocations::list_for_contract`) rather
+  than one per row.
+- **Out of scope, as planned**: a manual allocation editor/reallocation
+  UI (PR 3.4), an arrears/account-balance view as of a selected date
+  (PR 3.5), and bank statement import/matching (PR 3.6/3.7). Allocation
+  stays aggregate-per-month, not per-charge-category, for the same
+  landlord-chosen reason PR 3.2.5 already established.
 
 ## What not to build yet
 

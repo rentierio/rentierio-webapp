@@ -336,18 +336,42 @@ original plan, inserted here rather than renumbering everything after it.
   schedule list, and partial/split payments against a period — those
   remain PR 3.3/3.4/3.5's own scope, still to come.
 
-### PR 3.3 — Payment allocation engine
+### PR 3.3 — Payment allocation engine (done)
 
-- Add allocation rows from payments to obligations.
-- Support oldest-due-first automatic allocation, partial allocation, and
-  unallocated overpayment.
-- Make allocation transactional and deterministic.
-- Out of scope: manual allocation editor and arrears UI.
-- **Note**: PR 3.2.5 already links one payment to one calendar month for
-  the common case (a single receipt fully covering a month's aggregate
-  total). This PR's own scope is the general case that slice explicitly
-  left out: partial allocation, multiple payments against one period, and
-  oldest-due-first allocation across periods.
+- Added `payment_allocations` (`workspace_id`, `contract_id`,
+  `payment_id`, `period_start`, `amount_minor`), replacing PR 3.2.5's
+  single-column `payments.covers_period_start` outright (backfilled by
+  migration before the column was dropped) — a payment's amount can now
+  be split across more than one calendar-month period.
+- Added `domain::payment_allocation::allocate_oldest_due_first`: given an
+  amount and a contract's outstanding periods (ordered oldest-due-date-
+  first), fills each period's remaining balance before moving to the
+  next, skipping an already-covered period, stopping once the amount
+  runs out. Pure and framework-free.
+- `db::payments::create` (the ad-hoc entry point) now calls this
+  algorithm after inserting the receipt, allocating across whatever
+  periods already have generated obligations — a small payment partially
+  covers the oldest one; a large one spills into the next.
+  `confirm_scheduled` is exempt (and stays exempt permanently, not just
+  for now): it already targets one specific period for exactly its own
+  remainder, so it can never overpay it, and writes exactly one
+  allocation row.
+- Any amount beyond what every already-generated period can absorb is
+  left unallocated — a consequence of PR 3.2.5's own generation bound
+  ("this month"/"next month" only), not a choice this PR makes; it's
+  always derivable as a payment's `amountMinor` minus the sum of its
+  allocations, never stored separately.
+- `create`'s contract lock was upgraded from `FOR SHARE` to `FOR UPDATE`
+  (matching `confirm_scheduled`'s own reasoning) so two concurrent ad-hoc
+  receipts can't both read the same outstanding balance and over-allocate
+  the same period. `reverse` mirrors every allocation row onto the
+  reversal, negated, generalizing PR 3.2.5's single-column copy.
+  `PaymentResponse.allocations` replaces the removed `coversPeriodStart`
+  field.
+- Out of scope, as planned: manual allocation editor and arrears UI —
+  see PR 3.4/3.5 below, both still untouched by this PR. No new UI of any
+  kind was added; this stays backend-only, the same shape PR 3.1 had
+  before PR 3.2 added its UI.
 
 ### PR 3.4 — Allocation review and correction UI
 
