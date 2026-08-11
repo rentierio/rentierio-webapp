@@ -33,10 +33,15 @@ pub struct Payment {
 const PAYMENT_COLUMNS: &str = "id, workspace_id, contract_id, kind, amount_minor, currency_code, \
      received_on, method, reference, source, note, reverses_payment_id, created_at";
 
-/// Locks the parent contract `FOR SHARE` before any payment write — mirrors
-/// `recurring_charges::lock_and_check_contract`'s reasoning: every payment
-/// write needs the same cancelled/currency guard against the row locked
+/// Locks the parent contract `FOR SHARE` — mirrors `recurring_charges::
+/// lock_and_check_contract`'s reasoning: a guard against the row locked
 /// inside its own transaction, not a stale read from before it started.
+/// [`reverse`] is this function's only caller today — it only needs to
+/// serialize against a concurrent contract cancellation (which checks the
+/// net received amount), so it discards the returned `(status,
+/// currency_code)` entirely. [`create`] and [`confirm_scheduled`] both
+/// need the heavier [`lock_contract_for_update`] instead, for their own
+/// read-then-decide checks.
 async fn lock_contract(
     conn: &mut sqlx::PgConnection,
     contract_id: Uuid,
@@ -53,14 +58,15 @@ async fn lock_contract(
     .await
 }
 
-/// Locks the parent contract `FOR UPDATE` — used only by
-/// [`confirm_scheduled`], where the "already paid" check reads
-/// `paid_amount_minor` and then decides whether to insert: two concurrent
-/// confirmations for the same period must never both pass that check, unlike
-/// [`create`]/[`reverse`], which only need to guard against a concurrent
-/// contract cancellation and so use the lighter `FOR SHARE` in
-/// [`lock_contract`]. Mirrors `monthly_obligations::generate_for_period`'s
-/// own reasoning for choosing `FOR UPDATE` over `FOR SHARE`.
+/// Locks the parent contract `FOR UPDATE` — used by both [`confirm_scheduled`]
+/// and [`create`], each of which reads a balance and then decides whether to
+/// insert based on it: two concurrent confirmations for the same period, or
+/// two concurrent ad-hoc receipts for the same contract, must never both pass
+/// that read-then-decide check. [`reverse`] is the one write path that stays
+/// on the lighter `FOR SHARE` in [`lock_contract`] — it only guards against a
+/// concurrent contract cancellation, never reads a balance to decide what to
+/// write. Mirrors `monthly_obligations::generate_for_period`'s own reasoning
+/// for choosing `FOR UPDATE` over `FOR SHARE`.
 async fn lock_contract_for_update(
     conn: &mut sqlx::PgConnection,
     contract_id: Uuid,
@@ -108,12 +114,17 @@ pub enum CreatePaymentError {
 /// outright, and a currency mismatch is rejected as a `Validation` error.
 /// `source` is always written as `'manual'` — this function only ever
 /// backs the manual-entry endpoint.
+///
+/// Returns the new allocation rows alongside the payment itself (each
+/// already produced by its own `INSERT ... RETURNING`), so a caller never
+/// needs a second, post-commit query just to see what this call just
+/// wrote.
 pub async fn create(
     pool: &PgPool,
     contract_id: Uuid,
     workspace_id: Uuid,
     payment: &ValidatedPayment,
-) -> Result<Payment, CreatePaymentError> {
+) -> Result<(Payment, Vec<crate::payment_allocations::PaymentAllocation>), CreatePaymentError> {
     let mut tx = pool.begin().await?;
 
     let contract = lock_contract_for_update(&mut tx, contract_id, workspace_id).await?;
@@ -155,20 +166,23 @@ pub async fn create(
         workspace_id,
     )
     .await?;
+    let mut allocations = Vec::new();
     for allocation in allocate_oldest_due_first(created.amount_minor, &periods) {
-        crate::payment_allocations::insert(
-            &mut *tx,
-            workspace_id,
-            contract_id,
-            created.id,
-            allocation.period_start,
-            allocation.amount_minor,
-        )
-        .await?;
+        allocations.push(
+            crate::payment_allocations::insert(
+                &mut *tx,
+                workspace_id,
+                contract_id,
+                created.id,
+                allocation.period_start,
+                allocation.amount_minor,
+            )
+            .await?,
+        );
     }
 
     tx.commit().await?;
-    Ok(created)
+    Ok((created, allocations))
 }
 
 /// Every payment for a contract (receipts and reversals alike), oldest
@@ -245,13 +259,20 @@ pub enum ReversePaymentError {
 /// already uses. No new "unconfirm" logic needed: a period a reversed
 /// receipt was fully or partially allocated to simply drops back to its
 /// pre-reversal outstanding balance.
+///
+/// Returns the reversal's own new allocation rows alongside it, the same
+/// reasoning [`create`]'s doc comment gives for avoiding a second,
+/// post-commit query.
 pub async fn reverse(
     pool: &PgPool,
     payment_id: Uuid,
     workspace_id: Uuid,
     contract_id: Uuid,
     reversal: &ValidatedPaymentReversal,
-) -> Result<Option<Payment>, ReversePaymentError> {
+) -> Result<
+    Option<(Payment, Vec<crate::payment_allocations::PaymentAllocation>)>,
+    ReversePaymentError,
+> {
     let mut tx = pool.begin().await?;
 
     // Locked only to serialize against a concurrent contract cancellation
@@ -306,20 +327,23 @@ pub async fn reverse(
 
     let target_allocations =
         crate::payment_allocations::list_for_payment(&mut *tx, target.id, workspace_id).await?;
+    let mut mirrored_allocations = Vec::with_capacity(target_allocations.len());
     for allocation in target_allocations {
-        crate::payment_allocations::insert(
-            &mut *tx,
-            workspace_id,
-            contract_id,
-            created.id,
-            allocation.period_start,
-            -allocation.amount_minor,
-        )
-        .await?;
+        mirrored_allocations.push(
+            crate::payment_allocations::insert(
+                &mut *tx,
+                workspace_id,
+                contract_id,
+                created.id,
+                allocation.period_start,
+                -allocation.amount_minor,
+            )
+            .await?,
+        );
     }
 
     tx.commit().await?;
-    Ok(Some(created))
+    Ok(Some((created, mirrored_allocations)))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -374,13 +398,18 @@ const SCHEDULED_PAYMENT_METHOD: &str = "bank_transfer";
 /// [`ConfirmScheduledPaymentError::AlreadyPaid`]) — both checked against
 /// rows locked/read inside this same transaction, not a stale read from
 /// before it started.
+///
+/// Returns the new allocation row alongside the payment itself, the same
+/// reasoning [`create`]'s doc comment gives for avoiding a second,
+/// post-commit query.
 pub async fn confirm_scheduled(
     pool: &PgPool,
     contract_id: Uuid,
     workspace_id: Uuid,
     period_start: NaiveDate,
     received_on: NaiveDate,
-) -> Result<Payment, ConfirmScheduledPaymentError> {
+) -> Result<(Payment, crate::payment_allocations::PaymentAllocation), ConfirmScheduledPaymentError>
+{
     if let Err(errors) =
         domain::payment::validate_received_on_not_in_future(received_on, Utc::now().date_naive())
     {
@@ -439,7 +468,7 @@ pub async fn confirm_scheduled(
     .fetch_one(&mut *tx)
     .await?;
 
-    crate::payment_allocations::insert(
+    let allocation = crate::payment_allocations::insert(
         &mut *tx,
         workspace_id,
         contract_id,
@@ -450,7 +479,7 @@ pub async fn confirm_scheduled(
     .await?;
 
     tx.commit().await?;
-    Ok(created)
+    Ok((created, allocation))
 }
 
 #[cfg(test)]
@@ -592,7 +621,7 @@ mod tests {
         let contract_id = create_contract(&pool, workspace_id).await;
 
         let payment = sample_payment(145_000, days_ago(30));
-        let created = create(&pool, contract_id, workspace_id, &payment)
+        let (created, _allocations) = create(&pool, contract_id, workspace_id, &payment)
             .await
             .unwrap();
         assert_eq!(created.contract_id, contract_id);
@@ -753,7 +782,7 @@ mod tests {
         let workspace_id = create_workspace(&pool).await;
         let contract_id = create_contract(&pool, workspace_id).await;
 
-        let created = create(
+        let (created, _allocations) = create(
             &pool,
             contract_id,
             workspace_id,
@@ -762,7 +791,7 @@ mod tests {
         .await
         .unwrap();
 
-        let reversal = reverse(
+        let (reversal, _reversal_allocations) = reverse(
             &pool,
             created.id,
             workspace_id,
@@ -795,7 +824,7 @@ mod tests {
         let workspace_id = create_workspace(&pool).await;
         let contract_id = create_contract(&pool, workspace_id).await;
 
-        let created = create(
+        let (created, _allocations) = create(
             &pool,
             contract_id,
             workspace_id,
@@ -831,7 +860,7 @@ mod tests {
         let workspace_id = create_workspace(&pool).await;
         let contract_id = create_contract(&pool, workspace_id).await;
 
-        let created = create(
+        let (created, _allocations) = create(
             &pool,
             contract_id,
             workspace_id,
@@ -839,7 +868,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let reversal = reverse(
+        let (reversal, _reversal_allocations) = reverse(
             &pool,
             created.id,
             workspace_id,
@@ -887,7 +916,7 @@ mod tests {
         let workspace_b = create_workspace(&pool).await;
         let contract_id = create_contract(&pool, workspace_a).await;
 
-        let created = create(
+        let (created, _allocations) = create(
             &pool,
             contract_id,
             workspace_a,
@@ -906,6 +935,64 @@ mod tests {
         .await
         .unwrap();
         assert!(result.is_none());
+    }
+
+    /// Reversing an overpayment (only part of it landed on a generated
+    /// period, the rest left unallocated — see
+    /// `create_leaves_an_overpayment_beyond_every_generated_period_
+    /// unallocated`) mirrors only the allocated portion, not the
+    /// reversal's own full `amountMinor` — there is nothing to mirror for
+    /// the part that was never allocated in the first place. The period
+    /// still nets back to zero once the mirrored row lands.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn reverse_mirrors_only_the_allocated_portion_of_an_overpayment() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+        let march = NaiveDate::from_ymd_opt(2027, 3, 1).unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_id, march)
+            .await
+            .unwrap();
+
+        let (created, allocations) = create(
+            &pool,
+            contract_id,
+            workspace_id,
+            &sample_payment(1_450_000 + 500_000, days_ago(1)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(allocations.len(), 1);
+        assert_eq!(allocations[0].amount_minor, 1_450_000);
+
+        let (reversal, reversal_allocations) = reverse(
+            &pool,
+            created.id,
+            workspace_id,
+            contract_id,
+            &sample_reversal("Overpayment recorded by mistake"),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(reversal.amount_minor, -(1_450_000 + 500_000));
+        assert_eq!(reversal_allocations.len(), 1);
+        assert_eq!(reversal_allocations[0].period_start, march);
+        assert_eq!(reversal_allocations[0].amount_minor, -1_450_000);
+
+        let mirrored_total: i64 = reversal_allocations.iter().map(|a| a.amount_minor).sum();
+        assert!(mirrored_total.abs() < reversal.amount_minor.abs());
+
+        let periods = crate::payment_allocations::outstanding_periods_for_contract(
+            &pool,
+            contract_id,
+            workspace_id,
+        )
+        .await
+        .unwrap();
+        let march_balance = periods.iter().find(|p| p.period_start == march).unwrap();
+        assert_eq!(march_balance.already_allocated_amount_minor, 0);
     }
 
     #[tokio::test]
@@ -932,22 +1019,17 @@ mod tests {
             .unwrap();
 
         let today = Utc::now().date_naive();
-        let confirmed = confirm_scheduled(&pool, contract_id, workspace_id, period, today)
-            .await
-            .unwrap();
+        let (confirmed, allocation) =
+            confirm_scheduled(&pool, contract_id, workspace_id, period, today)
+                .await
+                .unwrap();
         assert_eq!(confirmed.kind, "receipt");
         assert_eq!(confirmed.amount_minor, 1_450_000);
         assert_eq!(confirmed.currency_code, "CZK");
         assert_eq!(confirmed.method.as_deref(), Some("bank_transfer"));
         assert_eq!(confirmed.received_on, today);
-
-        let allocations =
-            crate::payment_allocations::list_for_payment(&pool, confirmed.id, workspace_id)
-                .await
-                .unwrap();
-        assert_eq!(allocations.len(), 1);
-        assert_eq!(allocations[0].period_start, period);
-        assert_eq!(allocations[0].amount_minor, 1_450_000);
+        assert_eq!(allocation.period_start, period);
+        assert_eq!(allocation.amount_minor, 1_450_000);
     }
 
     #[tokio::test]
@@ -1102,7 +1184,7 @@ mod tests {
         crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_id, period)
             .await
             .unwrap();
-        let confirmed = confirm_scheduled(
+        let (confirmed, _allocation) = confirm_scheduled(
             &pool,
             contract_id,
             workspace_id,
@@ -1112,7 +1194,7 @@ mod tests {
         .await
         .unwrap();
 
-        let reversal = reverse(
+        let (_reversal, reversal_allocations) = reverse(
             &pool,
             confirmed.id,
             workspace_id,
@@ -1123,10 +1205,6 @@ mod tests {
         .unwrap()
         .unwrap();
 
-        let reversal_allocations =
-            crate::payment_allocations::list_for_payment(&pool, reversal.id, workspace_id)
-                .await
-                .unwrap();
         assert_eq!(reversal_allocations.len(), 1);
         assert_eq!(reversal_allocations[0].period_start, period);
         assert_eq!(reversal_allocations[0].amount_minor, -1_450_000);
@@ -1162,7 +1240,7 @@ mod tests {
             .unwrap();
 
         // Rent is 1_450_000/month; pay for March in full plus half of April.
-        let created = create(
+        let (_created, allocations) = create(
             &pool,
             contract_id,
             workspace_id,
@@ -1171,10 +1249,6 @@ mod tests {
         .await
         .unwrap();
 
-        let allocations =
-            crate::payment_allocations::list_for_payment(&pool, created.id, workspace_id)
-                .await
-                .unwrap();
         assert_eq!(allocations.len(), 2);
         assert_eq!(allocations[0].period_start, march);
         assert_eq!(allocations[0].amount_minor, 1_450_000);
@@ -1196,7 +1270,7 @@ mod tests {
             .await
             .unwrap();
 
-        let created = create(
+        let (_created, allocations) = create(
             &pool,
             contract_id,
             workspace_id,
@@ -1205,10 +1279,6 @@ mod tests {
         .await
         .unwrap();
 
-        let allocations =
-            crate::payment_allocations::list_for_payment(&pool, created.id, workspace_id)
-                .await
-                .unwrap();
         assert_eq!(allocations.len(), 1);
         assert_eq!(allocations[0].period_start, march);
         assert_eq!(allocations[0].amount_minor, 500_000);
@@ -1228,7 +1298,7 @@ mod tests {
             .await
             .unwrap();
 
-        let created = create(
+        let (created, allocations) = create(
             &pool,
             contract_id,
             workspace_id,
@@ -1237,10 +1307,6 @@ mod tests {
         .await
         .unwrap();
 
-        let allocations =
-            crate::payment_allocations::list_for_payment(&pool, created.id, workspace_id)
-                .await
-                .unwrap();
         assert_eq!(allocations.len(), 1);
         assert_eq!(allocations[0].period_start, march);
         assert_eq!(allocations[0].amount_minor, 1_450_000);
@@ -1257,7 +1323,7 @@ mod tests {
         let workspace_id = create_workspace(&pool).await;
         let contract_id = create_contract(&pool, workspace_id).await;
 
-        let created = create(
+        let (_created, allocations) = create(
             &pool,
             contract_id,
             workspace_id,
@@ -1266,10 +1332,6 @@ mod tests {
         .await
         .unwrap();
 
-        let allocations =
-            crate::payment_allocations::list_for_payment(&pool, created.id, workspace_id)
-                .await
-                .unwrap();
         assert!(allocations.is_empty());
     }
 

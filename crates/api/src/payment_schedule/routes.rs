@@ -234,7 +234,7 @@ pub async fn confirm_scheduled_payment(
     AppPath((contract_id, period_start)): AppPath<(Uuid, NaiveDate)>,
     AppJson(body): AppJson<ConfirmScheduledPaymentRequest>,
 ) -> Result<(StatusCode, Json<PaymentResponse>), ApiError> {
-    let created = db::payments::confirm_scheduled(
+    let (created, allocation) = db::payments::confirm_scheduled(
         &state.db_pool,
         contract_id,
         ctx.workspace_id,
@@ -243,14 +243,10 @@ pub async fn confirm_scheduled_payment(
     )
     .await
     .map_err(map_confirm_error)?;
-    let allocations =
-        db::payment_allocations::list_for_payment(&state.db_pool, created.id, ctx.workspace_id)
-            .await
-            .map_err(|err| map_db_error("listing payment allocations", err))?;
 
     Ok((
         StatusCode::CREATED,
-        Json(to_payment_response(created, allocations)),
+        Json(to_payment_response(created, vec![allocation])),
     ))
 }
 

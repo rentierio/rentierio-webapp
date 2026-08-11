@@ -131,7 +131,11 @@ pub enum CreateChargeError {
 /// those rows are now wrong the same way `rental_contracts::terminate`/
 /// `update` describes for a contract-level change. Earlier periods are
 /// unaffected, since this charge cannot retroactively cover a month
-/// before its own `validFrom`.
+/// before its own `validFrom`. The same delete extends to
+/// `payment_allocations` from that month onward
+/// (`db::payment_allocations::delete_from_period_onward`) — see
+/// `rental_contracts::terminate`'s doc comment for why an allocation
+/// pointing at an about-to-be-recomputed period can't just be left as-is.
 pub async fn create(
     pool: &PgPool,
     workspace_id: Uuid,
@@ -220,6 +224,13 @@ pub async fn create(
     .bind(charge.valid_from)
     .execute(&mut *tx)
     .await?;
+    crate::payment_allocations::delete_from_period_onward(
+        &mut *tx,
+        charge.contract_id,
+        workspace_id,
+        charge.valid_from,
+    )
+    .await?;
 
     tx.commit().await?;
     Ok(created)
@@ -298,7 +309,9 @@ pub enum SupersedeChargeError {
 /// period from that month on was priced using the version being replaced
 /// and is now wrong (same reasoning as [`create`]'s doc comment). Periods
 /// before that month keep the closed version's terms unchanged, so
-/// obligations already generated for them stay correct.
+/// obligations already generated for them stay correct. The same delete
+/// extends to `payment_allocations` from that month onward, same as
+/// [`create`].
 pub async fn supersede(
     pool: &PgPool,
     id: Uuid,
@@ -417,6 +430,13 @@ pub async fn supersede(
     .bind(new_terms.valid_from)
     .execute(&mut *tx)
     .await?;
+    crate::payment_allocations::delete_from_period_onward(
+        &mut *tx,
+        contract_id,
+        workspace_id,
+        new_terms.valid_from,
+    )
+    .await?;
 
     tx.commit().await?;
     Ok(Some((previous, current)))
@@ -465,7 +485,9 @@ pub enum EndChargeError {
 /// needs re-proration to the now-shorter coverage (and possibly a new
 /// rent-fallback row for the days this charge no longer covers), and
 /// every later month no longer includes this charge at all. Same
-/// reasoning as [`create`]/[`supersede`]'s doc comments.
+/// reasoning as [`create`]/[`supersede`]'s doc comments. The same delete
+/// extends to `payment_allocations` from that month onward, same as
+/// [`create`].
 pub async fn end(
     pool: &PgPool,
     id: Uuid,
@@ -541,6 +563,13 @@ pub async fn end(
     .bind(workspace_id)
     .bind(ending_valid_to)
     .execute(&mut *tx)
+    .await?;
+    crate::payment_allocations::delete_from_period_onward(
+        &mut *tx,
+        contract_id,
+        workspace_id,
+        ending_valid_to,
+    )
     .await?;
 
     tx.commit().await?;
@@ -637,7 +666,9 @@ pub struct PlannedChargeEdit {
 /// earliest affected month onward (the smaller of the old and new
 /// `valid_from`) — same reasoning as [`create`]/[`supersede`]'s doc
 /// comments: a future period may already have had obligations generated
-/// ahead of time using the terms this edit just changed.
+/// ahead of time using the terms this edit just changed. The same delete
+/// extends to `payment_allocations` from that month onward, same as
+/// [`create`].
 pub async fn edit_planned(
     pool: &PgPool,
     id: Uuid,
@@ -878,6 +909,13 @@ pub async fn edit_planned(
     .bind(earliest_affected)
     .execute(&mut *tx)
     .await?;
+    crate::payment_allocations::delete_from_period_onward(
+        &mut *tx,
+        contract_id,
+        workspace_id,
+        earliest_affected,
+    )
+    .await?;
 
     tx.commit().await?;
     Ok(Some(updated))
@@ -908,7 +946,8 @@ pub enum DeletePlannedChargeError {
 ///
 /// Also deletes every `monthly_obligations` row for this contract from the
 /// deleted version's own `valid_from` month onward, same reasoning as
-/// [`edit_planned`].
+/// [`edit_planned`]. The same delete extends to `payment_allocations`
+/// from that month onward, same as [`create`].
 pub async fn delete_planned(
     pool: &PgPool,
     id: Uuid,
@@ -985,6 +1024,13 @@ pub async fn delete_planned(
     .bind(workspace_id)
     .bind(existing.valid_from)
     .execute(&mut *tx)
+    .await?;
+    crate::payment_allocations::delete_from_period_onward(
+        &mut *tx,
+        contract_id,
+        workspace_id,
+        existing.valid_from,
+    )
     .await?;
 
     tx.commit().await?;

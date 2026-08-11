@@ -132,7 +132,7 @@ pub async fn outstanding_periods_for_contract<'e, E: sqlx::PgExecutor<'e>>(
                 COALESCE(allocated.allocated_amount_minor, 0)::BIGINT AS already_allocated_amount_minor
          FROM expected
          LEFT JOIN allocated ON allocated.period_start = expected.period_start
-         ORDER BY expected.due_on",
+         ORDER BY expected.due_on, expected.period_start",
     )
     .bind(contract_id)
     .bind(workspace_id)
@@ -149,14 +149,96 @@ pub async fn outstanding_periods_for_contract<'e, E: sqlx::PgExecutor<'e>>(
         .collect())
 }
 
+/// Deletes every allocation row for `contract_id` from `from_date`'s own
+/// calendar month onward — called wherever a `monthly_obligations` row is
+/// invalidated for the same reason (a recurring charge's create/
+/// supersede/end/edit/delete, or contract termination — see each of
+/// those functions' own doc comments in `recurring_charges`/
+/// `rental_contracts`), using the exact same `date_trunc('month', ...)`
+/// boundary those callers already pass to their own `monthly_obligations`
+/// delete. Without this, a payment that already allocated against a
+/// period whose expected total just changed would stay silently
+/// over-counted (if the total shrank, e.g. a terminated contract's
+/// prorated final month) with no way to reallocate the excess until a
+/// future PR builds manual reallocation (`.agents/roadmap.md`'s PR 3.4) —
+/// deleting the stale allocation instead makes that excess visible again
+/// as the payment's own unallocated remainder (`amountMinor` minus the
+/// sum of what's left), never lost, just no longer misattributed to a
+/// period that no longer owes it. Generic over `PgExecutor` so every
+/// caller can run this inside the same transaction as its own
+/// `monthly_obligations` delete.
+pub async fn delete_from_period_onward<'e, E: sqlx::PgExecutor<'e>>(
+    executor: E,
+    contract_id: Uuid,
+    workspace_id: Uuid,
+    from_date: NaiveDate,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "DELETE FROM payment_allocations
+         WHERE contract_id = $1 AND workspace_id = $2
+           AND period_start >= date_trunc('month', $3::date)::date",
+    )
+    .bind(contract_id)
+    .bind(workspace_id)
+    .bind(from_date)
+    .execute(executor)
+    .await?;
+    Ok(())
+}
+
+/// Deletes every allocation row for `contract_id`, regardless of period —
+/// used only by `rental_contracts::cancel`, which clears every
+/// `monthly_obligations` row for the contract unconditionally (a
+/// cancelled tenancy never started, so it can never have owed anything
+/// against any period). `cancel` already requires the contract's net
+/// received payments to be zero before reaching this point, so any
+/// allocation rows still present here already sum to zero per period —
+/// this only removes now-pointless bookkeeping, not live balances.
+pub async fn delete_all_for_contract<'e, E: sqlx::PgExecutor<'e>>(
+    executor: E,
+    contract_id: Uuid,
+    workspace_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM payment_allocations WHERE contract_id = $1 AND workspace_id = $2")
+        .bind(contract_id)
+        .bind(workspace_id)
+        .execute(executor)
+        .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_support::test_pool;
+    use domain::payment::{validate_new_payment, NewPayment, PaymentMethod, ValidatedPayment};
     use domain::person::{validate_new_person, NewPerson};
     use domain::property::{validate_new_property, NewProperty};
     use domain::rental_contract::{validate_new_rental_contract, NewRentalContract};
     use domain::unit::{validate_new_unit, NewUnit};
+
+    fn sample_payment(amount_minor: i64, received_on: NaiveDate) -> ValidatedPayment {
+        validate_new_payment(
+            NewPayment {
+                amount_minor,
+                currency_code: "CZK".to_string(),
+                received_on,
+                method: PaymentMethod::BankTransfer,
+                reference: None,
+                note: None,
+            },
+            Utc::now().date_naive(),
+        )
+        .unwrap()
+    }
+
+    /// A `received_on` a payment test can safely use: `received_on` must
+    /// never be in the future relative to the *real* clock
+    /// (`domain::payment::validate_new_payment`), the same helper
+    /// `db::payments`' own tests use.
+    fn days_ago(days: i64) -> NaiveDate {
+        Utc::now().date_naive() - chrono::Duration::days(days)
+    }
 
     async fn create_workspace(pool: &PgPool) -> Uuid {
         crate::workspaces::create(pool, &format!("Ws {}", Uuid::new_v4()))
@@ -273,5 +355,66 @@ mod tests {
             .await
             .unwrap();
         assert!(periods.is_empty());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn list_for_payment_is_isolated_by_workspace() {
+        let pool = test_pool().await;
+        let workspace_a = create_workspace(&pool).await;
+        let workspace_b = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_a).await;
+        let march = NaiveDate::from_ymd_opt(2027, 3, 1).unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_a, march)
+            .await
+            .unwrap();
+
+        let payment = sample_payment(1_450_000, days_ago(30));
+        let (created, allocations) =
+            crate::payments::create(&pool, contract_id, workspace_a, &payment)
+                .await
+                .unwrap();
+        assert_eq!(allocations.len(), 1);
+
+        let from_own_workspace = list_for_payment(&pool, created.id, workspace_a)
+            .await
+            .unwrap();
+        assert_eq!(from_own_workspace.len(), 1);
+        assert_eq!(from_own_workspace[0].period_start, march);
+
+        let from_other_workspace = list_for_payment(&pool, created.id, workspace_b)
+            .await
+            .unwrap();
+        assert!(from_other_workspace.is_empty());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn list_for_contract_is_isolated_by_workspace() {
+        let pool = test_pool().await;
+        let workspace_a = create_workspace(&pool).await;
+        let workspace_b = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_a).await;
+        let march = NaiveDate::from_ymd_opt(2027, 3, 1).unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_a, march)
+            .await
+            .unwrap();
+
+        let payment = sample_payment(1_450_000, days_ago(30));
+        let (_created, allocations) =
+            crate::payments::create(&pool, contract_id, workspace_a, &payment)
+                .await
+                .unwrap();
+        assert_eq!(allocations.len(), 1);
+
+        let from_own_workspace = list_for_contract(&pool, contract_id, workspace_a)
+            .await
+            .unwrap();
+        assert_eq!(from_own_workspace.len(), 1);
+
+        let from_other_workspace = list_for_contract(&pool, contract_id, workspace_b)
+            .await
+            .unwrap();
+        assert!(from_other_workspace.is_empty());
     }
 }

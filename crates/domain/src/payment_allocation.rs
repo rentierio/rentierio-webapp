@@ -142,6 +142,35 @@ mod tests {
     }
 
     #[test]
+    fn a_large_overpayment_spills_across_three_periods_and_leaves_a_remainder() {
+        let periods = [
+            balance(date(2027, 3, 1), 1_000, 0),
+            balance(date(2027, 4, 1), 1_000, 0),
+            balance(date(2027, 5, 1), 1_000, 0),
+        ];
+        let allocations = allocate_oldest_due_first(2_800, &periods);
+        assert_eq!(
+            allocations,
+            vec![
+                Allocation {
+                    period_start: date(2027, 3, 1),
+                    amount_minor: 1_000
+                },
+                Allocation {
+                    period_start: date(2027, 4, 1),
+                    amount_minor: 1_000
+                },
+                Allocation {
+                    period_start: date(2027, 5, 1),
+                    amount_minor: 800
+                },
+            ]
+        );
+        let allocated_total: i64 = allocations.iter().map(|a| a.amount_minor).sum();
+        assert_eq!(allocated_total, 2_800);
+    }
+
+    #[test]
     fn a_period_already_fully_covered_is_skipped_entirely() {
         let periods = [
             balance(date(2027, 3, 1), 1_000, 1_000),

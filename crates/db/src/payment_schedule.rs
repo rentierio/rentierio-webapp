@@ -390,7 +390,7 @@ mod tests {
         crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_id, period)
             .await
             .unwrap();
-        let confirmed = crate::payments::confirm_scheduled(
+        let (confirmed, _allocation) = crate::payments::confirm_scheduled(
             &pool,
             contract_id,
             workspace_id,

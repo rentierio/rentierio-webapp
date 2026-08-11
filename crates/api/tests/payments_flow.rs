@@ -685,6 +685,75 @@ async fn reversing_an_ad_hoc_payment_mirrors_every_allocation() {
     }
 }
 
+/// `list_payments` batches every payment's allocations in one query (see
+/// `api::payments::routes::list_payments`'s doc comment) and re-groups
+/// them by `paymentId` in Rust — the only way a bug there could hide is by
+/// mapping one payment's allocation onto a *different* payment in the same
+/// response. With two payments on the same contract that each land on a
+/// different period (the first fully covers "this month", so the second
+/// spills onto "next month"), a swapped mapping would put the wrong period
+/// on the wrong payment; asserting each by its own id catches that.
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn list_payments_maps_allocations_to_the_correct_payment_among_several() {
+    let (app, state) = test_app().await;
+    let (_workspace, token) = provision_workspace(&state, "payments-map-allocations").await;
+    let contract_id = create_contract_via_http_starting(&app, &token, &days_ago(365)).await;
+    get_payment_schedule(&app, &token).await;
+
+    let first = json_body(
+        create_payment(
+            &app,
+            &token,
+            &contract_id,
+            sample_payment_payload(1_450_000, &days_ago(2)),
+        )
+        .await,
+    )
+    .await;
+    let first_id = first["id"].as_str().unwrap().to_string();
+
+    let second = json_body(
+        create_payment(
+            &app,
+            &token,
+            &contract_id,
+            sample_payment_payload(1_450_000, &days_ago(1)),
+        )
+        .await,
+    )
+    .await;
+    let second_id = second["id"].as_str().unwrap().to_string();
+
+    let listed = json_body(list_payments(&app, &token, &contract_id).await).await;
+    let payments = listed["payments"].as_array().unwrap();
+    assert_eq!(payments.len(), 2);
+
+    let first_listed = payments
+        .iter()
+        .find(|p| p["id"] == first_id)
+        .expect("first payment present in listing");
+    let first_allocations = first_listed["allocations"].as_array().unwrap();
+    assert_eq!(first_allocations.len(), 1);
+    assert_eq!(
+        first_allocations[0]["periodStart"],
+        current_period_start().to_string()
+    );
+    assert_eq!(first_allocations[0]["amountMinor"], 1_450_000);
+
+    let second_listed = payments
+        .iter()
+        .find(|p| p["id"] == second_id)
+        .expect("second payment present in listing");
+    let second_allocations = second_listed["allocations"].as_array().unwrap();
+    assert_eq!(second_allocations.len(), 1);
+    assert_eq!(
+        second_allocations[0]["periodStart"],
+        next_period_start().to_string()
+    );
+    assert_eq!(second_allocations[0]["amountMinor"], 1_450_000);
+}
+
 #[tokio::test]
 #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
 async fn reverse_rejects_a_blank_reason() {

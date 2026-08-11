@@ -718,11 +718,12 @@ in this area, not just its initial implementation:
 - **A cancelled contract can never receive a new payment.** Same rule as
   recurring charges/adjustments: cancellation means the tenancy never
   started, so it can never have received money either —
-  `db::payments::create` locks the contract row `FOR SHARE` (the same
-  pattern `recurring_charges::lock_and_check_contract` uses) and checks
-  its status before inserting. A `confirmed` or `terminated` contract can
-  still receive a new payment (e.g. one backfilled for a date before
-  termination).
+  `db::payments::create` locks the contract row (the same pattern
+  `recurring_charges::lock_and_check_contract` uses — `FOR UPDATE` since
+  PR 3.3's allocation engine, see "Payment allocation" below for why)
+  and checks its status before inserting. A `confirmed` or `terminated`
+  contract can still receive a new payment (e.g. one backfilled for a
+  date before termination).
 - **A payment's `currencyCode` must match its contract's** — the same
   rule every other financial term on a tenancy already follows
   (`domain::payment::validate_payment_currency_matches_contract`,
@@ -820,10 +821,12 @@ the implementation; the rules that matter for future work in this area:
   never stored. Confirming an already-paid period again is rejected
   (`ApiError::PaymentSchedulePeriodAlreadyPaid`) rather than silently
   double-recording it — `confirm_scheduled` locks the contract row `FOR
-  UPDATE`, not the lighter `FOR SHARE` `create`/`reverse` use, precisely
-  so two concurrent confirmations for the same period can't both pass
-  this check at once, the same reasoning `generate_for_period` already
-  documents for its own lock choice.
+  UPDATE`, not the lighter `FOR SHARE` `reverse` uses, precisely so two
+  concurrent confirmations for the same period can't both pass this check
+  at once, the same reasoning `generate_for_period` already documents for
+  its own lock choice (`create` was upgraded to the same `FOR UPDATE` by
+  PR 3.3's allocation engine, for an analogous reason — see "Payment
+  allocation" below).
 - **Nothing generates a schedule entry retroactively for old periods.**
   Only "this month" and "next month" (relative to the real clock) are
   (re)generated, both by a background daily sweep (`api::scheduler`) and

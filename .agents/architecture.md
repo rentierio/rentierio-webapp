@@ -626,8 +626,9 @@ arrived. Points worth knowing when touching this code:
   has passed without that, otherwise `upcoming`. Two concurrent
   confirmations for the same period can't both pass this check at once:
   `confirm_scheduled` locks the contract row `FOR UPDATE`, unlike
-  `create`/`reverse`'s lighter `FOR SHARE`, for the same reason
-  `generate_for_period` chose `FOR UPDATE` over `FOR SHARE`.
+  `reverse`'s lighter `FOR SHARE`, for the same reason `generate_for_period`
+  chose `FOR UPDATE` over `FOR SHARE` (`create` was upgraded to the same
+  `FOR UPDATE` by the allocation engine below, for an analogous reason).
 - **Generation is bounded to "this month" and "next month" relative to
   the real clock**, triggered two ways: a background daily sweep
   (`scheduler::spawn_daily_sweep`/`run_scheduled_generation_once`, the

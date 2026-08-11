@@ -125,7 +125,10 @@ describe("PaymentsOverviewPage", () => {
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/payment-schedule/2026-08-01/confirm`]: {
         POST: (init) => {
           capturedBody = JSON.parse(init?.body as string) as Record<string, unknown>;
-          return jsonResponse({ id: "p1", contractId: CONTRACT_ID, kind: "receipt", ...capturedBody }, 201);
+          return jsonResponse(
+            { id: "p1", contractId: CONTRACT_ID, kind: "receipt", allocations: [], ...capturedBody },
+            201,
+          );
         },
       },
     });
@@ -146,7 +149,10 @@ describe("PaymentsOverviewPage", () => {
       [`${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/payment-schedule/2026-08-01/confirm`]: {
         POST: (init) => {
           capturedBody = JSON.parse(init?.body as string) as Record<string, unknown>;
-          return jsonResponse({ id: "p1", contractId: CONTRACT_ID, kind: "receipt", ...capturedBody }, 201);
+          return jsonResponse(
+            { id: "p1", contractId: CONTRACT_ID, kind: "receipt", allocations: [], ...capturedBody },
+            201,
+          );
         },
       },
     });

@@ -1018,6 +1018,11 @@ pub enum CancelContractError {
 /// contract would survive its cancellation: `generate_for_period` already
 /// refuses to touch a cancelled contract (so a later call can never clear
 /// them), and the list endpoint would keep exposing them as billable.
+/// Also deletes every `payment_allocations` row for this contract
+/// (`db::payment_allocations::delete_all_for_contract`) — already
+/// guaranteed to net to zero per period by the `PaymentsRecorded` check
+/// above, so this only clears now-pointless bookkeeping pointing at
+/// obligations that no longer exist, not a live balance.
 ///
 /// Also clears all three pending-change slots (`endsOn`/`paymentDueDay`/
 /// `monthlyRentAmountMinor`) in the same update. Proposing or cancelling a
@@ -1088,6 +1093,7 @@ pub async fn cancel(
         .bind(workspace_id)
         .execute(&mut *tx)
         .await?;
+    crate::payment_allocations::delete_all_for_contract(&mut *tx, id, workspace_id).await?;
 
     // An adjustment's `effectiveOn` only has a lower bound (the contract's
     // own `startsOn`, see `domain::adjustment`'s module doc comment), so
@@ -1137,6 +1143,14 @@ pub enum TerminateContractError {
 /// termination and are left untouched. This mirrors why `cancel` clears
 /// a contract's obligations outright: on-demand generation has no way to
 /// refresh a row on its own once the terms it was computed from change.
+/// The same delete extends to `payment_allocations` from that month
+/// onward too (`db::payment_allocations::delete_from_period_onward`) — if
+/// the termination month's proration shrinks its expected total below
+/// what a payment already allocated to it, that excess would otherwise
+/// stay permanently over-counted against a period that no longer owes it,
+/// with no way to reallocate it until a future PR builds manual
+/// reallocation. Deleting the stale allocation instead surfaces that
+/// excess again as the payment's own unallocated remainder.
 ///
 /// Also clears all three pending-change slots in the same update — see
 /// [`cancel`]'s doc comment for why: only a `confirmed` contract can ever
@@ -1195,6 +1209,13 @@ pub async fn terminate(
     .bind(workspace_id)
     .bind(terminated_on)
     .execute(&mut *tx)
+    .await?;
+    crate::payment_allocations::delete_from_period_onward(
+        &mut *tx,
+        id,
+        workspace_id,
+        terminated_on,
+    )
     .await?;
 
     tx.commit().await?;
@@ -2077,6 +2098,88 @@ mod tests {
         .unwrap();
         assert_eq!(regenerated.len(), 1);
         assert!(regenerated[0].is_prorated);
+    }
+
+    /// The exact scenario a stale allocation would strand money in: a
+    /// payment fully allocates June's un-prorated total, then the
+    /// contract is terminated mid-June, shrinking June's expected total
+    /// well below what's already allocated to it. Without also deleting
+    /// `payment_allocations` alongside `monthly_obligations`, that excess
+    /// would stay permanently locked against a period that no longer owes
+    /// it — this test proves it's cleared instead, leaving the money
+    /// visible again as the payment's own unallocated remainder.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn terminate_clears_stranded_payment_allocations_from_the_termination_month_onward() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let unit_id = create_unit(&pool, workspace_id).await;
+        let contract = sample_contract(unit_id, NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(), None);
+        let (created, _) =
+            create_with_parties(&pool, workspace_id, &contract, &one_new_tenant_party())
+                .await
+                .unwrap();
+        let june = NaiveDate::from_ymd_opt(2027, 6, 1).unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, created.id, workspace_id, june)
+            .await
+            .unwrap();
+
+        let payment = domain::payment::validate_new_payment(
+            domain::payment::NewPayment {
+                amount_minor: 1_450_000,
+                currency_code: "CZK".to_string(),
+                received_on: NaiveDate::from_ymd_opt(2027, 6, 1).unwrap(),
+                method: domain::payment::PaymentMethod::BankTransfer,
+                reference: None,
+                note: None,
+            },
+            NaiveDate::from_ymd_opt(2027, 6, 1).unwrap(),
+        )
+        .unwrap();
+        let (recorded, allocations_before) =
+            crate::payments::create(&pool, created.id, workspace_id, &payment)
+                .await
+                .unwrap();
+        assert_eq!(allocations_before.len(), 1);
+        assert_eq!(allocations_before[0].amount_minor, 1_450_000);
+
+        terminate(
+            &pool,
+            created.id,
+            workspace_id,
+            NaiveDate::from_ymd_opt(2027, 6, 10).unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let allocations_after =
+            crate::payment_allocations::list_for_payment(&pool, recorded.id, workspace_id)
+                .await
+                .unwrap();
+        assert!(
+            allocations_after.is_empty(),
+            "the stale June allocation must be cleared alongside its obligation"
+        );
+
+        crate::monthly_obligations::generate_for_period(&pool, created.id, workspace_id, june)
+            .await
+            .unwrap();
+        let periods = crate::payment_allocations::outstanding_periods_for_contract(
+            &pool,
+            created.id,
+            workspace_id,
+        )
+        .await
+        .unwrap();
+        let june_balance = periods.iter().find(|p| p.period_start == june).unwrap();
+        assert!(
+            june_balance.expected_amount_minor < 1_450_000,
+            "June's prorated total must be less than the full month it was terminated mid-way through"
+        );
+        assert_eq!(
+            june_balance.already_allocated_amount_minor, 0,
+            "the cleared allocation must not still count toward the reprorated period"
+        );
     }
 
     /// See `cancel_clears_pending_changes`'s doc comment for why this

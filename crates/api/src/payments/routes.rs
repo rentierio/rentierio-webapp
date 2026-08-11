@@ -208,13 +208,10 @@ pub async fn create_payment(
     )
     .map_err(ApiError::ValidationFailed)?;
 
-    let created = db::payments::create(&state.db_pool, contract_id, ctx.workspace_id, &validated)
-        .await
-        .map_err(map_create_error)?;
-    let allocations =
-        db::payment_allocations::list_for_payment(&state.db_pool, created.id, ctx.workspace_id)
+    let (created, allocations) =
+        db::payments::create(&state.db_pool, contract_id, ctx.workspace_id, &validated)
             .await
-            .map_err(|err| map_db_error("listing payment allocations", err))?;
+            .map_err(map_create_error)?;
 
     Ok((
         StatusCode::CREATED,
@@ -258,7 +255,7 @@ pub async fn reverse_payment(
     })
     .map_err(ApiError::ValidationFailed)?;
 
-    let reversal = db::payments::reverse(
+    let (reversal, allocations) = db::payments::reverse(
         &state.db_pool,
         payment_id,
         ctx.workspace_id,
@@ -268,10 +265,6 @@ pub async fn reverse_payment(
     .await
     .map_err(map_reverse_error)?
     .ok_or(ApiError::PaymentNotFound)?;
-    let allocations =
-        db::payment_allocations::list_for_payment(&state.db_pool, reversal.id, ctx.workspace_id)
-            .await
-            .map_err(|err| map_db_error("listing payment allocations", err))?;
 
     Ok((
         StatusCode::CREATED,
