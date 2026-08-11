@@ -17,6 +17,9 @@
 //! relates to a contract's own stored rent field.
 //! [`utility_meter`] (Phase 5, PR 5.1) is a physical meter attached to a
 //! property or one of its units — never to a tenant, same as [`unit`](mod@unit).
+//! [`payment`] (Phase 3, PR 3.1) is a manual record of money received
+//! against a rental contract, outside the recurring-charge/monthly-
+//! obligation/adjustment machinery entirely.
 //! The [`crypto`], [`email`], [`user`], and [`workspace`] modules hold the
 //! authentication and workspace-boundary vocabulary shared between `db` and
 //! `api`. No I/O, no `sqlx`, no `axum` anywhere in this crate — that's what
@@ -27,6 +30,7 @@ pub mod crypto;
 pub mod deposit;
 pub mod email;
 pub mod monthly_obligation;
+pub mod payment;
 pub mod person;
 pub mod property;
 pub mod recurring_charge;
