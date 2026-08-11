@@ -58,6 +58,30 @@ async fn lock_contract(
     .await
 }
 
+/// Locks the parent contract `FOR UPDATE` — used only by
+/// [`confirm_scheduled`], where the "already paid" check reads
+/// `paid_amount_minor` and then decides whether to insert: two concurrent
+/// confirmations for the same period must never both pass that check, unlike
+/// [`create`]/[`reverse`], which only need to guard against a concurrent
+/// contract cancellation and so use the lighter `FOR SHARE` in
+/// [`lock_contract`]. Mirrors `monthly_obligations::generate_for_period`'s
+/// own reasoning for choosing `FOR UPDATE` over `FOR SHARE`.
+async fn lock_contract_for_update(
+    conn: &mut sqlx::PgConnection,
+    contract_id: Uuid,
+    workspace_id: Uuid,
+) -> Result<Option<(String, String)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT status, currency_code FROM rental_contracts
+         WHERE id = $1 AND workspace_id = $2
+         FOR UPDATE",
+    )
+    .bind(contract_id)
+    .bind(workspace_id)
+    .fetch_optional(conn)
+    .await
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum CreatePaymentError {
     #[error("contract not found in workspace")]
@@ -153,9 +177,12 @@ pub async fn list_for_contract(
 /// cancelling a contract that still has unaccounted-for money recorded
 /// against it, the same "money actually received/held must be dealt with
 /// before cancelling" rule `deposit_transactions`'s held-balance check
-/// already enforces.
-pub async fn net_received_amount_minor(
-    pool: &PgPool,
+/// already enforces. Generic over `PgExecutor` (mirroring
+/// `unit_has_current_or_future_contract`'s reasoning) so `cancel` can run
+/// this inside its own transaction, against the contract row it already
+/// locked, instead of a second, separate connection.
+pub async fn net_received_amount_minor<'e, E: sqlx::PgExecutor<'e>>(
+    executor: E,
     contract_id: Uuid,
     workspace_id: Uuid,
 ) -> Result<i64, sqlx::Error> {
@@ -165,7 +192,7 @@ pub async fn net_received_amount_minor(
     )
     .bind(contract_id)
     .bind(workspace_id)
-    .fetch_one(pool)
+    .fetch_one(executor)
     .await
 }
 
@@ -290,12 +317,16 @@ pub enum ConfirmScheduledPaymentError {
 const SCHEDULED_PAYMENT_METHOD: &str = "bank_transfer";
 
 /// Confirms a payment-schedule period as received: locks the contract row
-/// `FOR SHARE`, computes the period's expected total directly from
-/// `monthly_obligations` (never trusted from the caller — the amount is
-/// never user-typed for a schedule confirmation, unlike the ad-hoc
-/// [`create`] entry point), and inserts a receipt for exactly that amount
-/// with `covers_period_start` set. Rejects a period with nothing scheduled,
-/// and a period already fully confirmed (see
+/// `FOR UPDATE` (see [`lock_contract_for_update`] — deliberately the
+/// exclusive lock, not [`lock_contract`]'s `FOR SHARE`, so two concurrent
+/// confirmations for the same period serialize instead of both reading
+/// "not yet paid" and both inserting a receipt), computes the period's
+/// expected total directly from `monthly_obligations` (never trusted from
+/// the caller — the amount is never user-typed for a schedule confirmation,
+/// unlike the ad-hoc [`create`] entry point), and inserts a receipt for the
+/// outstanding amount (the expected total minus whatever already covers
+/// this period) with `covers_period_start` set. Rejects a period with
+/// nothing scheduled, and a period already fully confirmed (see
 /// [`ConfirmScheduledPaymentError::AlreadyPaid`]) — both checked against
 /// rows locked/read inside this same transaction, not a stale read from
 /// before it started.
@@ -314,7 +345,7 @@ pub async fn confirm_scheduled(
 
     let mut tx = pool.begin().await?;
 
-    let contract = lock_contract(&mut tx, contract_id, workspace_id).await?;
+    let contract = lock_contract_for_update(&mut tx, contract_id, workspace_id).await?;
     let Some((status, currency_code)) = contract else {
         return Err(ConfirmScheduledPaymentError::ContractNotFound);
     };
@@ -953,6 +984,49 @@ mod tests {
             panic!("expected a Validation error, got {result:?}");
         };
         assert!(errors.iter().any(|e| e.field == "receivedOn"));
+    }
+
+    /// Two concurrent confirmations for the same period must never both
+    /// succeed — the `FOR UPDATE` lock in [`lock_contract_for_update`]
+    /// serializes them, so the second sees the first's receipt and is
+    /// rejected as `AlreadyPaid` instead of double-recording the amount.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn concurrent_confirmations_for_the_same_period_do_not_double_pay() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+        let period = NaiveDate::from_ymd_opt(2027, 3, 1).unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_id, period)
+            .await
+            .unwrap();
+        let today = Utc::now().date_naive();
+
+        let (first, second) = tokio::join!(
+            confirm_scheduled(&pool, contract_id, workspace_id, period, today),
+            confirm_scheduled(&pool, contract_id, workspace_id, period, today),
+        );
+        let outcomes = [first, second];
+        assert_eq!(outcomes.iter().filter(|r| r.is_ok()).count(), 1);
+        assert_eq!(
+            outcomes
+                .iter()
+                .filter(|r| matches!(r, Err(ConfirmScheduledPaymentError::AlreadyPaid)))
+                .count(),
+            1
+        );
+
+        let net: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(amount_minor), 0)::BIGINT FROM payments \
+             WHERE contract_id = $1 AND workspace_id = $2 AND covers_period_start = $3",
+        )
+        .bind(contract_id)
+        .bind(workspace_id)
+        .bind(period)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(net, 1_450_000);
     }
 
     /// Reversing a schedule-confirming receipt must copy its

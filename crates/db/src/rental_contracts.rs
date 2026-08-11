@@ -1064,13 +1064,8 @@ pub async fn cancel(
     if held_amount_minor != 0 {
         return Err(CancelContractError::DepositBalanceNotCleared);
     }
-    let net_received_payments_minor: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(amount_minor), 0)::BIGINT\n         FROM payments\n         WHERE contract_id = $1 AND workspace_id = $2",
-    )
-    .bind(id)
-    .bind(workspace_id)
-    .fetch_one(&mut *tx)
-    .await?;
+    let net_received_payments_minor =
+        crate::payments::net_received_amount_minor(&mut *tx, id, workspace_id).await?;
     if net_received_payments_minor != 0 {
         return Err(CancelContractError::PaymentsRecorded);
     }
