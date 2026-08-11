@@ -11,7 +11,8 @@
 //! and `rental_contracts` are the second (Phase 1b); `recurring_charges`
 //! is the third (Phase 2, PR 2.2); `monthly_obligations` is the fourth
 //! (Phase 2, PR 2.4); `adjustments` is the fifth (Phase 2, PR 2.5);
-//! `utility_meters` is the sixth (Phase 5, PR 5.1).
+//! `utility_meters` is the sixth (Phase 5, PR 5.1); `payments` is the
+//! seventh (Phase 3, PR 3.1).
 
 use std::time::Duration;
 
@@ -24,6 +25,7 @@ pub mod deposits;
 pub mod magic_links;
 pub mod memberships;
 pub mod monthly_obligations;
+pub mod payments;
 pub mod people;
 pub mod properties;
 pub mod recurring_charges;
