@@ -679,6 +679,197 @@ its initial implementation:
   adjustment or obligation. These land in later, focused PRs — see
   `.agents/roadmap.md`.
 
+## Payments
+
+The first Phase 3 slice (`.agents/roadmap.md`'s PR 3.1 and PR 3.2,
+combined into one PR at the requester's explicit direction rather than
+shipping the backend-only PR 3.1 first) — see `.agents/domain-overview.md`
+for the full entity model. Rules from this slice apply to all future work
+in this area, not just its initial implementation:
+
+- A payment (`domain::payment::ValidatedPayment`) is a manual record of
+  money actually received against a rental contract — amount, currency,
+  received date, method (`bank_transfer`/`cash`/`card`/`other`), an
+  optional bank reference/variable symbol, `source` (currently always
+  `manual`), and an optional note. It exists entirely outside the
+  recurring-charge/monthly-obligation/adjustment machinery: a payment is
+  never priced, prorated, or allocated against a specific obligation —
+  it only records that money arrived. Linked to a `contract_id` only,
+  the same linkage every other financial term on a tenancy uses.
+- **Mirrors the security-deposit ledger's reversal shape below, not
+  one-off adjustments' append-only-forever shape.** A payment row's
+  `kind` is either `receipt` (a positive `amountMinor`) or `reversal` (a
+  negative `amountMinor`, the exact opposite of the receipt it targets
+  via `reversesPaymentId`) — there is no increase/return/deduction/
+  correction kind the way `deposit_transactions` has, since a payment has
+  no running "held balance" invariant to protect (a payment is a plain
+  fact, not money still held pending return). `create` only ever inserts
+  a `receipt`; a mistaken one is corrected exclusively through the
+  dedicated `POST /rental-contracts/:contract_id/payments/:payment_id/
+  reverse` action (requiring a `reason`, which becomes the reversal row's
+  own `note`) — there is no `PATCH`/`DELETE` route on a payment at all.
+  Reversing an already-reversed payment, or reversing a reversal itself,
+  is rejected (`ApiError::PaymentAlreadyReversed`/
+  `ApiError::InvalidPaymentReversal`) — enforced both in
+  `db::payments::reverse` and by the database's
+  `payments_one_reversal_per_payment` partial unique index (mirroring
+  `deposit_transactions_one_reversal_per_transaction`), so it holds under
+  concurrent reversal attempts too.
+- **A cancelled contract can never receive a new payment.** Same rule as
+  recurring charges/adjustments: cancellation means the tenancy never
+  started, so it can never have received money either —
+  `db::payments::create` locks the contract row `FOR SHARE` (the same
+  pattern `recurring_charges::lock_and_check_contract` uses) and checks
+  its status before inserting. A `confirmed` or `terminated` contract can
+  still receive a new payment (e.g. one backfilled for a date before
+  termination).
+- **A payment's `currencyCode` must match its contract's** — the same
+  rule every other financial term on a tenancy already follows
+  (`domain::payment::validate_payment_currency_matches_contract`,
+  validated against the contract row locked in `create`'s own
+  transaction). The frontend never shows a currency field on
+  `CreatePaymentDialog` for the same reason `RecurringChargesSection`/the
+  adjustments dialog don't: there is no other valid choice, so it sends
+  the contract's own currency automatically.
+- **`receivedOn` cannot be in the future**
+  (`domain::payment::validate_new_payment`, checked against the real
+  clock, both server-side and via the entry dialog's own `max` date
+  attribute) — a payment records money already received, so a future
+  date would describe money that hasn't arrived yet. This is deliberately
+  different from an adjustment's `effectiveOn`, which is unbounded in
+  both directions since an adjustment can be planned ahead of time; a
+  payment cannot, since money either has or hasn't arrived.
+- **Cancelling a contract is blocked while its `payments` rows sum to a
+  non-zero net amount** (`CancelContractError::PaymentsRecorded` →
+  `ApiError::ContractHasReceivedPayments`) — the same "money actually
+  held/received must be dealt with before cancelling" rule the
+  held-deposit check below already enforces on `rental_contracts::
+  cancel`, applied to `payments` too. This is deliberately **not** the
+  "delete every row on cancel" treatment `monthly_obligations`/
+  `adjustments` get: unlike those, a payment represents real money that
+  changed hands, so it must be reversed (netting back to zero) rather
+  than silently discarded before the contract can be cancelled. A
+  contract with only a fully-reversed payment (net zero) cancels
+  normally.
+- **`source` is always `'manual'` today**, written by `db::payments::
+  create` itself rather than trusted from the request body — the create
+  endpoint's input shape (`domain::payment::NewPayment`) doesn't even
+  carry the field. There is exactly one legal value until a future
+  bank-statement-import PR (`.agents/roadmap.md`'s Phase 3, PR 3.6/3.7)
+  adds a `'bank_import'` value once staged import candidates land — do
+  not add that value, or a `PaymentSource` domain enum, ahead of that PR
+  actually needing it (this codebase's own "no speculative fields" rule).
+- The contract-level payment UI (`PaymentsSection`/`CreatePaymentDialog`,
+  wired into the "Předpisy a platby" tab — previously a planned-only
+  placeholder in `ContractDetailLayout`) shows every payment (receipts
+  and reversals alike) in one list, newest-`receivedOn`-last, with a net
+  "Celkem přijato" total computed by summing every row's own signed
+  `amountMinor` — a reversed receipt's contribution nets to zero this way
+  without a separate filtering step, the same trick
+  `DepositLedgerSection` uses for its own "held" figure. A reversed
+  receipt's row gets a "(stornováno)" badge and stays in the list
+  (history is never hidden); its reversal row shows a "Storno platby z
+  …" back-reference. Only an unreversed receipt on a non-cancelled
+  contract gets a "Stornovat" action.
+- Out of scope for this slice, do not build speculatively: a full
+  allocation engine (partial allocation, oldest-due-first automatic
+  allocation across many payments), a cross-contract arrears/account-
+  balance view, and bank statement import/matching. **The narrow case of
+  linking one payment to one calendar month is not out of scope** — see
+  "Payment schedule" below, pulled forward from PR 3.3/3.5 by explicit
+  landlord request; the rest of those PRs' scope remains untouched.
+
+## Payment schedule
+
+Pulled forward from PR 3.3 (allocation) and PR 3.5 (arrears) by explicit
+landlord request, on top of the manual payment ledger above: rather than
+a landlord typing in every payment by hand, the app now predicts what
+each contract owes every month and the landlord just confirms it
+arrived. See `.agents/architecture.md`'s "Payment schedule" section for
+the implementation; the rules that matter for future work in this area:
+
+- **The "schedule" is not a new stored concept — it's `monthly_obligation`
+  rows grouped into one aggregate figure per `(contract, period)`.**
+  `db::payment_schedule::list_for_contract` sums a period's
+  `monthly_obligations.amount_minor` (rent plus every other charge due
+  that month) into one `expectedAmountMinor`, and takes the *earliest*
+  `due_on` among that period's rows as the aggregate's own due date —
+  deliberately per-month, not per-charge-category, per the landlord's
+  explicit choice (one "Přišlo" action per month, not one per rent/water/
+  electricity line).
+- **Confirming is just recording an ordinary `Payment`.** `db::payments::
+  confirm_scheduled` computes the period's expected total itself (never
+  trusted from the request — there is no amount field on the confirm
+  endpoint at all) and inserts a `receipt` for the outstanding amount (the
+  expected total minus whatever already covers this period, so a second
+  confirmation after a partial ad-hoc payment tops up rather than
+  double-counts), tagged with `coversPeriodStart`. Undoing a mistaken
+  confirmation is the
+  existing `POST .../payments/:payment_id/reverse` action, completely
+  unchanged — reversing a schedule-confirming receipt already drops the
+  period back to unpaid, since `paidAmountMinor` is just
+  `SUM(amount_minor)` over every payment covering that period and a
+  reversal's amount is always the exact negative of its target.
+- **A period is `paid` once `paidAmountMinor >= expectedAmountMinor`,
+  `overdue` once its due date has passed without that, otherwise
+  `upcoming`** (`domain::payment_schedule::derive_schedule_status`) —
+  derived fresh on every read, exactly like `derive_temporal_state`,
+  never stored. Confirming an already-paid period again is rejected
+  (`ApiError::PaymentSchedulePeriodAlreadyPaid`) rather than silently
+  double-recording it — `confirm_scheduled` locks the contract row `FOR
+  UPDATE`, not the lighter `FOR SHARE` `create`/`reverse` use, precisely
+  so two concurrent confirmations for the same period can't both pass
+  this check at once, the same reasoning `generate_for_period` already
+  documents for its own lock choice.
+- **Nothing generates a schedule entry retroactively for old periods.**
+  Only "this month" and "next month" (relative to the real clock) are
+  (re)generated, both by a background daily sweep (`api::scheduler`) and
+  by viewing the "Platby" page itself (so a brand-new contract's schedule
+  never waits up to 24h for the first sweep) — see
+  `payment_schedule::routes`'s module doc comment. A period further in
+  the past only has a schedule entry if it was already generated while
+  it was still "this month" or "next month" at the time; there is no
+  backfill for a contract that predates this feature.
+  `generate_current_and_next_period` skips a period that already has at
+  least one `monthly_obligations` row, rather than unconditionally
+  deleting and reinserting it on every call — safe because every
+  operation that would make a row stale already deletes it as part of
+  that same transaction (see "Monthly obligations" above), so "a row
+  exists" reliably means "nothing invalidated it since". Without this,
+  every view of the "Platby" page re-ran a `FOR UPDATE`-locked
+  delete-and-reinsert for every current contract even when nothing had
+  changed.
+- **The list a caller actually sees is also bounded to "this month" and
+  "next month"**, not just what gets generated: `db::payment_schedule::
+  list_for_contract` itself returns every period a contract has *ever*
+  had obligations generated for (no time-based expiry), so
+  `api::payment_schedule::list_payment_schedule` — the only caller —
+  filters the result down to those two periods itself before responding.
+  Skipping this filter would make the "Platby" page grow by one row per
+  contract per month, forever. The cross-contract listing itself is one
+  batched query (`db::payment_schedule::list_for_workspace`, grouped by
+  `contract_id`) rather than one query per contract in a loop —
+  generation still has to stay one call per contract (each needs its own
+  `FOR UPDATE` lock), but listing doesn't.
+- **The "Platby" page (workspace-wide, not contract-nested) is the only
+  place this schedule appears.** It replaced what was previously a
+  planned-only sidebar placeholder (`APP_NAV_GROUPS`'s "Platby" entry).
+  **A contract's own "Předpisy a platby" tab is deliberately unchanged**
+  — it still shows only the plain payment ledger (`PaymentsSection`) and
+  manual entry/reversal flow from the previous slice, by explicit
+  landlord direction; do not merge the schedule table into that tab.
+- **`list_ids_for_scheduled_generation` is the one deliberate exception
+  to this codebase's "always constrain by `workspace_id`" rule** — it
+  spans every workspace, since the daily sweep is a legitimate background
+  process, not a per-tenant request. Never expose it (or a handler built
+  on it) through an HTTP route.
+- Out of scope, do not build speculatively: per-charge-category
+  confirmation (rent separately from water/electricity — the landlord
+  explicitly chose the aggregate-per-month shape), a cross-contract
+  arrears/dashboard view (the "Platby" page already *is* cross-contract,
+  but shows only current contracts' upcoming schedule, not a historical
+  balance/arrears report), and partial/split payments against a period.
+
 ## Security deposits
 
 The immutable deposit ledger is the source of truth for actual money held;
@@ -872,15 +1063,17 @@ implementation:
 ## Boundaries for this stage of the project
 
 - Authentication, property/rentable-unit management, people/rental
-  contracts, recurring charges, monthly obligations, and one-off
-  adjustments exist (see "Properties and units", "People and rental
-  contracts", "Recurring charges", "Monthly obligations", and "One-off
-  adjustments" above), but no `Payment`, utility meter, settlement, or
-  document data/tables yet — those land in later, focused PRs
-  (`.agents/roadmap.md`'s Phase 3 onward). There is still no public
-  self-registration; `/register` remains a presentation-only
-  placeholder, and every user is created via the `provision_user`
-  administrative binary.
+  contracts, recurring charges, monthly obligations, one-off adjustments,
+  a utility meter registry, and manual payment records exist (see
+  "Properties and units", "People and rental contracts", "Recurring
+  charges", "Monthly obligations", "One-off adjustments", "Payments", and
+  "Utility meters" above), but there is no payment *allocation* against a
+  specific obligation, no meter readings/consumption, no settlement, and
+  no document data/tables yet — those land in later, focused PRs
+  (`.agents/roadmap.md`'s Phase 3 PR 3.3 onward, Phase 5 PR 5.2 onward,
+  and Phase 7/8). There is still no public self-registration; `/register`
+  remains a presentation-only placeholder, and every user is created via
+  the `provision_user` administrative binary.
 - No staging/production deployment configuration and no Caddy
   configuration in this repository; that belongs to a separate
   infrastructure repository. This includes serving the frontend's

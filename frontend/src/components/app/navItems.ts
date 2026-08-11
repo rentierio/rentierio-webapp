@@ -17,10 +17,10 @@ export const APP_PRIMARY_ACTION: { label: string; to: LinkProps["to"] } = {
   to: "/app/contracts/new",
 };
 
-// "Nemovitosti a jednotky", "Nájemníci", and "Smlouvy" are real routes. The
-// rest are named here so future phases can wire them up one at a time
-// without redesigning the navigation — see CLAUDE.md/roadmap.md for the
-// planned build-out order. Document *templates* stay here under Nastavení
+// "Nemovitosti a jednotky", "Nájemníci", "Smlouvy", and "Platby" are real
+// routes. The rest are named here so future phases can wire them up one at
+// a time without redesigning the navigation — see CLAUDE.md/roadmap.md for
+// the planned build-out order. Document *templates* stay here under Nastavení
 // because a template belongs to the workspace, not to one contract — the
 // per-contract document lifecycle itself is reached from a contract's own
 // Dokumenty tab, not from this nav.
@@ -43,7 +43,7 @@ export const APP_NAV_GROUPS: NavGroup[] = [
   {
     label: "Peníze",
     items: [
-      { label: "Platby", planned: true },
+      { label: "Platby", to: "/app/platby" },
       { label: "Vyúčtování", planned: true },
     ],
   },

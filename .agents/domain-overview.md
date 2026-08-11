@@ -101,11 +101,43 @@ spec.
   for "expected totals by month"/"as of a date" purposes, and a currency
   that must match its contract's. *Implemented, including the repository,
   HTTP API, and React UI (`.agents/roadmap.md`'s PR 2.5).*
-- **Payment** — a record of rent (and possibly other charges) paid by a
-  tenant against a contract: amount, date, and what it covers (e.g. which
-  billing period), including whether/when a deposit was actually
-  received or returned. Needed to answer "who is current, who is behind."
-  *Not implemented.*
+- **Payment** (implemented as `Payment`) — a manual record of money
+  received against a contract: amount, currency, received date, method
+  (bank transfer, cash, card, other), an optional bank reference/variable
+  symbol, source (currently always `manual`), and an optional note. Lives
+  entirely outside the recurring-charge/monthly-obligation/adjustment
+  machinery — it records that money arrived, not what it's for. Like the
+  security-deposit ledger, a mistaken receipt is never edited or deleted:
+  it is reversed by a second row with the exact opposite amount, linked
+  back via `reverses_payment_id`. Cancelling a contract is blocked while
+  it has a non-zero net recorded amount, mirroring the held-deposit
+  cancellation guard. A `Payment` optionally carries `coversPeriodStart`,
+  tagging it as satisfying one calendar month's aggregate expected amount
+  — this is what the payment schedule (below) confirms into existence;
+  an ad-hoc payment recorded outside the schedule simply leaves it unset.
+  *Implemented, including the repository, HTTP API, and React UI
+  (`.agents/roadmap.md`'s PR 3.1/3.2). Allocating a payment against what's
+  actually owed, and whether a deposit was actually received or returned,
+  remain later, focused PRs.*
+- **Payment schedule** (not a stored entity — a derived, per-contract,
+  per-month view over `MonthlyObligation` and `Payment`) — for each
+  calendar month, the sum of that month's `monthly_obligations` rows is
+  "expected", the sum of `Payment` rows whose `coversPeriodStart` is that
+  month is "paid", and a `Paid`/`Overdue`/`Upcoming` status is derived
+  fresh from those two totals plus the month's due date and today — never
+  stored. A landlord confirms a month as paid with one click ("arrived
+  today") or a chosen date; confirming just inserts an ordinary `Payment`
+  receipt for the outstanding difference, tagged with that month's
+  `coversPeriodStart` — reversing it (the existing `Payment` reversal
+  action, unchanged) makes the month unpaid again with no separate
+  "unconfirm" mechanism needed. `MonthlyObligation` rows for the current
+  and next calendar month are generated on demand, either by a daily
+  background sweep or by viewing the schedule page, so a landlord always
+  sees what's due without ever clicking "Vygenerovat" themselves.
+  *Implemented (`.agents/roadmap.md`'s PR 3.2.5) as a workspace-wide
+  "Platby" page, deliberately separate from the unchanged contract-detail
+  payment ledger tab. Partial/multi-payment allocation across periods
+  remains PR 3.3.*
 - **Utility Meter** (implemented as `UtilityMeter`) — a physical meter
   attached to a property (a "main meter") or, optionally, one of that
   property's units (a "sub-meter") — never directly to a tenant. Has a
@@ -162,6 +194,8 @@ used to show — see "Resolved questions" below.
   application-level check.*
 - A payment should be attributable to a specific contract and period, so
   arrears can be computed (expected rent so far vs. paid so far).
+  *Implemented for "specific contract" (PR 3.1); attribution to a
+  specific period is the later payment-allocation PR (3.3).*
 - A meter reading's value should not be lower than the previous reading
   for the same meter (absent a meter replacement, which needs its own
   handling).
@@ -313,6 +347,39 @@ used to show — see "Resolved questions" below.
   started would still appear to owe one. `terminate`/`update` do not get
   the same treatment: a terminated or edited contract's tenancy did
   actually happen, so its existing adjustments remain valid history.
+
+## Resolved questions (Phase 3, PR 3.2.5)
+
+- **Should a landlord confirm payment per charge line, or one aggregate
+  figure per month?** Resolved: aggregate per month — the schedule sums
+  every `monthly_obligations` row for a `(contract, period)` into one
+  expected figure, and confirming pays that whole figure at once. A
+  landlord thinks "did August's rent come in", not "did the parking fee
+  line item come in separately from the rent line item".
+- **Should the schedule/confirm UI live inside the contract detail
+  (alongside the existing payment ledger tab), or as its own page?**
+  Resolved, after a correction mid-implementation, as its own page — the
+  sidebar's "Platby" item, previously a placeholder, now routes to a
+  workspace-wide schedule across every current contract. The
+  contract-detail "Předpisy a platby" tab keeps exactly what it already
+  had (the payment list and reversal action) and gained no schedule UI of
+  its own.
+- **Does confirming a scheduled month need a new domain concept, or can
+  it reuse `Payment`?** Resolved: reuse `Payment` outright. Confirming
+  inserts an ordinary receipt for the outstanding amount with
+  `coversPeriodStart` set to that month; the existing reversal action
+  (unchanged) is what "undo a confirmation" turns out to already mean,
+  once the reversal row copies `coversPeriodStart` from the payment it
+  reverses (without that copy, a reversed scheduled payment would still
+  count as paid — caught during implementation, not left as a bug).
+- **How does `MonthlyObligation` generation happen without a landlord
+  ever clicking "Vygenerovat" — the exact manual step PR 2.5 removed as
+  broken UX?** Resolved with this codebase's first background job: a
+  daily sweep (`api::scheduler`) generates the current and next month for
+  every confirmed/terminated contract regardless of who's looking, and
+  viewing the Platby page generates the same window for its own
+  workspace's contracts too, so a schedule is always populated whether or
+  not the sweep has run yet that day.
 
 ## Resolved questions (Phase 5, PR 5.1)
 

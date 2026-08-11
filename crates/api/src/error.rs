@@ -175,6 +175,28 @@ pub enum ApiError {
     /// An active meter with a matching (trimmed, case-insensitive) serial
     /// number already exists in this workspace.
     UtilityMeterDuplicateSerialNumber,
+    /// No payment with the requested id exists on the requested contract in
+    /// the authenticated workspace — including one that exists but belongs
+    /// to a *different* contract or workspace, which must be
+    /// indistinguishable from "does not exist at all".
+    PaymentNotFound,
+    /// A reversal was requested against a payment that is itself a
+    /// reversal, which would make the accounting history ambiguous.
+    InvalidPaymentReversal,
+    /// A reversal already exists for the requested original payment.
+    PaymentAlreadyReversed,
+    /// A future contract cannot be cancelled while it still has a non-zero
+    /// net amount recorded in its payment ledger, because cancellation
+    /// means the tenancy never started and so can never have received
+    /// money either.
+    ContractHasReceivedPayments,
+    /// A payment-schedule confirmation was requested against a
+    /// `(contractId, periodStart)` with no generated `monthly_obligations`
+    /// rows — there is nothing to confirm.
+    PaymentSchedulePeriodNotFound,
+    /// Confirmed payments already covering this period meet or exceed its
+    /// expected total.
+    PaymentSchedulePeriodAlreadyPaid,
 }
 
 impl ApiError {
@@ -189,7 +211,9 @@ impl ApiError {
             | ApiError::RecurringChargeNotFound
             | ApiError::AdjustmentNotFound
             | ApiError::DepositTransactionNotFound
-            | ApiError::UtilityMeterNotFound => StatusCode::NOT_FOUND,
+            | ApiError::UtilityMeterNotFound
+            | ApiError::PaymentNotFound
+            | ApiError::PaymentSchedulePeriodNotFound => StatusCode::NOT_FOUND,
             ApiError::InvalidCredentials
             | ApiError::AuthenticationRequired
             | ApiError::SessionExpired => StatusCode::UNAUTHORIZED,
@@ -221,7 +245,11 @@ impl ApiError {
             | ApiError::DepositClosingTransactionImmutable
             | ApiError::DepositClosed
             | ApiError::DepositClosingDateBeforeTransaction
-            | ApiError::UtilityMeterDuplicateSerialNumber => StatusCode::CONFLICT,
+            | ApiError::UtilityMeterDuplicateSerialNumber
+            | ApiError::InvalidPaymentReversal
+            | ApiError::PaymentAlreadyReversed
+            | ApiError::ContractHasReceivedPayments
+            | ApiError::PaymentSchedulePeriodAlreadyPaid => StatusCode::CONFLICT,
         }
     }
 
@@ -275,6 +303,12 @@ impl ApiError {
             }
             ApiError::UtilityMeterNotFound => "utility_meter_not_found",
             ApiError::UtilityMeterDuplicateSerialNumber => "utility_meter_duplicate_serial_number",
+            ApiError::PaymentNotFound => "payment_not_found",
+            ApiError::InvalidPaymentReversal => "invalid_payment_reversal",
+            ApiError::PaymentAlreadyReversed => "payment_already_reversed",
+            ApiError::ContractHasReceivedPayments => "contract_has_received_payments",
+            ApiError::PaymentSchedulePeriodNotFound => "payment_schedule_period_not_found",
+            ApiError::PaymentSchedulePeriodAlreadyPaid => "payment_schedule_period_already_paid",
         }
     }
 
@@ -369,6 +403,20 @@ impl ApiError {
             ApiError::UtilityMeterNotFound => "The requested utility meter was not found.",
             ApiError::UtilityMeterDuplicateSerialNumber => {
                 "A meter with this serial number is already registered in this workspace."
+            }
+            ApiError::PaymentNotFound => "The requested payment was not found.",
+            ApiError::InvalidPaymentReversal => "A reversal cannot reverse another reversal.",
+            ApiError::PaymentAlreadyReversed => {
+                "The requested payment has already been reversed."
+            }
+            ApiError::ContractHasReceivedPayments => {
+                "The contract has money recorded as received and cannot be cancelled."
+            }
+            ApiError::PaymentSchedulePeriodNotFound => {
+                "No expected payment is scheduled for this period."
+            }
+            ApiError::PaymentSchedulePeriodAlreadyPaid => {
+                "This period has already been confirmed as paid."
             }
         }
     }
@@ -537,6 +585,12 @@ mod tests {
             ApiError::RecurringChargeVersionAlreadyEffective,
             ApiError::UtilityMeterNotFound,
             ApiError::UtilityMeterDuplicateSerialNumber,
+            ApiError::PaymentNotFound,
+            ApiError::InvalidPaymentReversal,
+            ApiError::PaymentAlreadyReversed,
+            ApiError::ContractHasReceivedPayments,
+            ApiError::PaymentSchedulePeriodNotFound,
+            ApiError::PaymentSchedulePeriodAlreadyPaid,
         ] {
             let message = err.message();
             for forbidden in ["sqlx", "SELECT", "panic", "/home", "postgres://"] {
@@ -560,6 +614,11 @@ mod tests {
                 "recurring_charge_not_found",
             ),
             (ApiError::UtilityMeterNotFound, "utility_meter_not_found"),
+            (ApiError::PaymentNotFound, "payment_not_found"),
+            (
+                ApiError::PaymentSchedulePeriodNotFound,
+                "payment_schedule_period_not_found",
+            ),
         ] {
             let response = err.into_response();
             assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -617,6 +676,16 @@ mod tests {
             (
                 ApiError::RecurringChargeVersionAlreadyEffective,
                 "recurring_charge_version_already_effective",
+            ),
+            (ApiError::InvalidPaymentReversal, "invalid_payment_reversal"),
+            (ApiError::PaymentAlreadyReversed, "payment_already_reversed"),
+            (
+                ApiError::ContractHasReceivedPayments,
+                "contract_has_received_payments",
+            ),
+            (
+                ApiError::PaymentSchedulePeriodAlreadyPaid,
+                "payment_schedule_period_already_paid",
             ),
         ] {
             let response = err.into_response();

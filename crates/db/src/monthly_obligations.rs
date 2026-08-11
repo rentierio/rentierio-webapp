@@ -13,7 +13,7 @@
 //! constrains every query on it — see `.agents/architecture.md`'s
 //! workspace-isolation rule.
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use domain::monthly_obligation::{
     generate_obligations_for_period, validate_period_start, ChargeVersionForObligation,
     ContractObligationContext,
@@ -218,6 +218,85 @@ pub async fn generate_for_period(
 
     tx.commit().await?;
     Ok(inserted)
+}
+
+/// The first of the calendar month `date` falls in.
+fn first_of_month(date: NaiveDate) -> NaiveDate {
+    NaiveDate::from_ymd_opt(date.year(), date.month(), 1)
+        .expect("every valid date has a first-of-its-month")
+}
+
+/// The first of the calendar month right after `period_start` (which must
+/// itself already be the first of a month).
+fn first_of_next_month(period_start: NaiveDate) -> NaiveDate {
+    let (year, month) = if period_start.month() == 12 {
+        (period_start.year() + 1, 1)
+    } else {
+        (period_start.year(), period_start.month() + 1)
+    };
+    NaiveDate::from_ymd_opt(year, month, 1).expect("adding one month stays in range")
+}
+
+/// Whether any `monthly_obligations` row already exists for this exact
+/// `(contract_id, period_start)` — used only as a fast-path skip in
+/// [`generate_current_and_next_period`], never as a substitute for
+/// `generate_for_period`'s own transactional guarantees.
+async fn has_obligations_for_period(
+    pool: &PgPool,
+    contract_id: Uuid,
+    workspace_id: Uuid,
+    period_start: NaiveDate,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(
+             SELECT 1 FROM monthly_obligations
+             WHERE contract_id = $1 AND workspace_id = $2 AND period_start = $3
+         )",
+    )
+    .bind(contract_id)
+    .bind(workspace_id)
+    .bind(period_start)
+    .fetch_one(pool)
+    .await
+}
+
+/// Ensures this contract's payment schedule is up to date for "this month"
+/// and "next month" (relative to `today`), by (re)generating both periods'
+/// obligations — the automatic replacement for the manual "Vygenerovat"
+/// button the roadmap always intended here (see `CLAUDE.md`'s "One-off
+/// adjustments" section on why that button was removed rather than kept as
+/// the fix). Called from two places: the payment-schedule HTTP handler
+/// (so opening the tab always reflects the latest charge terms immediately,
+/// even for a contract nobody's daily-swept yet) and the background daily
+/// sweep (`api::scheduler`, so it stays fresh without anyone opening the
+/// tab at all).
+///
+/// Skips a period that already has at least one `monthly_obligations` row
+/// — every operation that would make an existing row stale (a contract's
+/// own `terminate`, or a recurring charge's `create`/`supersede`/`end`)
+/// already deletes the affected months' rows as part of that same
+/// transaction (see `CLAUDE.md`'s "Monthly obligations" section), so
+/// "a row already exists for this period" reliably means "nothing has
+/// invalidated it since", not a stale cache. Without this, every page view
+/// of the "Platby" tab reran a `FOR UPDATE`-locked delete-and-reinsert for
+/// every current contract's this-month and next-month periods even when
+/// nothing had changed — the daily sweep still calls `generate_for_period`
+/// unconditionally the very first time a period is ever seen, exactly as
+/// before.
+pub async fn generate_current_and_next_period(
+    pool: &PgPool,
+    contract_id: Uuid,
+    workspace_id: Uuid,
+    today: NaiveDate,
+) -> Result<(), GenerateObligationsError> {
+    let current = first_of_month(today);
+    let next = first_of_next_month(current);
+    for period in [current, next] {
+        if !has_obligations_for_period(pool, contract_id, workspace_id, period).await? {
+            generate_for_period(pool, contract_id, workspace_id, period).await?;
+        }
+    }
+    Ok(())
 }
 
 /// Every obligation ever generated for a contract, across every period —
@@ -687,6 +766,129 @@ mod tests {
             listed.len(),
             2,
             "concurrent generation must not leave duplicate rows"
+        );
+    }
+
+    /// A second call must not re-delete-and-reinsert a period that already
+    /// has rows — the row identities (and their `created_at`) must survive
+    /// unchanged, proving the call was skipped rather than redundantly
+    /// regenerated. This is what makes repeatedly viewing the "Platby" page
+    /// cheap instead of re-locking every current contract on every view.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn generate_current_and_next_period_skips_a_period_already_generated() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+        let today = NaiveDate::from_ymd_opt(2027, 3, 17).unwrap();
+
+        generate_current_and_next_period(&pool, contract_id, workspace_id, today)
+            .await
+            .unwrap();
+        let first_pass = list_for_contract(&pool, contract_id, workspace_id)
+            .await
+            .unwrap();
+
+        generate_current_and_next_period(&pool, contract_id, workspace_id, today)
+            .await
+            .unwrap();
+        let second_pass = list_for_contract(&pool, contract_id, workspace_id)
+            .await
+            .unwrap();
+
+        let first_ids: std::collections::BTreeSet<_> =
+            first_pass.iter().map(|o| (o.id, o.created_at)).collect();
+        let second_ids: std::collections::BTreeSet<_> =
+            second_pass.iter().map(|o| (o.id, o.created_at)).collect();
+        assert_eq!(
+            first_ids, second_ids,
+            "rows for an already-generated period must not be replaced"
+        );
+    }
+
+    /// A period whose rows a charge mutation has just invalidated (deleted)
+    /// must still be regenerated on the next call — the skip is keyed on
+    /// "does a row already exist", not on the period ever having been
+    /// generated at some point in the past.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn generate_current_and_next_period_regenerates_a_period_invalidated_by_a_new_charge() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+        let today = NaiveDate::from_ymd_opt(2027, 3, 17).unwrap();
+
+        generate_current_and_next_period(&pool, contract_id, workspace_id, today)
+            .await
+            .unwrap();
+
+        // A new charge effective next month deletes that month's obligations
+        // as part of `create` (see CLAUDE.md's "Monthly obligations"
+        // section) — this must be picked up again, not skipped.
+        add_charge(
+            &pool,
+            workspace_id,
+            contract_id,
+            "water",
+            None,
+            25_000,
+            NaiveDate::from_ymd_opt(2027, 4, 1).unwrap(),
+        )
+        .await;
+
+        generate_current_and_next_period(&pool, contract_id, workspace_id, today)
+            .await
+            .unwrap();
+        let listed = list_for_contract(&pool, contract_id, workspace_id)
+            .await
+            .unwrap();
+        let april_categories: std::collections::BTreeSet<_> = listed
+            .iter()
+            .filter(|o| o.period_start == NaiveDate::from_ymd_opt(2027, 4, 1).unwrap())
+            .map(|o| o.category.clone())
+            .collect();
+        assert!(april_categories.contains("water"));
+    }
+
+    #[test]
+    fn first_of_month_and_first_of_next_month_handle_year_rollover() {
+        assert_eq!(
+            first_of_month(NaiveDate::from_ymd_opt(2027, 3, 17).unwrap()),
+            NaiveDate::from_ymd_opt(2027, 3, 1).unwrap()
+        );
+        assert_eq!(
+            first_of_next_month(NaiveDate::from_ymd_opt(2027, 3, 1).unwrap()),
+            NaiveDate::from_ymd_opt(2027, 4, 1).unwrap()
+        );
+        assert_eq!(
+            first_of_next_month(NaiveDate::from_ymd_opt(2027, 12, 1).unwrap()),
+            NaiveDate::from_ymd_opt(2028, 1, 1).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn generate_current_and_next_period_covers_both_months() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+        let today = NaiveDate::from_ymd_opt(2027, 3, 17).unwrap();
+
+        generate_current_and_next_period(&pool, contract_id, workspace_id, today)
+            .await
+            .unwrap();
+
+        let listed = list_for_contract(&pool, contract_id, workspace_id)
+            .await
+            .unwrap();
+        let periods: std::collections::BTreeSet<_> =
+            listed.iter().map(|o| o.period_start).collect();
+        assert_eq!(
+            periods,
+            std::collections::BTreeSet::from([
+                NaiveDate::from_ymd_opt(2027, 3, 1).unwrap(),
+                NaiveDate::from_ymd_opt(2027, 4, 1).unwrap(),
+            ])
         );
     }
 }

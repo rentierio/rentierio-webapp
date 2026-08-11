@@ -661,6 +661,28 @@ pub async fn list_current_tenants_for_units(
     .await
 }
 
+/// Every `confirmed` or `terminated` contract, across **every workspace** —
+/// a deliberate, narrow exception to the "always constrain by
+/// `workspace_id`" rule (`.agents/architecture.md`'s workspace-isolation
+/// rule), which exists to protect a single workspace's data from another
+/// tenant's queries, not a background process that legitimately needs to
+/// sweep the whole system. Used by exactly one caller:
+/// `api::scheduler`'s daily payment-schedule generation sweep — never
+/// expose this (or anything built on it) through an HTTP handler, which
+/// would leak cross-workspace contract ids to whichever workspace happens
+/// to be authenticated. A `cancelled` contract is excluded: its tenancy
+/// never started, so it can never have a payment schedule (see
+/// `rental_contracts::cancel`'s doc comment).
+pub async fn list_ids_for_scheduled_generation(
+    pool: &PgPool,
+) -> Result<Vec<(Uuid, Uuid)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT id, workspace_id FROM rental_contracts WHERE status IN ('confirmed', 'terminated')",
+    )
+    .fetch_all(pool)
+    .await
+}
+
 // ---------------------------------------------------------------------
 // Pending contract-term changes (endsOn, paymentDueDay, monthlyRentAmountMinor)
 // ---------------------------------------------------------------------
@@ -959,6 +981,14 @@ pub enum CancelContractError {
     /// held with no permitted way to return or reverse it.
     #[error("a contract with a non-zero held deposit cannot be cancelled")]
     DepositBalanceNotCleared,
+    /// Cancellation means the tenancy never started, so it can never still
+    /// have unaccounted-for money recorded against it — the same
+    /// "money actually received/held must be dealt with first" rule the
+    /// held-deposit check above enforces, applied to `payments` (Phase 3,
+    /// PR 3.1). A payment that was itself fully reversed nets to zero and
+    /// does not block cancellation.
+    #[error("a contract with recorded net payments cannot be cancelled")]
+    PaymentsRecorded,
     #[error(transparent)]
     Database(#[from] sqlx::Error),
 }
@@ -969,6 +999,16 @@ pub enum CancelContractError {
 /// Terminated contracts, and contracts whose `starts_on` has already
 /// passed, cannot be cancelled (see
 /// [`CancelContractError::InvalidTransition`]) — use [`terminate`] instead.
+///
+/// Also rejects cancellation while the contract has a non-zero *net*
+/// amount recorded in `payments` (Phase 3, PR 3.1) — see
+/// [`CancelContractError::PaymentsRecorded`] — the same "money actually
+/// received must be dealt with before cancelling" rule the held-deposit
+/// check just above already enforces. Unlike the deposit ledger, a
+/// payment has no separate "closing" workflow to route a correction
+/// through; a landlord who over-recorded a payment against a contract
+/// they now want to cancel reverses it first (which nets the total back
+/// to zero), then cancels.
 ///
 /// Also deletes every `monthly_obligations` row already generated for
 /// this contract, in the same transaction as the status change. A
@@ -1023,6 +1063,11 @@ pub async fn cancel(
     .await?;
     if held_amount_minor != 0 {
         return Err(CancelContractError::DepositBalanceNotCleared);
+    }
+    let net_received_payments_minor =
+        crate::payments::net_received_amount_minor(&mut *tx, id, workspace_id).await?;
+    if net_received_payments_minor != 0 {
+        return Err(CancelContractError::PaymentsRecorded);
     }
 
     let cancelled = sqlx::query_as::<_, RentalContract>(&format!(
@@ -2807,5 +2852,42 @@ mod tests {
         let result_2 =
             create_with_parties(&pool, workspace_id, &contract_2, &two_primary_contacts).await;
         assert!(matches!(result_2, Err(CreateContractError::InvalidParties)));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn list_ids_for_scheduled_generation_spans_workspaces_and_excludes_cancelled() {
+        let pool = test_pool().await;
+        let workspace_a = create_workspace(&pool).await;
+        let workspace_b = create_workspace(&pool).await;
+
+        let unit_a = create_unit(&pool, workspace_a).await;
+        let confirmed_contract =
+            sample_contract(unit_a, NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(), None);
+        let (confirmed, _) = create_with_parties(
+            &pool,
+            workspace_a,
+            &confirmed_contract,
+            &one_new_tenant_party(),
+        )
+        .await
+        .unwrap();
+
+        let unit_b = create_unit(&pool, workspace_b).await;
+        let future_start = Utc::now().date_naive() + chrono::Duration::days(60);
+        let cancelled_contract = sample_contract(unit_b, future_start, None);
+        let (cancelled, _) = create_with_parties(
+            &pool,
+            workspace_b,
+            &cancelled_contract,
+            &one_new_tenant_party(),
+        )
+        .await
+        .unwrap();
+        cancel(&pool, cancelled.id, workspace_b).await.unwrap();
+
+        let ids = list_ids_for_scheduled_generation(&pool).await.unwrap();
+        assert!(ids.contains(&(confirmed.id, workspace_a)));
+        assert!(!ids.iter().any(|(id, _)| *id == cancelled.id));
     }
 }

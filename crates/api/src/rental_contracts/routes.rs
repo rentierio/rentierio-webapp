@@ -649,6 +649,9 @@ pub async fn cancel_contract(
             db::rental_contracts::CancelContractError::DepositBalanceNotCleared => {
                 ApiError::ContractHasHeldDeposit
             }
+            db::rental_contracts::CancelContractError::PaymentsRecorded => {
+                ApiError::ContractHasReceivedPayments
+            }
             db::rental_contracts::CancelContractError::Database(err) => {
                 map_db_error("cancelling rental contract", err)
             }

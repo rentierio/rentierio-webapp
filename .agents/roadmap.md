@@ -254,20 +254,87 @@ was split into smaller implementation units.
 
 ## Phase 3 — Payments, allocation, and arrears
 
-### PR 3.1 — Manual payment records
+### PR 3.1 — Manual payment records (done)
 
-- Add workspace-scoped payment domain, schema, repository, and API.
-- Store contract, received date, amount, currency, method, reference, source, and
-  note.
-- Preserve corrections through reversal rather than destructive deletion.
-- Out of scope: allocation and frontend payment entry.
+- Added `domain::payment` (`NewPayment`/`ValidatedPayment`, `PaymentMethod`:
+  bank transfer/cash/card/other) and the `payments` migration/`db::payments`
+  repository, plus the HTTP API nested under a contract
+  (`/rental-contracts/:contract_id/payments`) — stores contract, received
+  date, amount, currency, method, reference, source (currently always
+  `manual`), and note.
+- Mirrors the security-deposit ledger's reversal shape rather than
+  `domain::adjustment`'s append-only-forever shape: a mistaken receipt is
+  never edited or deleted, only reversed via a dedicated `POST
+  .../payments/:payment_id/reverse` action that inserts a second row with
+  the exact opposite amount, linked back via `reverses_payment_id`.
+  Reversing a reversal, or reversing an already-reversed payment, is
+  rejected.
+- Reused the same cross-cutting rules PR 2.1-2.5 already established:
+  workspace-isolated queries, a cancelled contract rejected outright, and
+  the payment's currency must match its contract's. Additionally: cancelling
+  a contract is now blocked while it has a non-zero *net* recorded payment
+  amount, mirroring the existing held-deposit cancellation guard — a
+  payment that was itself fully reversed nets to zero and does not block
+  cancellation.
+- Combined with PR 3.2 (below) into one PR at the requester's explicit
+  direction, rather than shipping the backend alone first — noted here since
+  this deviates from this file's own "frontend payment entry is out of
+  scope for 3.1" line, which described the original plan before that
+  direction was given.
 
-### PR 3.2 — Manual payment UI
+### PR 3.2 — Manual payment UI (done)
 
-- Add contract payment list, payment detail, and manual payment entry.
-- Display reversed payments clearly and exclude them from active totals.
-- Add focused component and real-stack E2E coverage.
-- Out of scope: automatic allocation and bank import.
+- Added the contract payment list/entry UI (`PaymentsSection`,
+  `CreatePaymentDialog`), wired into the "Předpisy a platby" tab that was
+  previously a planned-only placeholder in `ContractDetailLayout`.
+- A reversed payment shows a "(stornováno)" badge and a link back to the
+  receipt it reverses; the net-received total sums every row's signed
+  amount, so a reversed receipt's contribution nets to zero without a
+  separate filtering step.
+- Added component tests (`ContractPaymentsTab.test.tsx`) and updated
+  `ContractTabBar.test.tsx` for the tab's new routed-link state. Real-stack
+  Playwright E2E coverage (mirroring `contracts.spec.ts`) is not yet added —
+  a follow-up, not blocking this UI from landing.
+- Out of scope, as planned: automatic allocation and bank import.
+
+### PR 3.2.5 — Automatic payment schedule (done)
+
+Pulled forward from PR 3.3 (allocation) and PR 3.5 (arrears) by explicit
+landlord request, immediately after PR 3.1/3.2 landed — not part of the
+original plan, inserted here rather than renumbering everything after it.
+
+- Added `domain::payment_schedule::derive_schedule_status` (paid/
+  overdue/upcoming, derived fresh from expected/paid totals and today,
+  mirroring `derive_temporal_state`), `db::monthly_obligations::
+  generate_current_and_next_period` (the automatic replacement for the
+  removed manual "Vygenerovat" button — see CLAUDE.md's "One-off
+  adjustments" section for why that button was removed rather than kept),
+  `db::payment_schedule::list_for_contract` (aggregates
+  `monthly_obligations` into one expected total + earliest due date per
+  calendar month), and `db::payments::confirm_scheduled` (records an
+  ordinary receipt for a period's already-computed total).
+- Added `crates/api/src/scheduler.rs`: a background daily sweep —
+  deliberately the *only* background job this codebase runs (see
+  `.agents/architecture.md`'s "what not to build yet") — that keeps every
+  current/terminated contract's schedule generated for "this month" and
+  "next month" without anyone opening a page first. The "Platby" page's
+  own `GET /payment-schedule` handler also regenerates on every view, so
+  a brand-new contract's schedule never waits up to 24h for the first
+  sweep.
+- Added the workspace-wide "Platby" page (`PaymentsOverviewPage`,
+  replacing what was previously a planned-only sidebar placeholder), with
+  one-click "Přišlo dnes"/"Přišlo…" (date-picker) confirmation actions.
+  **Deliberately separate from a contract's own "Předpisy a platby" tab**,
+  which stays exactly as PR 3.2 left it (plain ledger, manual entry,
+  reversal) — the landlord explicitly did not want the schedule merged
+  into the per-contract tab.
+- Undoing a confirmation reuses PR 3.1's existing payment-reversal action
+  unchanged; there is no separate "unconfirm" endpoint.
+- Out of scope, as planned: per-charge-category confirmation (the
+  landlord explicitly chose one aggregate figure per month), a
+  cross-contract arrears/balance report beyond the current-month
+  schedule list, and partial/split payments against a period — those
+  remain PR 3.3/3.4/3.5's own scope, still to come.
 
 ### PR 3.3 — Payment allocation engine
 
@@ -276,6 +343,11 @@ was split into smaller implementation units.
   unallocated overpayment.
 - Make allocation transactional and deterministic.
 - Out of scope: manual allocation editor and arrears UI.
+- **Note**: PR 3.2.5 already links one payment to one calendar month for
+  the common case (a single receipt fully covering a month's aggregate
+  total). This PR's own scope is the general case that slice explicitly
+  left out: partial allocation, multiple payments against one period, and
+  oldest-due-first allocation across periods.
 
 ### PR 3.4 — Allocation review and correction UI
 
@@ -726,12 +798,14 @@ cannot execute raw HTML or raw Typst.
    skipped ahead of, not because they became unnecessary. Phase 2 is now
    also fully done (PR 2.5, the obligation timeline and adjustments UI,
    landed independently), so nothing from the earlier skip remains pending.
-2. Two reasonable next steps: PR 5.2 — the meter registry UI (list, create,
-   detail, edit, remove, and archive flows for PR 5.1's backend), finishing
-   the slice just started; or resuming strict numeric order at Phase 3,
-   PR 3.1 — manual payment records. Either is a legitimate choice; this is
-   noted rather than resolved so the next session doesn't have to
-   rediscover the tradeoff.
+2. Phase 3, PR 3.1 and PR 3.2 (manual payment records and UI) are now also
+   done, combined into one PR by explicit user choice rather than shipping
+   the backend alone first. PR 5.2 (the meter registry UI — list, create,
+   detail, edit, remove, and archive flows for PR 5.1's backend) remains the
+   other open item from the earlier out-of-order work; either PR 5.2 or
+   resuming strict numeric order at PR 3.3 (payment allocation engine) is a
+   legitimate next choice — noted rather than resolved so the next session
+   doesn't have to rediscover the tradeoff.
 3. Continue through the remaining numbered PRs in order unless priorities or
    domain assumptions change again.
 4. Update this roadmap whenever an item is completed, combined with a tightly

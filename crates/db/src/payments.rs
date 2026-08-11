@@ -1,0 +1,1079 @@
+//! Workspace-scoped persistence for manual payment records — append-only,
+//! mirroring `deposits`'s workspace-isolation and contract-locking
+//! conventions, simplified to just a receipt and its optional reversal
+//! (see `domain::payment`'s module doc comment for why there is no
+//! increase/return/deduction/correction kind here).
+
+use chrono::{DateTime, NaiveDate, Utc};
+use domain::payment::{ValidatedPayment, ValidatedPaymentReversal};
+use domain::validation::FieldError;
+use sqlx::FromRow;
+use uuid::Uuid;
+
+use crate::PgPool;
+
+#[derive(Debug, Clone, FromRow)]
+pub struct Payment {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub contract_id: Uuid,
+    pub kind: String,
+    pub amount_minor: i64,
+    pub currency_code: String,
+    pub received_on: NaiveDate,
+    pub method: Option<String>,
+    pub reference: Option<String>,
+    pub source: String,
+    pub note: Option<String>,
+    pub reverses_payment_id: Option<Uuid>,
+    /// The calendar month (always the first of a month) this receipt
+    /// confirms from the automatically-generated payment schedule — `None`
+    /// for an ad-hoc payment recorded outside the schedule via [`create`].
+    /// See [`confirm_scheduled`].
+    pub covers_period_start: Option<NaiveDate>,
+    pub created_at: DateTime<Utc>,
+}
+
+const PAYMENT_COLUMNS: &str = "id, workspace_id, contract_id, kind, amount_minor, currency_code, \
+     received_on, method, reference, source, note, reverses_payment_id, covers_period_start, \
+     created_at";
+
+/// Locks the parent contract `FOR SHARE` before any payment write — mirrors
+/// `recurring_charges::lock_and_check_contract`'s reasoning: every payment
+/// write needs the same cancelled/currency guard against the row locked
+/// inside its own transaction, not a stale read from before it started.
+async fn lock_contract(
+    conn: &mut sqlx::PgConnection,
+    contract_id: Uuid,
+    workspace_id: Uuid,
+) -> Result<Option<(String, String)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT status, currency_code FROM rental_contracts
+         WHERE id = $1 AND workspace_id = $2
+         FOR SHARE",
+    )
+    .bind(contract_id)
+    .bind(workspace_id)
+    .fetch_optional(conn)
+    .await
+}
+
+/// Locks the parent contract `FOR UPDATE` — used only by
+/// [`confirm_scheduled`], where the "already paid" check reads
+/// `paid_amount_minor` and then decides whether to insert: two concurrent
+/// confirmations for the same period must never both pass that check, unlike
+/// [`create`]/[`reverse`], which only need to guard against a concurrent
+/// contract cancellation and so use the lighter `FOR SHARE` in
+/// [`lock_contract`]. Mirrors `monthly_obligations::generate_for_period`'s
+/// own reasoning for choosing `FOR UPDATE` over `FOR SHARE`.
+async fn lock_contract_for_update(
+    conn: &mut sqlx::PgConnection,
+    contract_id: Uuid,
+    workspace_id: Uuid,
+) -> Result<Option<(String, String)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT status, currency_code FROM rental_contracts
+         WHERE id = $1 AND workspace_id = $2
+         FOR UPDATE",
+    )
+    .bind(contract_id)
+    .bind(workspace_id)
+    .fetch_optional(conn)
+    .await
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CreatePaymentError {
+    #[error("contract not found in workspace")]
+    ContractNotFound,
+    /// A cancelled contract's tenancy never started (see
+    /// `rental_contracts::cancel`'s doc comment), so it can never have
+    /// received a payment either — the same rule
+    /// `recurring_charges::CreateChargeError::ContractCancelled` enforces
+    /// for a new charge.
+    #[error("contract is cancelled and cannot receive new payments")]
+    ContractCancelled,
+    /// The payment's `currencyCode` doesn't match its contract's.
+    #[error("one or more fields are invalid for this contract")]
+    Validation(Vec<FieldError>),
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+}
+
+/// Records a manual receipt against a contract: locks the contract row
+/// `FOR SHARE` (the same pattern `recurring_charges::lock_and_check_contract`
+/// uses) and checks its existence/status/currency before inserting — a
+/// cancelled contract is rejected outright, and a currency mismatch is
+/// rejected as a `Validation` error. `source` is always written as
+/// `'manual'` — this function only ever backs the manual-entry endpoint.
+pub async fn create(
+    pool: &PgPool,
+    contract_id: Uuid,
+    workspace_id: Uuid,
+    payment: &ValidatedPayment,
+) -> Result<Payment, CreatePaymentError> {
+    let mut tx = pool.begin().await?;
+
+    let contract = lock_contract(&mut tx, contract_id, workspace_id).await?;
+    let Some((status, contract_currency_code)) = contract else {
+        return Err(CreatePaymentError::ContractNotFound);
+    };
+    if status == "cancelled" {
+        return Err(CreatePaymentError::ContractCancelled);
+    }
+
+    if let Err(errors) = domain::payment::validate_payment_currency_matches_contract(
+        &contract_currency_code,
+        &payment.currency_code,
+    ) {
+        return Err(CreatePaymentError::Validation(errors));
+    }
+
+    let created = sqlx::query_as::<_, Payment>(&format!(
+        "INSERT INTO payments
+             (workspace_id, contract_id, kind, amount_minor, currency_code, received_on,
+              method, reference, source, note)
+         VALUES ($1, $2, 'receipt', $3, $4, $5, $6, $7, 'manual', $8)
+         RETURNING {PAYMENT_COLUMNS}"
+    ))
+    .bind(workspace_id)
+    .bind(contract_id)
+    .bind(payment.amount_minor)
+    .bind(&payment.currency_code)
+    .bind(payment.received_on)
+    .bind(payment.method.as_str())
+    .bind(&payment.reference)
+    .bind(&payment.note)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(created)
+}
+
+/// Every payment for a contract (receipts and reversals alike), oldest
+/// received date first (then `created_at`/`id` as a deterministic
+/// tiebreak) — the same ordering `deposits::list_for_contract` uses for
+/// its ledger.
+pub async fn list_for_contract(
+    pool: &PgPool,
+    contract_id: Uuid,
+    workspace_id: Uuid,
+) -> Result<Vec<Payment>, sqlx::Error> {
+    sqlx::query_as::<_, Payment>(&format!(
+        "SELECT {PAYMENT_COLUMNS} FROM payments
+         WHERE contract_id = $1 AND workspace_id = $2
+         ORDER BY received_on, created_at, id"
+    ))
+    .bind(contract_id)
+    .bind(workspace_id)
+    .fetch_all(pool)
+    .await
+}
+
+/// The net amount actually received against a contract (every row's
+/// signed `amount_minor` summed, so an already-reversed receipt
+/// contributes nothing) — used by `rental_contracts::cancel` to block
+/// cancelling a contract that still has unaccounted-for money recorded
+/// against it, the same "money actually received/held must be dealt with
+/// before cancelling" rule `deposit_transactions`'s held-balance check
+/// already enforces. Generic over `PgExecutor` (mirroring
+/// `unit_has_current_or_future_contract`'s reasoning) so `cancel` can run
+/// this inside its own transaction, against the contract row it already
+/// locked, instead of a second, separate connection.
+pub async fn net_received_amount_minor<'e, E: sqlx::PgExecutor<'e>>(
+    executor: E,
+    contract_id: Uuid,
+    workspace_id: Uuid,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT COALESCE(SUM(amount_minor), 0)::BIGINT FROM payments
+         WHERE contract_id = $1 AND workspace_id = $2",
+    )
+    .bind(contract_id)
+    .bind(workspace_id)
+    .fetch_one(executor)
+    .await
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ReversePaymentError {
+    /// A reversal was requested against a row that is itself a reversal —
+    /// mirrors `deposits::CreateDepositTransactionError::InvalidReversal`:
+    /// reversing a reversal would make the accounting history ambiguous.
+    #[error("cannot reverse a reversal")]
+    InvalidReversal,
+    /// A reversal already exists for the requested original payment (the
+    /// database's `payments_one_reversal_per_payment` partial unique
+    /// index rejected the insert).
+    #[error("this payment has already been reversed")]
+    AlreadyReversed,
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+}
+
+/// Reverses an existing receipt: locks the parent contract `FOR SHARE`
+/// then the target payment `FOR UPDATE`, and inserts a new row with the
+/// exact opposite amount, linked back via `reverses_payment_id`. The
+/// original row is never edited — see `domain::payment`'s module doc
+/// comment.
+pub async fn reverse(
+    pool: &PgPool,
+    payment_id: Uuid,
+    workspace_id: Uuid,
+    contract_id: Uuid,
+    reversal: &ValidatedPaymentReversal,
+) -> Result<Option<Payment>, ReversePaymentError> {
+    let mut tx = pool.begin().await?;
+
+    // Locked only to serialize against a concurrent contract cancellation
+    // (which checks the net received amount) — its own fields aren't
+    // needed here.
+    lock_contract(&mut tx, contract_id, workspace_id).await?;
+
+    let target = sqlx::query_as::<_, Payment>(&format!(
+        "SELECT {PAYMENT_COLUMNS} FROM payments
+         WHERE id = $1 AND contract_id = $2 AND workspace_id = $3
+         FOR UPDATE"
+    ))
+    .bind(payment_id)
+    .bind(contract_id)
+    .bind(workspace_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some(target) = target else {
+        return Ok(None);
+    };
+    if target.kind != "receipt" {
+        return Err(ReversePaymentError::InvalidReversal);
+    }
+
+    let already_reversed: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM payments WHERE reverses_payment_id = $1)")
+            .bind(target.id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if already_reversed {
+        return Err(ReversePaymentError::AlreadyReversed);
+    }
+
+    let created = sqlx::query_as::<_, Payment>(&format!(
+        "INSERT INTO payments
+             (workspace_id, contract_id, kind, amount_minor, currency_code, received_on,
+              method, reference, source, note, reverses_payment_id, covers_period_start)
+         VALUES ($1, $2, 'reversal', $3, $4, $5, NULL, $6, 'manual', $7, $8, $9)
+         RETURNING {PAYMENT_COLUMNS}"
+    ))
+    .bind(workspace_id)
+    .bind(contract_id)
+    .bind(-target.amount_minor)
+    .bind(&target.currency_code)
+    .bind(Utc::now().date_naive())
+    .bind(&target.reference)
+    .bind(&reversal.reason)
+    .bind(target.id)
+    .bind(target.covers_period_start)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(Some(created))
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfirmScheduledPaymentError {
+    #[error("contract not found in workspace")]
+    ContractNotFound,
+    /// Same rule as [`CreatePaymentError::ContractCancelled`].
+    #[error("contract is cancelled and cannot receive new payments")]
+    ContractCancelled,
+    /// No `monthly_obligations` rows exist for this `(contract_id,
+    /// period_start)` — there is nothing to confirm. `db::payment_schedule
+    /// ::list_for_contract` never surfaces a period without generated
+    /// obligations, so in practice this only guards against a stale or
+    /// hand-crafted period, not an expected path through the UI.
+    #[error("no expected payment is scheduled for this period")]
+    PeriodNotScheduled,
+    /// Confirmed payments already covering this period meet or exceed the
+    /// expected total — confirming again would double-count it. Guards
+    /// against a double-submitted click, the same shape
+    /// [`ReversePaymentError::AlreadyReversed`] guards against.
+    #[error("this period has already been confirmed as paid")]
+    AlreadyPaid,
+    #[error("one or more fields are invalid for this confirmation")]
+    Validation(Vec<FieldError>),
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+}
+
+/// A receipt confirming from the automatically-generated payment schedule
+/// is always recorded as a bank transfer — the two-button "Přišlo
+/// dnes"/"Přišlo…" confirmation flow this backs never asks the landlord to
+/// pick a method, since that would defeat the point of a one-click
+/// confirmation. A landlord who actually received it by cash/card/other
+/// method instead can still record that precisely via the ordinary ad-hoc
+/// [`create`] entry point.
+const SCHEDULED_PAYMENT_METHOD: &str = "bank_transfer";
+
+/// Confirms a payment-schedule period as received: locks the contract row
+/// `FOR UPDATE` (see [`lock_contract_for_update`] — deliberately the
+/// exclusive lock, not [`lock_contract`]'s `FOR SHARE`, so two concurrent
+/// confirmations for the same period serialize instead of both reading
+/// "not yet paid" and both inserting a receipt), computes the period's
+/// expected total directly from `monthly_obligations` (never trusted from
+/// the caller — the amount is never user-typed for a schedule confirmation,
+/// unlike the ad-hoc [`create`] entry point), and inserts a receipt for the
+/// outstanding amount (the expected total minus whatever already covers
+/// this period) with `covers_period_start` set. Rejects a period with
+/// nothing scheduled, and a period already fully confirmed (see
+/// [`ConfirmScheduledPaymentError::AlreadyPaid`]) — both checked against
+/// rows locked/read inside this same transaction, not a stale read from
+/// before it started.
+pub async fn confirm_scheduled(
+    pool: &PgPool,
+    contract_id: Uuid,
+    workspace_id: Uuid,
+    period_start: NaiveDate,
+    received_on: NaiveDate,
+) -> Result<Payment, ConfirmScheduledPaymentError> {
+    if let Err(errors) =
+        domain::payment::validate_received_on_not_in_future(received_on, Utc::now().date_naive())
+    {
+        return Err(ConfirmScheduledPaymentError::Validation(errors));
+    }
+
+    let mut tx = pool.begin().await?;
+
+    let contract = lock_contract_for_update(&mut tx, contract_id, workspace_id).await?;
+    let Some((status, currency_code)) = contract else {
+        return Err(ConfirmScheduledPaymentError::ContractNotFound);
+    };
+    if status == "cancelled" {
+        return Err(ConfirmScheduledPaymentError::ContractCancelled);
+    }
+
+    let expected_amount_minor: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(amount_minor), 0)::BIGINT FROM monthly_obligations
+         WHERE contract_id = $1 AND workspace_id = $2 AND period_start = $3",
+    )
+    .bind(contract_id)
+    .bind(workspace_id)
+    .bind(period_start)
+    .fetch_one(&mut *tx)
+    .await?;
+    if expected_amount_minor <= 0 {
+        return Err(ConfirmScheduledPaymentError::PeriodNotScheduled);
+    }
+
+    let paid_amount_minor: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(amount_minor), 0)::BIGINT FROM payments
+         WHERE contract_id = $1 AND workspace_id = $2 AND covers_period_start = $3",
+    )
+    .bind(contract_id)
+    .bind(workspace_id)
+    .bind(period_start)
+    .fetch_one(&mut *tx)
+    .await?;
+    if paid_amount_minor >= expected_amount_minor {
+        return Err(ConfirmScheduledPaymentError::AlreadyPaid);
+    }
+
+    let created = sqlx::query_as::<_, Payment>(&format!(
+        "INSERT INTO payments
+             (workspace_id, contract_id, kind, amount_minor, currency_code, received_on,
+              method, source, covers_period_start)
+         VALUES ($1, $2, 'receipt', $3, $4, $5, $6, 'manual', $7)
+         RETURNING {PAYMENT_COLUMNS}"
+    ))
+    .bind(workspace_id)
+    .bind(contract_id)
+    .bind(expected_amount_minor - paid_amount_minor)
+    .bind(&currency_code)
+    .bind(received_on)
+    .bind(SCHEDULED_PAYMENT_METHOD)
+    .bind(period_start)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(created)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::test_pool;
+    use chrono::Datelike;
+    use domain::payment::{
+        validate_new_payment, validate_new_payment_reversal, NewPayment, NewPaymentReversal,
+        PaymentMethod,
+    };
+    use domain::person::{validate_new_person, NewPerson};
+    use domain::property::{validate_new_property, NewProperty};
+    use domain::rental_contract::{validate_new_rental_contract, NewRentalContract};
+    use domain::unit::{validate_new_unit, NewUnit};
+
+    async fn create_workspace(pool: &PgPool) -> Uuid {
+        crate::workspaces::create(pool, &format!("Ws {}", Uuid::new_v4()))
+            .await
+            .unwrap()
+            .id
+    }
+
+    async fn create_contract(pool: &PgPool, workspace_id: Uuid) -> Uuid {
+        create_contract_starting(
+            pool,
+            workspace_id,
+            NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+        )
+        .await
+    }
+
+    /// Like [`create_contract`], but with a caller-chosen `starts_on` —
+    /// needed by any test that also cancels the contract, since
+    /// cancellation requires `starts_on` to still be in the future
+    /// relative to *today*.
+    async fn create_contract_starting(
+        pool: &PgPool,
+        workspace_id: Uuid,
+        starts_on: NaiveDate,
+    ) -> Uuid {
+        let property = validate_new_property(NewProperty {
+            name: format!("Prop {}", Uuid::new_v4()),
+            street: "Testovaci".to_string(),
+            house_number: "1".to_string(),
+            address_line_2: None,
+            city: "Praha".to_string(),
+            postal_code: "10000".to_string(),
+            country_code: "CZ".to_string(),
+            note: None,
+        })
+        .unwrap();
+        let unit = validate_new_unit(NewUnit {
+            name: "Byt 1".to_string(),
+            unit_number: None,
+            unit_type: "apartment".to_string(),
+            floor_number: Some(0),
+            floor_label: None,
+            disposition: None,
+            area_m2: None,
+            note: None,
+        })
+        .unwrap();
+        let (_property, units) =
+            crate::properties::create_with_units(pool, workspace_id, &property, &[unit])
+                .await
+                .unwrap();
+        let unit_id = units[0].id;
+
+        let person = validate_new_person(NewPerson {
+            first_name: "Jan".to_string(),
+            last_name: "Novak".to_string(),
+            email: Some(format!("jan-{}@example.test", Uuid::new_v4())),
+            phone: None,
+            date_of_birth: None,
+            address: None,
+            note: None,
+        })
+        .unwrap();
+        let contract = validate_new_rental_contract(NewRentalContract {
+            unit_id,
+            contract_number: None,
+            starts_on,
+            ends_on: None,
+            monthly_rent_amount_minor: 1_450_000,
+            currency_code: "CZK".to_string(),
+            payment_due_day: 15,
+            required_deposit_amount_minor: 2_900_000,
+            note: None,
+        })
+        .unwrap();
+        let parties = vec![crate::rental_contracts::PartyInput {
+            person: crate::rental_contracts::PartyPersonInput::New(Box::new(person)),
+            is_primary_contact: true,
+        }];
+        let (created, _) =
+            crate::rental_contracts::create_with_parties(pool, workspace_id, &contract, &parties)
+                .await
+                .unwrap();
+        created.id
+    }
+
+    fn sample_payment(amount_minor: i64, received_on: NaiveDate) -> ValidatedPayment {
+        validate_new_payment(
+            NewPayment {
+                amount_minor,
+                currency_code: "CZK".to_string(),
+                received_on,
+                method: PaymentMethod::BankTransfer,
+                reference: Some("VS 2027001".to_string()),
+                note: None,
+            },
+            Utc::now().date_naive(),
+        )
+        .unwrap()
+    }
+
+    fn sample_reversal(reason: &str) -> ValidatedPaymentReversal {
+        validate_new_payment_reversal(NewPaymentReversal {
+            reason: reason.to_string(),
+        })
+        .unwrap()
+    }
+
+    /// A `received_on` a payment test can safely use: `received_on` must
+    /// never be in the future relative to the *real* clock
+    /// (`domain::payment::validate_new_payment`), unlike a contract's own
+    /// `starts_on` elsewhere in this file, which only ever compares
+    /// against other fixed dates, not against today.
+    fn days_ago(days: i64) -> NaiveDate {
+        Utc::now().date_naive() - chrono::Duration::days(days)
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn creates_and_lists_a_payment_for_a_contract() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+
+        let payment = sample_payment(145_000, days_ago(30));
+        let created = create(&pool, contract_id, workspace_id, &payment)
+            .await
+            .unwrap();
+        assert_eq!(created.contract_id, contract_id);
+        assert_eq!(created.kind, "receipt");
+        assert_eq!(created.amount_minor, 145_000);
+        assert_eq!(created.currency_code, "CZK");
+        assert_eq!(created.method.as_deref(), Some("bank_transfer"));
+        assert_eq!(created.reference.as_deref(), Some("VS 2027001"));
+        assert_eq!(created.source, "manual");
+
+        let listed = list_for_contract(&pool, contract_id, workspace_id)
+            .await
+            .unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, created.id);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn create_rejects_a_contract_from_another_workspace() {
+        let pool = test_pool().await;
+        let workspace_a = create_workspace(&pool).await;
+        let workspace_b = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_a).await;
+
+        let payment = sample_payment(145_000, days_ago(30));
+        let result = create(&pool, contract_id, workspace_b, &payment).await;
+        assert!(matches!(result, Err(CreatePaymentError::ContractNotFound)));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn create_rejects_a_cancelled_contract() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let future_start = Utc::now().date_naive() + chrono::Duration::days(60);
+        let contract_id = create_contract_starting(&pool, workspace_id, future_start).await;
+        crate::rental_contracts::cancel(&pool, contract_id, workspace_id)
+            .await
+            .unwrap();
+
+        let payment = sample_payment(145_000, Utc::now().date_naive());
+        let result = create(&pool, contract_id, workspace_id, &payment).await;
+        assert!(matches!(result, Err(CreatePaymentError::ContractCancelled)));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn create_allows_a_terminated_contract() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+        crate::rental_contracts::terminate(
+            &pool,
+            contract_id,
+            workspace_id,
+            NaiveDate::from_ymd_opt(2027, 6, 30).unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let payment = sample_payment(145_000, days_ago(30));
+        assert!(create(&pool, contract_id, workspace_id, &payment)
+            .await
+            .is_ok());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn create_rejects_a_currency_mismatch_with_the_contract() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        // create_contract's contract always uses CZK.
+        let contract_id = create_contract(&pool, workspace_id).await;
+
+        let payment = validate_new_payment(
+            NewPayment {
+                amount_minor: 145_000,
+                currency_code: "EUR".to_string(),
+                received_on: days_ago(30),
+                method: PaymentMethod::Cash,
+                reference: None,
+                note: None,
+            },
+            Utc::now().date_naive(),
+        )
+        .unwrap();
+
+        let result = create(&pool, contract_id, workspace_id, &payment).await;
+        let Err(CreatePaymentError::Validation(errors)) = result else {
+            panic!("expected a Validation error, got {result:?}");
+        };
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "currencyCode" && e.code == "must_match_contract_currency"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn list_for_contract_is_isolated_by_workspace() {
+        let pool = test_pool().await;
+        let workspace_a = create_workspace(&pool).await;
+        let workspace_b = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_a).await;
+        create(
+            &pool,
+            contract_id,
+            workspace_a,
+            &sample_payment(145_000, days_ago(30)),
+        )
+        .await
+        .unwrap();
+
+        let listed = list_for_contract(&pool, contract_id, workspace_b)
+            .await
+            .unwrap();
+        assert!(listed.is_empty());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn multiple_payments_are_ordered_by_received_date() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+
+        let earlier = days_ago(60);
+        let later = days_ago(10);
+        create(
+            &pool,
+            contract_id,
+            workspace_id,
+            &sample_payment(145_000, later),
+        )
+        .await
+        .unwrap();
+        create(
+            &pool,
+            contract_id,
+            workspace_id,
+            &sample_payment(145_000, earlier),
+        )
+        .await
+        .unwrap();
+
+        let listed = list_for_contract(&pool, contract_id, workspace_id)
+            .await
+            .unwrap();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].received_on, earlier);
+        assert_eq!(listed[1].received_on, later);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn reverse_creates_an_opposite_row_linked_to_the_original() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+
+        let created = create(
+            &pool,
+            contract_id,
+            workspace_id,
+            &sample_payment(145_000, days_ago(30)),
+        )
+        .await
+        .unwrap();
+
+        let reversal = reverse(
+            &pool,
+            created.id,
+            workspace_id,
+            contract_id,
+            &sample_reversal("Entered twice by mistake"),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(reversal.kind, "reversal");
+        assert_eq!(reversal.amount_minor, -145_000);
+        assert_eq!(reversal.reverses_payment_id, Some(created.id));
+        assert_eq!(reversal.note.as_deref(), Some("Entered twice by mistake"));
+
+        let listed = list_for_contract(&pool, contract_id, workspace_id)
+            .await
+            .unwrap();
+        assert_eq!(listed.len(), 2);
+
+        let net = net_received_amount_minor(&pool, contract_id, workspace_id)
+            .await
+            .unwrap();
+        assert_eq!(net, 0);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn reverse_rejects_a_payment_that_was_already_reversed() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+
+        let created = create(
+            &pool,
+            contract_id,
+            workspace_id,
+            &sample_payment(145_000, days_ago(30)),
+        )
+        .await
+        .unwrap();
+        reverse(
+            &pool,
+            created.id,
+            workspace_id,
+            contract_id,
+            &sample_reversal("First reversal"),
+        )
+        .await
+        .unwrap();
+
+        let result = reverse(
+            &pool,
+            created.id,
+            workspace_id,
+            contract_id,
+            &sample_reversal("Second attempt"),
+        )
+        .await;
+        assert!(matches!(result, Err(ReversePaymentError::AlreadyReversed)));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn reverse_rejects_reversing_a_reversal() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+
+        let created = create(
+            &pool,
+            contract_id,
+            workspace_id,
+            &sample_payment(145_000, days_ago(30)),
+        )
+        .await
+        .unwrap();
+        let reversal = reverse(
+            &pool,
+            created.id,
+            workspace_id,
+            contract_id,
+            &sample_reversal("Entered twice by mistake"),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        let result = reverse(
+            &pool,
+            reversal.id,
+            workspace_id,
+            contract_id,
+            &sample_reversal("Trying to reverse the reversal"),
+        )
+        .await;
+        assert!(matches!(result, Err(ReversePaymentError::InvalidReversal)));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn reverse_returns_none_for_a_missing_payment() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+        let result = reverse(
+            &pool,
+            Uuid::new_v4(),
+            workspace_id,
+            contract_id,
+            &sample_reversal("Reason"),
+        )
+        .await
+        .unwrap();
+        assert!(result.is_none());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn reverse_is_isolated_by_workspace() {
+        let pool = test_pool().await;
+        let workspace_a = create_workspace(&pool).await;
+        let workspace_b = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_a).await;
+
+        let created = create(
+            &pool,
+            contract_id,
+            workspace_a,
+            &sample_payment(145_000, days_ago(30)),
+        )
+        .await
+        .unwrap();
+
+        let result = reverse(
+            &pool,
+            created.id,
+            workspace_b,
+            contract_id,
+            &sample_reversal("Reason"),
+        )
+        .await
+        .unwrap();
+        assert!(result.is_none());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn net_received_amount_is_zero_with_no_payments() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+        let net = net_received_amount_minor(&pool, contract_id, workspace_id)
+            .await
+            .unwrap();
+        assert_eq!(net, 0);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn confirm_scheduled_creates_a_receipt_for_the_expected_total() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+        let period = NaiveDate::from_ymd_opt(2027, 3, 1).unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_id, period)
+            .await
+            .unwrap();
+
+        let today = Utc::now().date_naive();
+        let confirmed = confirm_scheduled(&pool, contract_id, workspace_id, period, today)
+            .await
+            .unwrap();
+        assert_eq!(confirmed.kind, "receipt");
+        assert_eq!(confirmed.amount_minor, 1_450_000);
+        assert_eq!(confirmed.currency_code, "CZK");
+        assert_eq!(confirmed.method.as_deref(), Some("bank_transfer"));
+        assert_eq!(confirmed.covers_period_start, Some(period));
+        assert_eq!(confirmed.received_on, today);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn confirm_scheduled_rejects_a_period_with_nothing_scheduled() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+        let period = NaiveDate::from_ymd_opt(2027, 3, 1).unwrap();
+
+        let result = confirm_scheduled(
+            &pool,
+            contract_id,
+            workspace_id,
+            period,
+            Utc::now().date_naive(),
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(ConfirmScheduledPaymentError::PeriodNotScheduled)
+        ));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn confirm_scheduled_rejects_a_period_already_fully_paid() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+        let period = NaiveDate::from_ymd_opt(2027, 3, 1).unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_id, period)
+            .await
+            .unwrap();
+        let today = Utc::now().date_naive();
+        confirm_scheduled(&pool, contract_id, workspace_id, period, today)
+            .await
+            .unwrap();
+
+        let result = confirm_scheduled(&pool, contract_id, workspace_id, period, today).await;
+        assert!(matches!(
+            result,
+            Err(ConfirmScheduledPaymentError::AlreadyPaid)
+        ));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn confirm_scheduled_rejects_a_cancelled_contract() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let future_start = Utc::now().date_naive() + chrono::Duration::days(60);
+        let contract_id = create_contract_starting(&pool, workspace_id, future_start).await;
+        crate::monthly_obligations::generate_for_period(
+            &pool,
+            contract_id,
+            workspace_id,
+            NaiveDate::from_ymd_opt(future_start.year(), future_start.month(), 1).unwrap(),
+        )
+        .await
+        .unwrap();
+        crate::rental_contracts::cancel(&pool, contract_id, workspace_id)
+            .await
+            .unwrap();
+
+        let result = confirm_scheduled(
+            &pool,
+            contract_id,
+            workspace_id,
+            NaiveDate::from_ymd_opt(future_start.year(), future_start.month(), 1).unwrap(),
+            Utc::now().date_naive(),
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(ConfirmScheduledPaymentError::ContractCancelled)
+        ));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn confirm_scheduled_rejects_a_received_on_in_the_future() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+        let period = NaiveDate::from_ymd_opt(2027, 3, 1).unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_id, period)
+            .await
+            .unwrap();
+
+        let far_future = Utc::now().date_naive() + chrono::Duration::days(3650);
+        let result = confirm_scheduled(&pool, contract_id, workspace_id, period, far_future).await;
+        let Err(ConfirmScheduledPaymentError::Validation(errors)) = result else {
+            panic!("expected a Validation error, got {result:?}");
+        };
+        assert!(errors.iter().any(|e| e.field == "receivedOn"));
+    }
+
+    /// Two concurrent confirmations for the same period must never both
+    /// succeed — the `FOR UPDATE` lock in [`lock_contract_for_update`]
+    /// serializes them, so the second sees the first's receipt and is
+    /// rejected as `AlreadyPaid` instead of double-recording the amount.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn concurrent_confirmations_for_the_same_period_do_not_double_pay() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+        let period = NaiveDate::from_ymd_opt(2027, 3, 1).unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_id, period)
+            .await
+            .unwrap();
+        let today = Utc::now().date_naive();
+
+        let (first, second) = tokio::join!(
+            confirm_scheduled(&pool, contract_id, workspace_id, period, today),
+            confirm_scheduled(&pool, contract_id, workspace_id, period, today),
+        );
+        let outcomes = [first, second];
+        assert_eq!(outcomes.iter().filter(|r| r.is_ok()).count(), 1);
+        assert_eq!(
+            outcomes
+                .iter()
+                .filter(|r| matches!(r, Err(ConfirmScheduledPaymentError::AlreadyPaid)))
+                .count(),
+            1
+        );
+
+        let net: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(amount_minor), 0)::BIGINT FROM payments \
+             WHERE contract_id = $1 AND workspace_id = $2 AND covers_period_start = $3",
+        )
+        .bind(contract_id)
+        .bind(workspace_id)
+        .bind(period)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(net, 1_450_000);
+    }
+
+    /// Reversing a schedule-confirming receipt must copy its
+    /// `covers_period_start` onto the reversal row, or the period would
+    /// still look paid after the reversal.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn reversing_a_scheduled_confirmation_copies_covers_period_start() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+        let period = NaiveDate::from_ymd_opt(2027, 3, 1).unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_id, period)
+            .await
+            .unwrap();
+        let confirmed = confirm_scheduled(
+            &pool,
+            contract_id,
+            workspace_id,
+            period,
+            Utc::now().date_naive(),
+        )
+        .await
+        .unwrap();
+
+        let reversal = reverse(
+            &pool,
+            confirmed.id,
+            workspace_id,
+            contract_id,
+            &sample_reversal("Recorded against the wrong month"),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(reversal.covers_period_start, Some(period));
+
+        let net: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(amount_minor), 0)::BIGINT FROM payments \
+             WHERE contract_id = $1 AND workspace_id = $2 AND covers_period_start = $3",
+        )
+        .bind(contract_id)
+        .bind(workspace_id)
+        .bind(period)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(net, 0);
+    }
+}

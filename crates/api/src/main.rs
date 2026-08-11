@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use api::config::Config;
 use api::state::AppState;
-use api::{build_router, rate_limit, telemetry};
+use api::{build_router, rate_limit, scheduler, telemetry};
 
 /// Upper bound on how long graceful shutdown waits for in-flight requests
 /// to finish after a shutdown signal, before forcing the process to exit
@@ -48,6 +48,11 @@ async fn main() -> anyhow::Result<()> {
         config: Arc::new(config),
         db_pool,
     };
+
+    // Keeps every current contract's payment schedule generated for this
+    // month and next month without anyone needing to open a page first —
+    // see `scheduler`'s module doc comment.
+    scheduler::spawn_daily_sweep(state.clone());
 
     let auth_governor_config = rate_limit::auth_governor_config();
 
