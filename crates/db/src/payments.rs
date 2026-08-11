@@ -368,6 +368,15 @@ mod tests {
         .unwrap()
     }
 
+    /// A `received_on` a payment test can safely use: `received_on` must
+    /// never be in the future relative to the *real* clock
+    /// (`domain::payment::validate_new_payment`), unlike a contract's own
+    /// `starts_on` elsewhere in this file, which only ever compares
+    /// against other fixed dates, not against today.
+    fn days_ago(days: i64) -> NaiveDate {
+        Utc::now().date_naive() - chrono::Duration::days(days)
+    }
+
     #[tokio::test]
     #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
     async fn creates_and_lists_a_payment_for_a_contract() {
@@ -375,7 +384,7 @@ mod tests {
         let workspace_id = create_workspace(&pool).await;
         let contract_id = create_contract(&pool, workspace_id).await;
 
-        let payment = sample_payment(145_000, NaiveDate::from_ymd_opt(2027, 1, 15).unwrap());
+        let payment = sample_payment(145_000, days_ago(30));
         let created = create(&pool, contract_id, workspace_id, &payment)
             .await
             .unwrap();
@@ -402,7 +411,7 @@ mod tests {
         let workspace_b = create_workspace(&pool).await;
         let contract_id = create_contract(&pool, workspace_a).await;
 
-        let payment = sample_payment(145_000, NaiveDate::from_ymd_opt(2027, 1, 15).unwrap());
+        let payment = sample_payment(145_000, days_ago(30));
         let result = create(&pool, contract_id, workspace_b, &payment).await;
         assert!(matches!(result, Err(CreatePaymentError::ContractNotFound)));
     }
@@ -438,7 +447,7 @@ mod tests {
         .await
         .unwrap();
 
-        let payment = sample_payment(145_000, NaiveDate::from_ymd_opt(2027, 3, 15).unwrap());
+        let payment = sample_payment(145_000, days_ago(30));
         assert!(create(&pool, contract_id, workspace_id, &payment)
             .await
             .is_ok());
@@ -456,7 +465,7 @@ mod tests {
             NewPayment {
                 amount_minor: 145_000,
                 currency_code: "EUR".to_string(),
-                received_on: NaiveDate::from_ymd_opt(2027, 1, 15).unwrap(),
+                received_on: days_ago(30),
                 method: PaymentMethod::Cash,
                 reference: None,
                 note: None,
@@ -485,7 +494,7 @@ mod tests {
             &pool,
             contract_id,
             workspace_a,
-            &sample_payment(145_000, NaiveDate::from_ymd_opt(2027, 1, 15).unwrap()),
+            &sample_payment(145_000, days_ago(30)),
         )
         .await
         .unwrap();
@@ -503,11 +512,13 @@ mod tests {
         let workspace_id = create_workspace(&pool).await;
         let contract_id = create_contract(&pool, workspace_id).await;
 
+        let earlier = days_ago(60);
+        let later = days_ago(10);
         create(
             &pool,
             contract_id,
             workspace_id,
-            &sample_payment(145_000, NaiveDate::from_ymd_opt(2027, 3, 1).unwrap()),
+            &sample_payment(145_000, later),
         )
         .await
         .unwrap();
@@ -515,7 +526,7 @@ mod tests {
             &pool,
             contract_id,
             workspace_id,
-            &sample_payment(145_000, NaiveDate::from_ymd_opt(2027, 1, 1).unwrap()),
+            &sample_payment(145_000, earlier),
         )
         .await
         .unwrap();
@@ -524,14 +535,8 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(listed.len(), 2);
-        assert_eq!(
-            listed[0].received_on,
-            NaiveDate::from_ymd_opt(2027, 1, 1).unwrap()
-        );
-        assert_eq!(
-            listed[1].received_on,
-            NaiveDate::from_ymd_opt(2027, 3, 1).unwrap()
-        );
+        assert_eq!(listed[0].received_on, earlier);
+        assert_eq!(listed[1].received_on, later);
     }
 
     #[tokio::test]
@@ -545,7 +550,7 @@ mod tests {
             &pool,
             contract_id,
             workspace_id,
-            &sample_payment(145_000, NaiveDate::from_ymd_opt(2027, 1, 15).unwrap()),
+            &sample_payment(145_000, days_ago(30)),
         )
         .await
         .unwrap();
@@ -587,7 +592,7 @@ mod tests {
             &pool,
             contract_id,
             workspace_id,
-            &sample_payment(145_000, NaiveDate::from_ymd_opt(2027, 1, 15).unwrap()),
+            &sample_payment(145_000, days_ago(30)),
         )
         .await
         .unwrap();
@@ -623,7 +628,7 @@ mod tests {
             &pool,
             contract_id,
             workspace_id,
-            &sample_payment(145_000, NaiveDate::from_ymd_opt(2027, 1, 15).unwrap()),
+            &sample_payment(145_000, days_ago(30)),
         )
         .await
         .unwrap();
@@ -679,7 +684,7 @@ mod tests {
             &pool,
             contract_id,
             workspace_a,
-            &sample_payment(145_000, NaiveDate::from_ymd_opt(2027, 1, 15).unwrap()),
+            &sample_payment(145_000, days_ago(30)),
         )
         .await
         .unwrap();

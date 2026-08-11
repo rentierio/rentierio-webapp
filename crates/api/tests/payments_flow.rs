@@ -218,6 +218,15 @@ fn sample_payment_payload(amount_minor: i64, received_on: &str) -> Value {
     })
 }
 
+/// A `receivedOn` a payment test can safely use: `receivedOn` must never be
+/// in the future relative to the *real* clock (`domain::payment::
+/// validate_new_payment`), unlike this file's other fixed 2027-dated
+/// values (contract `startsOn`, adjustment-style `effectiveOn` on other
+/// flows), which only ever compare against each other, not against today.
+fn days_ago(days: i64) -> String {
+    (Utc::now().date_naive() - chrono::Duration::days(days)).to_string()
+}
+
 async fn create_payment(
     app: &axum::Router,
     token: &str,
@@ -294,11 +303,12 @@ async fn creates_and_lists_a_payment() {
     let (_workspace, token) = provision_workspace(&state, "payments-basic").await;
     let contract_id = create_contract_via_http(&app, &token).await;
 
+    let received_on = days_ago(30);
     let response = create_payment(
         &app,
         &token,
         &contract_id,
-        sample_payment_payload(145_000, "2027-03-15"),
+        sample_payment_payload(145_000, &received_on),
     )
     .await;
     assert_eq!(response.status(), StatusCode::CREATED);
@@ -307,7 +317,7 @@ async fn creates_and_lists_a_payment() {
     assert_eq!(body["kind"], "receipt");
     assert_eq!(body["amountMinor"], 145_000);
     assert_eq!(body["currencyCode"], "CZK");
-    assert_eq!(body["receivedOn"], "2027-03-15");
+    assert_eq!(body["receivedOn"], received_on);
     assert_eq!(body["method"], "bank_transfer");
     assert_eq!(body["reference"], "VS 2027001");
     assert_eq!(body["source"], "manual");
@@ -325,26 +335,28 @@ async fn lists_multiple_payments_ordered_by_received_date() {
     let (_workspace, token) = provision_workspace(&state, "payments-order").await;
     let contract_id = create_contract_via_http(&app, &token).await;
 
+    let earlier = days_ago(60);
+    let later = days_ago(10);
     create_payment(
         &app,
         &token,
         &contract_id,
-        sample_payment_payload(145_000, "2027-03-01"),
+        sample_payment_payload(145_000, &later),
     )
     .await;
     create_payment(
         &app,
         &token,
         &contract_id,
-        sample_payment_payload(145_000, "2027-01-01"),
+        sample_payment_payload(145_000, &earlier),
     )
     .await;
 
     let listed = json_body(list_payments(&app, &token, &contract_id).await).await;
     let payments = listed["payments"].as_array().unwrap();
     assert_eq!(payments.len(), 2);
-    assert_eq!(payments[0]["receivedOn"], "2027-01-01");
-    assert_eq!(payments[1]["receivedOn"], "2027-03-01");
+    assert_eq!(payments[0]["receivedOn"], earlier);
+    assert_eq!(payments[1]["receivedOn"], later);
 }
 
 #[tokio::test]
@@ -358,7 +370,7 @@ async fn create_rejects_a_non_positive_amount_with_field_details() {
         &app,
         &token,
         &contract_id,
-        sample_payment_payload(0, "2027-03-15"),
+        sample_payment_payload(0, &days_ago(30)),
     )
     .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
@@ -377,7 +389,7 @@ async fn create_rejects_a_currency_mismatch_with_the_contract() {
     let (_workspace, token) = provision_workspace(&state, "payments-currency").await;
     let contract_id = create_contract_via_http(&app, &token).await;
 
-    let mut payload = sample_payment_payload(145_000, "2027-03-15");
+    let mut payload = sample_payment_payload(145_000, &days_ago(30));
     payload["currencyCode"] = json!("EUR");
     let response = create_payment(&app, &token, &contract_id, payload).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
@@ -462,7 +474,7 @@ async fn create_allows_a_terminated_contract() {
         &app,
         &token,
         &contract_id,
-        sample_payment_payload(145_000, "2027-03-15"),
+        sample_payment_payload(145_000, &days_ago(30)),
     )
     .await;
     assert_eq!(response.status(), StatusCode::CREATED);
@@ -480,7 +492,7 @@ async fn workspace_a_cannot_create_or_list_payments_on_workspace_bs_contract() {
         &app,
         &token_a,
         &contract_id,
-        sample_payment_payload(145_000, "2027-03-15"),
+        sample_payment_payload(145_000, &days_ago(30)),
     )
     .await;
     assert_eq!(create_response.status(), StatusCode::NOT_FOUND);
@@ -509,7 +521,7 @@ async fn reverses_a_payment_and_lists_both_rows() {
             &app,
             &token,
             &contract_id,
-            sample_payment_payload(145_000, "2027-03-15"),
+            sample_payment_payload(145_000, &days_ago(30)),
         )
         .await,
     )
@@ -547,7 +559,7 @@ async fn reverse_rejects_a_blank_reason() {
             &app,
             &token,
             &contract_id,
-            sample_payment_payload(145_000, "2027-03-15"),
+            sample_payment_payload(145_000, &days_ago(30)),
         )
         .await,
     )
@@ -574,7 +586,7 @@ async fn reverse_rejects_a_payment_that_was_already_reversed() {
             &app,
             &token,
             &contract_id,
-            sample_payment_payload(145_000, "2027-03-15"),
+            sample_payment_payload(145_000, &days_ago(30)),
         )
         .await,
     )
@@ -602,7 +614,7 @@ async fn reverse_rejects_reversing_a_reversal() {
             &app,
             &token,
             &contract_id,
-            sample_payment_payload(145_000, "2027-03-15"),
+            sample_payment_payload(145_000, &days_ago(30)),
         )
         .await,
     )
@@ -641,7 +653,7 @@ async fn workspace_a_cannot_reverse_a_payment_on_workspace_bs_contract() {
             &app,
             &token_b,
             &contract_id,
-            sample_payment_payload(145_000, "2027-03-15"),
+            sample_payment_payload(145_000, &days_ago(30)),
         )
         .await,
     )
