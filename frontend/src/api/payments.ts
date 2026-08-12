@@ -43,8 +43,35 @@ export interface ReversePaymentInput {
   reason: string;
 }
 
+/** One period's before/after amount in a reallocation's own snapshot —
+ * the same shape as `PaymentAllocation`, minus its own `id`, since these
+ * entries are read-only history, never something a caller looks up by id. */
+export interface ReallocationEntry {
+  periodStart: string;
+  amountMinor: number;
+}
+
+export interface PaymentReallocation {
+  id: string;
+  reason: string;
+  before: ReallocationEntry[];
+  after: ReallocationEntry[];
+  createdAt: string;
+}
+
+export interface PaymentReallocationListResponse {
+  reallocations: PaymentReallocation[];
+}
+
+export interface ReallocatePaymentInput {
+  reason: string;
+  allocations: ReallocationEntry[];
+}
+
 export const paymentKeys = {
   list: (contractId: string) => ["payments", contractId] as const,
+  reallocations: (contractId: string, paymentId: string) =>
+    ["payments", contractId, paymentId, "reallocations"] as const,
 };
 
 export function fetchPayments(fetcher: AuthenticatedFetch, contractId: string, signal?: AbortSignal) {
@@ -68,4 +95,29 @@ export function reversePayment(
     method: "POST",
     body: JSON.stringify(input),
   });
+}
+
+export function reallocatePayment(
+  fetcher: AuthenticatedFetch,
+  contractId: string,
+  paymentId: string,
+  input: ReallocatePaymentInput,
+) {
+  return requestJson<Payment>(fetcher, `/rental-contracts/${contractId}/payments/${paymentId}/reallocate`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function fetchPaymentReallocations(
+  fetcher: AuthenticatedFetch,
+  contractId: string,
+  paymentId: string,
+  signal?: AbortSignal,
+) {
+  return requestJson<PaymentReallocationListResponse>(
+    fetcher,
+    `/rental-contracts/${contractId}/payments/${paymentId}/reallocations`,
+    { signal },
+  );
 }

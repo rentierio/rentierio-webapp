@@ -936,11 +936,128 @@ covered by more than one payment's allocations.
   amountMinor}`) replaces the old `coversPeriodStart` field — empty for a
   payment not yet allocated to anything.
 - Out of scope for this slice, do not build speculatively: a manual
-  allocation editor and reallocation UI (PR 3.4), an arrears/account-
-  balance view as of a selected date (PR 3.5), and bank statement import/
-  matching (PR 3.6/3.7). Allocation stays aggregate-per-month, not
-  per-charge-category, for the same landlord-chosen reason PR 3.2.5
-  already established.
+  allocation editor and reallocation UI (PR 3.4, see below), an
+  arrears/account-balance view as of a selected date (PR 3.5), and bank
+  statement import/matching (PR 3.6/3.7). Allocation stays
+  aggregate-per-month, not per-charge-category, for the same
+  landlord-chosen reason PR 3.2.5 already established.
+
+## Payment allocation review and correction
+
+The fourth Phase 3 slice, PR 3.4 — the manual allocation editor and
+reallocation UI PR 3.3 explicitly deferred. `payment_allocations` (above)
+remains a **current-state** table: its rows already get silently deleted
+wherever the obligations they were computed from become invalid, and the
+automatic oldest-due-first algorithm is a sensible default, not always what
+actually happened. This slice lets a landlord correct that, with its own
+audit trail — never by editing `payment_allocations` rows in place and
+calling it done.
+
+- **`payment_reallocations`/`payment_reallocation_entries`** are a
+  separate, append-only audit trail — deliberately not a "make
+  `payment_allocations` itself immutable history" redesign, which would
+  have meant reworking every existing invalidation site (see "Payment
+  allocation" above) for a table that was never meant to be permanent
+  history in the first place. One `payment_reallocations` row per manual
+  reallocation action (`workspace_id`, `contract_id`, `payment_id`, a
+  required `reason` — the same "an audit trail nobody has to explain
+  isn't one" rule `adjustments.reason` already establishes), plus a
+  `payment_reallocation_entries` before/after snapshot (`side` `'before'`/
+  `'after'`, `period_start`, `amount_minor`) capturing exactly what
+  changed. `db::payments::reallocate` writes both this and the live
+  `payment_allocations` rows together, in one transaction — the audit
+  entry is never separately reconstructable from `payment_allocations`'
+  own current state, since that table doesn't preserve history.
+- **A reallocation replaces a receipt's *entire* current allocation in one
+  call — never an incremental add/remove of individual rows**, and is
+  deliberately scoped to one payment's own money: moving an amount between
+  two *different* payments isn't supported. A landlord who wants that
+  reallocates each payment separately, since each is independently
+  bounded by its own `amountMinor`
+  (`domain::payment_allocation::validate_reallocation_total_within_payment_amount`,
+  checked against the payment row `reallocate` has already locked, the
+  same DB-dependent-check split `validate_payment_currency_matches_contract`
+  already uses).
+- **Only an unreversed receipt is eligible.** A reversal is rejected
+  outright (it only ever mirrors its own target's allocations — there's
+  nothing of its own to redistribute), and so is an already-reversed
+  receipt (reallocating it would desync from the reversal's own
+  already-mirrored rows) — both `ReallocatePaymentError::
+  InvalidReallocation` (409 `invalid_payment_reallocation`).
+- **A proposed period must be one the contract has actually generated
+  `monthly_obligations` for** — checked against the same
+  `outstanding_periods_for_contract` rows the automatic algorithm itself
+  reads, inside `reallocate`'s own transaction (400 `validation_failed`
+  with an `unknown_period` field code, the same status every other
+  `ApiError::ValidationFailed` uses), not a client-trusted date.
+- **A proposal identical to the payment's current live allocation is
+  rejected** (`ReallocatePaymentError::Unchanged`, 409
+  `payment_reallocation_unchanged`) — the same "a proposal that changes
+  nothing is meaningless" rule a rental contract's own pending-change
+  proposals already follow. Comparing sorted before/after entry lists is
+  plain Rust, not a domain function, since it only needs `Allocation`'s
+  own `PartialEq`.
+- **A cancelled contract is rejected before the target payment is even
+  looked up** (`ReallocatePaymentError::ContractCancelled`) — the same
+  contract-lock-first discipline `create`/`confirm_scheduled` already use,
+  even though a cancelled contract's `payment_allocations` rows are
+  already deleted by `rental_contracts::cancel` (see "Payment allocation"
+  above), making this check largely unreachable in practice today; it
+  stays explicit anyway for the same defense-in-depth reason
+  `recurring_charges::end`'s own contract lock stays explicit despite never
+  checking status.
+- **Nothing caps how much of a single period's own expected total a
+  reallocation can push into it — only the payment-wide total is bounded.**
+  This is deliberate, not an oversight: the whole point of a manual
+  override is that the landlord's explicit choice wins over what the
+  automatic algorithm would have done, and a period the landlord has
+  decided to treat as "settled" (even if the exact figure runs slightly
+  over) is exactly that kind of choice. The consequence is contained
+  either way — `allocate_oldest_due_first` already skips any period whose
+  outstanding balance is `<= 0` regardless of *why* (over-allocated by a
+  landlord or exactly matched), and `confirm_scheduled`'s own `paid >=
+  expected` guard means a period can never end up owing a *negative*
+  amount from this.
+- **`GET /rental-contracts/:contract_id/payment-allocation-periods`** is a
+  new, small read exposing `db::payment_allocations::
+  relevant_periods_for_reallocation` over HTTP — the reallocation dialog's
+  own list of candidate periods, so the frontend never has to guess which
+  `periodStart` values `reallocate` would accept. Deliberately *not* the
+  same unbounded set `outstanding_periods_for_contract` returns (every
+  period the contract has ever generated `monthly_obligations` for,
+  needed by `create`'s algorithm and by `reallocate`'s own period
+  validation, but not by a list a human actually has to read): a
+  long-lived contract accumulates one settled `monthly_obligations` row
+  per month forever, so this endpoint keeps only a period that's still
+  genuinely outstanding across every payment, plus — when the caller
+  passes `?paymentId=`, the reallocation dialog's own target payment —
+  any period that specific payment currently has a live allocation in,
+  even if other payments have already fully covered it, so the dialog
+  never hides where its own target payment's money currently sits. Not
+  scoped to *which contracts'* other payments count toward "already
+  allocated" — within the returned set, that figure is always the total
+  *across every payment* on the contract, letting the dialog show
+  "already allocated by other payments" context for whichever period the
+  landlord is moving money into.
+- **`GET /rental-contracts/:contract_id/payments/:payment_id/reallocations`**
+  returns a payment's full reallocation history, newest first, each with
+  its own before/after snapshot — the "Historie přealokací" disclosure on
+  `PaymentsSection.tsx` fetches this lazily, only once actually opened, not
+  alongside the main payment list.
+- The frontend shows every payment's current allocation and unallocated
+  remainder inline (`PaymentsSection.tsx`, derived the same
+  `amountMinor` minus `sum(allocations)` way the backend already treats it
+  as derivable, never a separately stored field) and adds a "Přealokovat"
+  action next to "Stornovat" for the same eligible payments — opening
+  `ReallocatePaymentDialog.tsx`, which fetches the candidate periods,
+  pre-fills each with the payment's own current amount for it (formatted
+  through `lib/money.ts`'s `formatMinorAsMoney`, never a raw minor-unit
+  integer — the dialog's inputs are ordinary money text fields, parsed
+  back through `parseMoneyToMinor`), and computes the running unallocated
+  remainder live as the landlord edits.
+- Out of scope for this slice, do not build speculatively: an
+  arrears/account-balance view as of a selected date (PR 3.5) and bank
+  statement import/matching (PR 3.6/3.7).
 
 ## Security deposits
 

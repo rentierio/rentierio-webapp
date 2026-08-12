@@ -16,8 +16,9 @@ development foundation**, a **React frontend foundation**,
 unit management**, **people and rental contracts**, **recurring charges,
 monthly obligations, and one-off adjustments**, a **security-deposit
 ledger**, a **utility meter registry** (backend only), **manual
-payment records**, an **automatic payment schedule**, and a **payment
-allocation engine** (backend only): a Rust
+payment records**, an **automatic payment schedule**, a **payment
+allocation engine**, and a **manual allocation review/reallocation UI**:
+a Rust
 workspace that builds and runs, a `/health`
 and `/ready` HTTP surface, structured logging, a PostgreSQL connection
 pool, a Taskfile-driven workflow for development, staging, and
@@ -31,8 +32,9 @@ derives each current contract's monthly paid/overdue/upcoming status
 from a daily background sweep and lets a landlord confirm a month as
 paid with one click. An ad-hoc payment is automatically allocated across
 a contract's outstanding periods (oldest due date first, splitting
-across periods if it overpays one), but there is still no allocation
-*review or manual reallocation* UI, no meter readings, no settlement, no
+across periods if it overpays one); a landlord can manually correct that
+allocation too, with every correction recorded in its own audit trail.
+There are still no meter readings, no settlement, no
 document data, and no public self-registration — see
 [`Authentication`](#authentication),
 [`Properties and units`](#properties-and-units), and

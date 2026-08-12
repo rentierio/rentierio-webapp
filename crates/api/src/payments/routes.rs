@@ -4,21 +4,28 @@
 //! GET  /rental-contracts/:contract_id/payments
 //! POST /rental-contracts/:contract_id/payments
 //! POST /rental-contracts/:contract_id/payments/:payment_id/reverse
+//! POST /rental-contracts/:contract_id/payments/:payment_id/reallocate
+//! GET  /rental-contracts/:contract_id/payments/:payment_id/reallocations
+//! GET  /rental-contracts/:contract_id/payment-allocation-periods
 //! ```
 //!
 //! A payment is a plain, append-only fact: money was received. There is no
 //! `PATCH`/`DELETE` here at all — a mistaken receipt is corrected only by
 //! reversing it (see `domain::payment`'s module doc comment), which adds a
 //! second row with the exact opposite amount rather than editing or
-//! removing the original.
+//! removing the original. Which *period(s)* a receipt's amount counts
+//! toward is a separate, later concern (Phase 3, PR 3.3's automatic
+//! allocation, PR 3.4's manual reallocation below) — never edited by
+//! rewriting the payment row itself.
 
 use std::collections::HashMap;
 
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use chrono::{DateTime, NaiveDate, Utc};
 use domain::payment::{NewPayment, NewPaymentReversal, PaymentMethod, ValidatedPayment};
+use domain::payment_allocation::{Allocation, NewReallocation};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -279,4 +286,244 @@ fn map_reverse_error(err: db::payments::ReversePaymentError) -> ApiError {
         ReversePaymentError::AlreadyReversed => ApiError::PaymentAlreadyReversed,
         ReversePaymentError::Database(err) => map_db_error("reversing payment", err),
     }
+}
+
+// ---------------------------------------------------------------------
+// POST /rental-contracts/:contract_id/payments/:payment_id/reallocate
+// ---------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReallocationEntryRequest {
+    pub period_start: NaiveDate,
+    pub amount_minor: i64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReallocatePaymentRequest {
+    pub reason: String,
+    pub allocations: Vec<ReallocationEntryRequest>,
+}
+
+/// Replaces a receipt's entire current allocation with a landlord-chosen
+/// distribution. See `db::payments::reallocate`'s doc comment for the
+/// eligibility rules (only an unreversed receipt, only periods the
+/// contract has generated obligations for, total bounded by the payment's
+/// own amount) and `domain::payment_allocation`'s module doc comment for
+/// why this stays scoped to one payment's own money.
+pub async fn reallocate_payment(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+    AppPath((contract_id, payment_id)): AppPath<(Uuid, Uuid)>,
+    AppJson(body): AppJson<ReallocatePaymentRequest>,
+) -> Result<Json<PaymentResponse>, ApiError> {
+    require_contract(&state, contract_id, ctx.workspace_id).await?;
+
+    let validated = domain::payment_allocation::validate_new_reallocation(NewReallocation {
+        reason: body.reason,
+        allocations: body
+            .allocations
+            .into_iter()
+            .map(|entry| Allocation {
+                period_start: entry.period_start,
+                amount_minor: entry.amount_minor,
+            })
+            .collect(),
+    })
+    .map_err(ApiError::ValidationFailed)?;
+
+    let (payment, allocations, _reallocation) = db::payments::reallocate(
+        &state.db_pool,
+        payment_id,
+        ctx.workspace_id,
+        contract_id,
+        &validated,
+    )
+    .await
+    .map_err(map_reallocate_error)?;
+
+    Ok(Json(to_payment_response(payment, allocations)))
+}
+
+fn map_reallocate_error(err: db::payments::ReallocatePaymentError) -> ApiError {
+    use db::payments::ReallocatePaymentError;
+    match err {
+        ReallocatePaymentError::PaymentNotFound => ApiError::PaymentNotFound,
+        ReallocatePaymentError::ContractNotFound => ApiError::ContractNotFound,
+        ReallocatePaymentError::ContractCancelled => ApiError::ContractCancelled,
+        ReallocatePaymentError::InvalidReallocation => ApiError::InvalidPaymentReallocation,
+        ReallocatePaymentError::Unchanged => ApiError::PaymentReallocationUnchanged,
+        ReallocatePaymentError::Validation(errors) => ApiError::ValidationFailed(errors),
+        ReallocatePaymentError::Database(err) => map_db_error("reallocating payment", err),
+    }
+}
+
+// ---------------------------------------------------------------------
+// GET /rental-contracts/:contract_id/payments/:payment_id/reallocations
+// ---------------------------------------------------------------------
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReallocationEntryResponse {
+    pub period_start: NaiveDate,
+    pub amount_minor: i64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaymentReallocationResponse {
+    pub id: Uuid,
+    pub reason: String,
+    pub before: Vec<ReallocationEntryResponse>,
+    pub after: Vec<ReallocationEntryResponse>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaymentReallocationListResponse {
+    pub reallocations: Vec<PaymentReallocationResponse>,
+}
+
+/// The audit trail behind a payment's current allocation — every manual
+/// reallocation ever performed against it, newest first, each with its own
+/// before/after snapshot. See `db::payment_reallocations`'s module doc
+/// comment for why this is a separate, append-only history rather than a
+/// view over `payment_allocations` itself.
+pub async fn list_payment_reallocations(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+    AppPath((contract_id, payment_id)): AppPath<(Uuid, Uuid)>,
+) -> Result<Json<PaymentReallocationListResponse>, ApiError> {
+    require_contract(&state, contract_id, ctx.workspace_id).await?;
+    db::payments::find_by_id_and_contract(
+        &state.db_pool,
+        payment_id,
+        contract_id,
+        ctx.workspace_id,
+    )
+    .await
+    .map_err(|err| map_db_error("loading payment for reallocation history", err))?
+    .ok_or(ApiError::PaymentNotFound)?;
+
+    let events = db::payment_reallocations::list_for_payment(
+        &state.db_pool,
+        payment_id,
+        contract_id,
+        ctx.workspace_id,
+    )
+    .await
+    .map_err(|err| map_db_error("listing payment reallocations", err))?;
+
+    let event_ids: Vec<Uuid> = events.iter().map(|event| event.id).collect();
+    let entries = db::payment_reallocations::list_entries_for_reallocations(
+        &state.db_pool,
+        &event_ids,
+        ctx.workspace_id,
+    )
+    .await
+    .map_err(|err| map_db_error("listing payment reallocation entries", err))?;
+
+    let mut entries_by_reallocation: HashMap<
+        Uuid,
+        (
+            Vec<ReallocationEntryResponse>,
+            Vec<ReallocationEntryResponse>,
+        ),
+    > = HashMap::new();
+    for (side, entry) in entries {
+        let bucket = entries_by_reallocation
+            .entry(entry.reallocation_id)
+            .or_default();
+        let response = ReallocationEntryResponse {
+            period_start: entry.period_start,
+            amount_minor: entry.amount_minor,
+        };
+        if side == "before" {
+            bucket.0.push(response);
+        } else {
+            bucket.1.push(response);
+        }
+    }
+
+    Ok(Json(PaymentReallocationListResponse {
+        reallocations: events
+            .into_iter()
+            .map(|event| {
+                let (before, after) = entries_by_reallocation
+                    .remove(&event.id)
+                    .unwrap_or_default();
+                PaymentReallocationResponse {
+                    id: event.id,
+                    reason: event.reason,
+                    before,
+                    after,
+                    created_at: event.created_at,
+                }
+            })
+            .collect(),
+    }))
+}
+
+// ---------------------------------------------------------------------
+// GET /rental-contracts/:contract_id/payment-allocation-periods
+// ---------------------------------------------------------------------
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AllocationPeriodResponse {
+    pub period_start: NaiveDate,
+    pub expected_amount_minor: i64,
+    pub allocated_amount_minor: i64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AllocationPeriodListResponse {
+    pub periods: Vec<AllocationPeriodResponse>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListAllocationPeriodsQuery {
+    #[serde(default, rename = "paymentId")]
+    pub payment_id: Option<Uuid>,
+}
+
+/// The candidate periods a reallocation dialog offers the landlord, so the
+/// frontend never has to guess which `periodStart` values `db::payments::
+/// reallocate` would actually accept — deliberately bounded (see
+/// `db::payment_allocations::relevant_periods_for_reallocation`'s doc
+/// comment), not every period this contract has ever generated
+/// `monthly_obligations` for. Pass `?paymentId=` (the payment the dialog
+/// is currently reallocating) so a period that payment already fully
+/// covers, but nothing else is still outstanding for, still appears —
+/// without it, only genuinely outstanding periods are returned.
+pub async fn list_allocation_periods(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+    AppPath(contract_id): AppPath<Uuid>,
+    Query(query): Query<ListAllocationPeriodsQuery>,
+) -> Result<Json<AllocationPeriodListResponse>, ApiError> {
+    require_contract(&state, contract_id, ctx.workspace_id).await?;
+
+    let periods = db::payment_allocations::relevant_periods_for_reallocation(
+        &state.db_pool,
+        contract_id,
+        ctx.workspace_id,
+        query.payment_id,
+    )
+    .await
+    .map_err(|err| map_db_error("listing payment allocation periods", err))?;
+
+    Ok(Json(AllocationPeriodListResponse {
+        periods: periods
+            .into_iter()
+            .map(|period| AllocationPeriodResponse {
+                period_start: period.period_start,
+                expected_amount_minor: period.expected_amount_minor,
+                allocated_amount_minor: period.already_allocated_amount_minor,
+            })
+            .collect(),
+    }))
 }

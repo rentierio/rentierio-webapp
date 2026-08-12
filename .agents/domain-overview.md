@@ -132,8 +132,22 @@ spec.
   simply left unallocated, derivable as a payment's own `amountMinor`
   minus the sum of its allocations, never stored separately. Reversing a
   payment mirrors every one of its allocation rows onto the reversal,
-  negated. *Implemented (`.agents/roadmap.md`'s PR 3.3), backend only —
-  no allocation review/editor UI yet, that's PR 3.4.*
+  negated. *Implemented (`.agents/roadmap.md`'s PR 3.3); the manual
+  review/reallocation UI landed in PR 3.4, see `PaymentReallocation`
+  below.*
+- **PaymentReallocation** (implemented as `payment_reallocations`/
+  `payment_reallocation_entries`) — the audit trail for a manual
+  correction to a receipt's `PaymentAllocation` rows: a `reason`, plus a
+  before/after snapshot of exactly which periods and amounts changed.
+  Deliberately a separate pair of tables from `PaymentAllocation` itself,
+  which stays current-state-only (its rows are silently deleted wherever
+  invalidated, never preserved as history) — see CLAUDE.md's "Payment
+  allocation review and correction" section. A reallocation replaces a
+  receipt's entire current allocation in one call, scoped to that one
+  payment's own money; only an unreversed receipt is eligible, only
+  periods the contract has generated obligations for are valid targets,
+  and a no-op proposal is rejected. *Implemented, including the
+  repository, HTTP API, and React UI (`.agents/roadmap.md`'s PR 3.4).*
 - **Payment schedule** (not a stored entity — a derived, per-contract,
   per-month view over `MonthlyObligation` and `PaymentAllocation`) — for
   each calendar month, the sum of that month's `monthly_obligations` rows
@@ -189,6 +203,7 @@ RentalContract 1───* RecurringCharge
 RentalContract 1───* MonthlyObligation   (RecurringCharge 0..1───* MonthlyObligation)
 RentalContract 1───* Adjustment
 RentalContract 1───* Payment 1───* PaymentAllocation   (each targeting one calendar-month period)
+Payment 1───* PaymentReallocation 1───* PaymentReallocationEntry   (a before/after snapshot per event)
 RentalContract 1───* AnnualSettlement
 (Property | Unit | Person | RentalContract | AnnualSettlement) 1───* Document
 ```
@@ -422,6 +437,44 @@ used to show — see "Resolved questions" below.
   month" and "next month" ahead of time; there is nothing further to
   allocate to until a later sweep or page view generates the next
   period. No new "unallocated" field was added anywhere.
+
+## Resolved questions (Phase 3, PR 3.4)
+
+- **Does a manual reallocation need its own audit trail, or does
+  `payment_allocations` itself become the history once a landlord starts
+  editing it?** Resolved: a separate, dedicated audit trail
+  (`payment_reallocations`/`payment_reallocation_entries`), not a redesign
+  of `payment_allocations` into immutable history. That table's rows
+  already get silently deleted at several existing sites whenever the
+  obligations they were computed from become invalid (see "Payment
+  allocation" in CLAUDE.md) — turning it into permanent history would have
+  meant reworking every one of those sites for a table that was never
+  designed to be permanent. The audit trail lives entirely in its own
+  before/after snapshot instead, written in the same transaction as the
+  live `payment_allocations` delete-and-reinsert.
+- **Can a reallocation move money between two different payments, or only
+  redistribute one payment's own amount across periods?** Resolved: the
+  latter only. The roadmap's "within the same contract" wording could read
+  either way; scoping it to one payment at a time is simpler, keeps every
+  validation bounded by that payment's own `amountMinor`, and matches how
+  the automatic algorithm (PR 3.3) already treats each payment
+  independently. A landlord who wants to move money between two payments
+  reallocates each one separately.
+- **Is the "sum can't exceed the payment's amount" check pure domain
+  validation, like the rest of a reallocation's shape?** Resolved: no —
+  it depends on the payment row's own `amountMinor`, which only the
+  database has, so it's a separate function
+  (`validate_reallocation_total_within_payment_amount`) that `db::
+  payments::reallocate` calls against the row it has already locked,
+  mirroring the exact split `domain::payment::
+  validate_payment_currency_matches_contract` already uses for a payment's
+  currency check.
+- **Can a reversal, or an already-reversed receipt, be reallocated?**
+  Resolved: no, neither. A reversal only ever mirrors its own target's
+  allocations, so it has nothing of its own to redistribute; reallocating
+  an already-reversed receipt would desync from the reversal's own
+  already-mirrored rows, since `reverse` only mirrors a payment's
+  allocations at the moment it's reversed, not continuously.
 
 ## Resolved questions (Phase 5, PR 5.1)
 

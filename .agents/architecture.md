@@ -719,10 +719,45 @@ the same shape PR 3.1 had before PR 3.2 added its UI.
   batched query (`db::payment_allocations::list_for_contract`) rather
   than one per row.
 - **Out of scope, as planned**: a manual allocation editor/reallocation
-  UI (PR 3.4), an arrears/account-balance view as of a selected date
-  (PR 3.5), and bank statement import/matching (PR 3.6/3.7). Allocation
-  stays aggregate-per-month, not per-charge-category, for the same
-  landlord-chosen reason PR 3.2.5 already established.
+  UI (PR 3.4, see below), an arrears/account-balance view as of a
+  selected date (PR 3.5), and bank statement import/matching (PR
+  3.6/3.7). Allocation stays aggregate-per-month, not per-charge-category,
+  for the same landlord-chosen reason PR 3.2.5 already established.
+
+## Payment allocation review and correction
+
+PR 3.4 — `crates/domain/src/payment_allocation.rs`'s
+`validate_new_reallocation`/`validate_reallocation_total_within_payment_amount`,
+the new `db::payment_reallocations` module, `db::payments::reallocate`,
+three new routes, and `PaymentsSection.tsx`/`ReallocatePaymentDialog.tsx`
+on the frontend. See CLAUDE.md's "Payment allocation review and
+correction" section for the full rule set (eligibility, validation split,
+audit-trail schema); the architectural point worth repeating here:
+`payment_allocations` stays exactly the current-state table PR 3.3 built —
+this slice does not turn it into history. A reallocation's audit trail
+lives entirely in a separate pair of tables
+(`payment_reallocations`/`payment_reallocation_entries`) that `db::
+payments::reallocate` writes to in the same transaction as the live
+`payment_allocations` delete-and-reinsert, so the two can never disagree
+about what a reallocation actually did.
+
+One more architectural point, added after an early review caught it:
+`outstanding_periods_for_contract` (PR 3.3's own query, used by `create`'s
+algorithm and by `reallocate`'s "is this a real period" validation) must
+keep returning *every* period the contract has ever generated
+`monthly_obligations` for, unfiltered by paid status — both of those
+callers need to see a period even if it's long since fully settled. The
+`GET .../payment-allocation-periods` listing endpoint has no such
+requirement, and a long-lived contract accumulates one settled
+`monthly_obligations` row per month forever (nothing ever prunes old
+ones), so reusing that same query there would make the reallocation
+dialog grow by one form field per month, forever. `db::
+payment_allocations::relevant_periods_for_reallocation` is therefore a
+second, separate query — never a filtered wrapper around the first, since
+their correctness requirements are opposite each other — that keeps only
+a period still genuinely outstanding across every payment, plus (given an
+optional `payment_id`) any period that specific payment currently has a
+live allocation in.
 
 ## What not to build yet
 

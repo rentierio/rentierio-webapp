@@ -53,6 +53,18 @@ function paymentsUrl() {
   return `${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/payments` as const;
 }
 
+function reallocateUrl(paymentId: string) {
+  return `${paymentsUrl()}/${paymentId}/reallocate` as const;
+}
+
+function reallocationsUrl(paymentId: string) {
+  return `${paymentsUrl()}/${paymentId}/reallocations` as const;
+}
+
+function allocationPeriodsUrl(paymentId: string) {
+  return `${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/payment-allocation-periods?paymentId=${paymentId}` as const;
+}
+
 describe("ContractPaymentsTab", () => {
   let fetchSpy: ReturnType<typeof mockFetchRoutesByMethod> | undefined;
 
@@ -335,5 +347,292 @@ describe("ContractPaymentsTab", () => {
     expect(screen.queryByRole("button", { name: "Zapsat platbu" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Stornovat platbu/u })).not.toBeInTheDocument();
     expect(screen.getByText("14 500,00 Kč")).toBeInTheDocument();
+  });
+
+  it("shows a payment's allocated period and unallocated remainder", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
+      [paymentsUrl()]: {
+        GET: () =>
+          jsonResponse({
+            payments: [
+              {
+                id: "p1",
+                contractId: CONTRACT_ID,
+                kind: "receipt",
+                amountMinor: 1_450_000,
+                currencyCode: "CZK",
+                receivedOn: "2027-03-15",
+                method: "bank_transfer",
+                reference: null,
+                source: "manual",
+                note: null,
+                reversesPaymentId: null,
+                allocations: [{ periodStart: "2027-03-01", amountMinor: 500_000 }],
+                createdAt: "2027-03-15T10:00:00Z",
+              },
+            ],
+          }),
+      },
+    });
+
+    renderApp(`/app/contracts/${CONTRACT_ID}/predpisy-a-platby`);
+    await screen.findByRole("heading", { name: "Platby" });
+    expect(screen.getByText("Alokace: 1. 3. 2027: 5 000,00 Kč")).toBeInTheDocument();
+    expect(screen.getByText("Nealokováno: 9 500,00 Kč")).toBeInTheDocument();
+  });
+
+  it("reallocates a payment to a different period via the dialog", async () => {
+    let capturedBody: Record<string, unknown> | undefined;
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
+      [paymentsUrl()]: {
+        GET: () =>
+          jsonResponse({
+            payments: [
+              {
+                id: "p1",
+                contractId: CONTRACT_ID,
+                kind: "receipt",
+                amountMinor: 1_450_000,
+                currencyCode: "CZK",
+                receivedOn: "2027-03-15",
+                method: "bank_transfer",
+                reference: null,
+                source: "manual",
+                note: null,
+                reversesPaymentId: null,
+                allocations: [{ periodStart: "2027-03-01", amountMinor: 1_450_000 }],
+                createdAt: "2027-03-15T10:00:00Z",
+              },
+            ],
+          }),
+      },
+      [allocationPeriodsUrl("p1")]: {
+        GET: () =>
+          jsonResponse({
+            periods: [
+              { periodStart: "2027-03-01", expectedAmountMinor: 1_450_000, allocatedAmountMinor: 1_450_000 },
+              { periodStart: "2027-04-01", expectedAmountMinor: 1_450_000, allocatedAmountMinor: 0 },
+            ],
+          }),
+      },
+      [reallocateUrl("p1")]: {
+        POST: (init) => {
+          capturedBody = JSON.parse(init?.body as string) as Record<string, unknown>;
+          return jsonResponse({
+            id: "p1",
+            contractId: CONTRACT_ID,
+            kind: "receipt",
+            amountMinor: 1_450_000,
+            currencyCode: "CZK",
+            receivedOn: "2027-03-15",
+            method: "bank_transfer",
+            reference: null,
+            source: "manual",
+            note: null,
+            reversesPaymentId: null,
+            allocations: [{ periodStart: "2027-04-01", amountMinor: 1_450_000 }],
+            createdAt: "2027-03-15T10:00:00Z",
+          });
+        },
+      },
+    });
+
+    const user = userEvent.setup();
+    renderApp(`/app/contracts/${CONTRACT_ID}/predpisy-a-platby`);
+    await screen.findByRole("heading", { name: "Platby" });
+    await user.click(screen.getByRole("button", { name: /Přealokovat platbu/u }));
+    const dialog = await screen.findByRole("dialog", { name: "Přealokovat platbu" });
+
+    const marchInput = within(dialog).getByLabelText("Období od 1. 3. 2027");
+    expect(marchInput).toHaveValue("14500,00");
+    await user.clear(marchInput);
+    const aprilInput = within(dialog).getByLabelText("Období od 1. 4. 2027");
+    await user.type(aprilInput, "14500,00");
+    await user.type(within(dialog).getByLabelText("Důvod přealokace (povinný)"), "Bylo to za duben");
+    await user.click(within(dialog).getByRole("button", { name: "Uložit přealokaci" }));
+
+    await waitFor(() =>
+      expect(capturedBody).toMatchObject({
+        reason: "Bylo to za duben",
+        allocations: [{ periodStart: "2027-04-01", amountMinor: 1_450_000 }],
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Přealokovat platbu" })).not.toBeInTheDocument(),
+    );
+  });
+
+  it("shows a server error when a reallocation would not change anything", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
+      [paymentsUrl()]: {
+        GET: () =>
+          jsonResponse({
+            payments: [
+              {
+                id: "p1",
+                contractId: CONTRACT_ID,
+                kind: "receipt",
+                amountMinor: 1_450_000,
+                currencyCode: "CZK",
+                receivedOn: "2027-03-15",
+                method: "bank_transfer",
+                reference: null,
+                source: "manual",
+                note: null,
+                reversesPaymentId: null,
+                allocations: [{ periodStart: "2027-03-01", amountMinor: 1_450_000 }],
+                createdAt: "2027-03-15T10:00:00Z",
+              },
+            ],
+          }),
+      },
+      [allocationPeriodsUrl("p1")]: {
+        GET: () =>
+          jsonResponse({
+            periods: [
+              { periodStart: "2027-03-01", expectedAmountMinor: 1_450_000, allocatedAmountMinor: 1_450_000 },
+            ],
+          }),
+      },
+      [reallocateUrl("p1")]: {
+        POST: () =>
+          jsonResponse(
+            { error: { code: "payment_reallocation_unchanged", message: "This reallocation would not change anything." } },
+            409,
+          ),
+      },
+    });
+
+    const user = userEvent.setup();
+    renderApp(`/app/contracts/${CONTRACT_ID}/predpisy-a-platby`);
+    await screen.findByRole("heading", { name: "Platby" });
+    await user.click(screen.getByRole("button", { name: /Přealokovat platbu/u }));
+    const dialog = await screen.findByRole("dialog", { name: "Přealokovat platbu" });
+    await user.type(within(dialog).getByLabelText("Důvod přealokace (povinný)"), "Zkouška");
+    await user.click(within(dialog).getByRole("button", { name: "Uložit přealokaci" }));
+
+    expect(await screen.findByText("Zvolené rozdělení je stejné jako současné.")).toBeInTheDocument();
+  });
+
+  it("shows a payment's reallocation history once the disclosure is opened", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
+      [paymentsUrl()]: {
+        GET: () =>
+          jsonResponse({
+            payments: [
+              {
+                id: "p1",
+                contractId: CONTRACT_ID,
+                kind: "receipt",
+                amountMinor: 1_450_000,
+                currencyCode: "CZK",
+                receivedOn: "2027-03-15",
+                method: "bank_transfer",
+                reference: null,
+                source: "manual",
+                note: null,
+                reversesPaymentId: null,
+                allocations: [{ periodStart: "2027-04-01", amountMinor: 1_450_000 }],
+                createdAt: "2027-03-15T10:00:00Z",
+              },
+            ],
+          }),
+      },
+      [reallocationsUrl("p1")]: {
+        GET: () =>
+          jsonResponse({
+            reallocations: [
+              {
+                id: "r1",
+                reason: "Bylo to za duben",
+                before: [{ periodStart: "2027-03-01", amountMinor: 1_450_000 }],
+                after: [{ periodStart: "2027-04-01", amountMinor: 1_450_000 }],
+                createdAt: "2027-03-20T10:00:00Z",
+              },
+            ],
+          }),
+      },
+    });
+
+    const user = userEvent.setup();
+    renderApp(`/app/contracts/${CONTRACT_ID}/predpisy-a-platby`);
+    await screen.findByRole("heading", { name: "Platby" });
+    await user.click(
+      screen.getByRole("button", { name: "Historie přealokací platby ze dne 15. 3. 2027" }),
+    );
+
+    const entry = await screen.findByText(/Bylo to za duben/u);
+    expect(entry.closest("li")?.textContent).toBe(
+      "20. 3. 2027 — Bylo to za duben (1. 3. 2027: 14 500,00 Kč → 1. 4. 2027: 14 500,00 Kč)",
+    );
+  });
+
+  it("shows a retry option when the reallocation dialog's periods fail to load", async () => {
+    let periodsCallCount = 0;
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
+      [paymentsUrl()]: {
+        GET: () =>
+          jsonResponse({
+            payments: [
+              {
+                id: "p1",
+                contractId: CONTRACT_ID,
+                kind: "receipt",
+                amountMinor: 1_450_000,
+                currencyCode: "CZK",
+                receivedOn: "2027-03-15",
+                method: "bank_transfer",
+                reference: null,
+                source: "manual",
+                note: null,
+                reversesPaymentId: null,
+                allocations: [{ periodStart: "2027-03-01", amountMinor: 1_450_000 }],
+                createdAt: "2027-03-15T10:00:00Z",
+              },
+            ],
+          }),
+      },
+      [allocationPeriodsUrl("p1")]: {
+        GET: () => {
+          periodsCallCount += 1;
+          if (periodsCallCount === 1) {
+            return jsonResponse(
+              { error: { code: "unknown_error", message: "Request failed." } },
+              500,
+            );
+          }
+          return jsonResponse({
+            periods: [
+              { periodStart: "2027-03-01", expectedAmountMinor: 1_450_000, allocatedAmountMinor: 1_450_000 },
+            ],
+          });
+        },
+      },
+    });
+
+    const user = userEvent.setup();
+    renderApp(`/app/contracts/${CONTRACT_ID}/predpisy-a-platby`);
+    await screen.findByRole("heading", { name: "Platby" });
+    await user.click(screen.getByRole("button", { name: /Přealokovat platbu/u }));
+    const dialog = await screen.findByRole("dialog", { name: "Přealokovat platbu" });
+
+    expect(
+      await within(dialog).findByText("Dostupná období se nepodařilo načíst."),
+    ).toBeInTheDocument();
+    const retryButton = within(dialog).getByRole("button", { name: "Zkusit znovu" });
+    await user.click(retryButton);
+
+    expect(await within(dialog).findByLabelText("Období od 1. 3. 2027")).toBeInTheDocument();
+    expect(periodsCallCount).toBe(2);
   });
 });
