@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
+import { accountSummaryKeys } from "@/api/accountSummary";
 import {
   adjustmentKeys,
   createAdjustment,
@@ -27,6 +28,10 @@ export function useCreateAdjustment(contractId: string) {
     mutationFn: (input) => createAdjustment(authenticatedFetch, contractId, input),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: adjustmentKeys.forContract(contractId) });
+      // An adjustment already effective by some `asOf` date changes that
+      // date's expected total (Phase 3, PR 3.5) — see
+      // `domain::account_summary`'s own module doc comment.
+      void queryClient.invalidateQueries({ queryKey: accountSummaryKeys.forContract(contractId) });
     },
   });
 }

@@ -29,6 +29,7 @@
 //! `api`. No I/O, no `sqlx`, no `axum` anywhere in this crate — that's what
 //! keeps it framework-free.
 
+pub mod account_summary;
 pub mod adjustment;
 pub mod crypto;
 pub mod deposit;

@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
+import { accountSummaryKeys } from "@/api/accountSummary";
 import { allocationPeriodKeys, fetchAllocationPeriods } from "@/api/paymentAllocationPeriods";
 import {
   createPayment,
@@ -39,6 +40,11 @@ export function useCreatePayment(contractId: string) {
       // hint would otherwise still show the pre-payment figures.
       void queryClient.invalidateQueries({ queryKey: paymentScheduleKeys.list });
       void queryClient.invalidateQueries({ queryKey: allocationPeriodKeys.forContract(contractId) });
+      // A new receipt changes what's paid/overdue/prepaid/unallocated as
+      // of any date on or after its own `receivedOn` — the account
+      // summary (Phase 3, PR 3.5) has no other cache invalidation trigger
+      // of its own.
+      void queryClient.invalidateQueries({ queryKey: accountSummaryKeys.forContract(contractId) });
     },
   });
 }
@@ -57,6 +63,7 @@ export function useReversePayment(contractId: string) {
       // own period figures.
       void queryClient.invalidateQueries({ queryKey: paymentScheduleKeys.list });
       void queryClient.invalidateQueries({ queryKey: allocationPeriodKeys.forContract(contractId) });
+      void queryClient.invalidateQueries({ queryKey: accountSummaryKeys.forContract(contractId) });
     },
   });
 }
@@ -104,6 +111,7 @@ export function useReallocatePayment(contractId: string) {
       // month" — the same cache staleness `useReversePayment` already
       // documents for the "Platby" page's schedule view.
       void queryClient.invalidateQueries({ queryKey: paymentScheduleKeys.list });
+      void queryClient.invalidateQueries({ queryKey: accountSummaryKeys.forContract(contractId) });
     },
   });
 }

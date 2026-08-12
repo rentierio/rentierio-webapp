@@ -1059,6 +1059,109 @@ calling it done.
   arrears/account-balance view as of a selected date (PR 3.5) and bank
   statement import/matching (PR 3.6/3.7).
 
+## Arrears and account balance
+
+The fifth Phase 3 slice, PR 3.5 — the arrears/account-balance view every
+earlier Payments-area slice deliberately deferred (see the "Out of scope"
+bullets above). This is a **read-only report**, not a new stored ledger:
+every underlying fact (`monthly_obligations`, `payment_allocations`,
+`payments`, `adjustments`) is already written by its own existing module,
+and this slice adds no migration at all.
+
+- **`domain::account_summary::compute_account_summary`** is a pure
+  function over a contract's period ledger (`PeriodLedgerEntry`, one row
+  per period with a generated `monthly_obligations` row), the net signed
+  total of every adjustment already effective by the selected date
+  (`domain::adjustment::AdjustmentKind::signed_amount_minor` — a debit
+  adds, a credit subtracts), and the net total of every payment received
+  on or before that date. It returns five figures: `expected` (every due
+  period's own total, plus adjustments), `paid` (total money received,
+  regardless of allocation), `overdue` (the unpaid remainder of every
+  *due* period, summed, never negative per period), `prepaid` (money
+  already applied to a period that isn't due yet), and `unallocated`
+  (money received that isn't tied to any period at all —
+  `paid` minus the sum of every period's own `paidAmountMinor`, due or
+  not).
+- **A period is "due" purely by `dueOn <= asOf`, never by its own
+  `ScheduleStatus`.** `PeriodLedgerEntry::status` (generalizing
+  `domain::payment_schedule::derive_schedule_status` from "today" to any
+  `asOf`, for the period ledger's own display badge) reports `Paid` for a
+  period that's been fully prepaid ahead of schedule, regardless of its
+  due date — exactly like `payment_schedule` already does for "today".
+  Bucketing that same period's money into `expected`/`overdue` instead of
+  `prepaid` using that status would be wrong, since `Paid` doesn't
+  distinguish "paid and due" from "paid ahead of time" — `compute_account_summary`
+  therefore checks `dueOn <= asOf` directly, never the status.
+- **Adjustments fold into `expected` but never into `overdue`.** An
+  adjustment has no due-date concept of its own (see "One-off
+  adjustments" above) — once `effectiveOn` has passed, it is simply
+  owed, with no separate "became overdue" transition the way a recurring
+  charge's period has. `overdue` stays a purely period-based figure.
+- **`db::account_summary::build`'s period-ledger query is deliberately
+  not `payment_schedule::list_for_contract`, even though that query's own
+  doc comment already anticipated this exact use** ("a future caller
+  wanting a full historical view... can read every period without a
+  schema change"). The one thing a genuine historical snapshot needs that
+  `payment_schedule` (always "right now") never did: `payment_allocations`
+  must be filtered to allocations whose own payment was *received on or
+  before* `asOf` — a payment recorded after the selected date (or a
+  reversal recorded after it) must not appear in an earlier snapshot, even
+  though it already exists in the database by the time the query runs.
+  `db::account_summary::adjustments_net_minor` sums via
+  `AdjustmentKind::signed_amount_minor` after fetching a contract's
+  adjustments (never numerous enough to need a raw SQL aggregate instead)
+  rather than duplicating that sign rule as a second, hand-written SQL
+  `CASE` expression.
+- **`GET /rental-contracts/:contract_id/account-summary?asOf=`**
+  (`asOf` optional, defaulting to the server's own today) is the only new
+  route — no write endpoint exists for this slice at all. A missing/
+  cross-workspace contract 404s the same way every other contract-nested
+  route does.
+- **The "Stav účtu" section (`AccountSummarySection.tsx`) sits above the
+  existing `PaymentsSection` on the "Předpisy a platby" tab** — a new
+  section on an existing tab, not a new tab and not merged into the
+  workspace-wide "Platby" page (which stays exactly as PR 3.2.5 left it:
+  current-and-next-month schedule only, cross-contract, one-click
+  confirm). Its own date picker (`todayIsoDate()`-defaulted, ordinary
+  local-timezone UI convention — there is no strict "future" validation
+  on `asOf` the way `receivedOn` has, so the UTC/local distinction that
+  matters for those fields doesn't apply here) stays visible while its
+  data loads or reloads, rather than the whole section disappearing
+  behind a loading state the way `PaymentsSection` does — a deliberate
+  difference, since losing the selected date while the query for it is in
+  flight would be worse UX than a stable header with a loading body.
+  Each stat tile is its own `role="group"` (nested inside the row's own
+  `role="group" aria-label="Souhrn účtu"`), so a caller — a test, an
+  assistive technology — can address one figure precisely without
+  depending on which other figures happen to share its formatted amount.
+- **No new background job.** The account summary is recomputed on every
+  request from whatever `monthly_obligations`/`payment_allocations`/
+  `payments`/`adjustments` rows already exist — it never triggers
+  generation itself (unlike the "Platby" page's own `GET
+  /payment-schedule`, which calls `generate_current_and_next_period`
+  before reading). A period that was never generated (e.g. a month
+  further back than the daily sweep ever reached — see "Payment
+  schedule" above) simply has no row in the ledger; it is not treated as
+  "expected: 0", it is absent, exactly mirroring the schedule's own "no
+  backfill for old periods" rule.
+- **Every payment/adjustment mutation invalidates the account-summary
+  query cache by contract-id prefix** (`accountSummaryKeys.forContract`)
+  — `useCreatePayment`, `useReversePayment`, `useReallocatePayment`,
+  `useConfirmScheduledPayment`, and the adjustment create/edit-planned/
+  delete-planned hooks all do this, the same "any action that changes
+  what's outstanding contract-wide" trigger `allocationPeriodKeys.forContract`
+  already established for PR 3.4. Recurring-charge and contract-lifecycle
+  mutations (supersede/end a charge, terminate/cancel a contract) do
+  **not** yet invalidate it — a deliberate, narrower scope for this
+  slice, not an oversight; the summary still self-corrects on the next
+  full remount/refetch, it just isn't instantly live across every action
+  that could theoretically shift a `monthly_obligations` row.
+- Out of scope for this slice, do not build speculatively:
+  cross-contract household accounting (this stays a single-contract
+  view, the same boundary the "Platby" page's own cross-contract listing
+  already draws by staying current-periods-only rather than historical),
+  and bank statement import/matching (PR 3.6/3.7).
+
 ## Security deposits
 
 The immutable deposit ledger is the source of truth for actual money held;
@@ -1253,16 +1356,20 @@ implementation:
 
 - Authentication, property/rentable-unit management, people/rental
   contracts, recurring charges, monthly obligations, one-off adjustments,
-  a utility meter registry, and manual payment records exist (see
-  "Properties and units", "People and rental contracts", "Recurring
-  charges", "Monthly obligations", "One-off adjustments", "Payments", and
-  "Utility meters" above), but there is no payment *allocation* against a
-  specific obligation, no meter readings/consumption, no settlement, and
-  no document data/tables yet — those land in later, focused PRs
-  (`.agents/roadmap.md`'s Phase 3 PR 3.3 onward, Phase 5 PR 5.2 onward,
-  and Phase 7/8). There is still no public self-registration; `/register`
-  remains a presentation-only placeholder, and every user is created via
-  the `provision_user` administrative binary.
+  a utility meter registry, manual payment records, automatic payment
+  allocation and its manual reallocation/correction UI, and a contract's
+  read-only arrears/account-balance summary all exist (see "Properties
+  and units", "People and rental contracts", "Recurring charges",
+  "Monthly obligations", "One-off adjustments", "Payments", "Payment
+  schedule", "Payment allocation", "Payment allocation review and
+  correction", "Arrears and account balance", and "Utility meters"
+  above), but there is still no bank statement import/matching, no meter
+  readings/consumption, no settlement, and no document data/tables yet —
+  those land in later, focused PRs (`.agents/roadmap.md`'s Phase 3 PR 3.6
+  onward, Phase 5 PR 5.2 onward, and Phase 7/8). There is still no public
+  self-registration; `/register` remains a presentation-only placeholder,
+  and every user is created via the `provision_user` administrative
+  binary.
 - No staging/production deployment configuration and no Caddy
   configuration in this repository; that belongs to a separate
   infrastructure repository. This includes serving the frontend's

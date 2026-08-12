@@ -9,6 +9,7 @@ import {
   mockFetchRoutesByMethod,
 } from "@/test/authMocks";
 import { renderApp } from "@/test/renderApp";
+import { todayIsoDate } from "@/lib/date";
 
 const CONTRACT_ID = "aaaaaaaa-2222-4222-8222-222222222222";
 
@@ -45,6 +46,35 @@ function baseAuthHandlers() {
   };
 }
 
+function accountSummaryUrl(asOf: string = todayIsoDate()) {
+  return `${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/account-summary?asOf=${asOf}` as const;
+}
+
+function zeroAccountSummary(overrides: Record<string, unknown> = {}) {
+  return {
+    asOf: todayIsoDate(),
+    expectedAmountMinor: 0,
+    paidAmountMinor: 0,
+    overdueAmountMinor: 0,
+    prepaidAmountMinor: 0,
+    unallocatedAmountMinor: 0,
+    periods: [],
+    ...overrides,
+  };
+}
+
+/** `baseAuthHandlers()` plus a default all-zero account summary — every
+ * test on this tab renders `AccountSummarySection` alongside
+ * `PaymentsSection` now, so every one of them needs *some* mock for its
+ * `GET .../account-summary` request, not just the tests that actually
+ * assert something about it. */
+function commonHandlers() {
+  return {
+    ...baseAuthHandlers(),
+    [accountSummaryUrl()]: { GET: () => jsonResponse(zeroAccountSummary()) },
+  };
+}
+
 function contractUrl() {
   return `${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}` as const;
 }
@@ -74,7 +104,7 @@ describe("ContractPaymentsTab", () => {
 
   it("shows the payment list and the net received total", async () => {
     fetchSpy = mockFetchRoutesByMethod({
-      ...baseAuthHandlers(),
+      ...commonHandlers(),
       [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
       [paymentsUrl()]: {
         GET: () =>
@@ -110,7 +140,7 @@ describe("ContractPaymentsTab", () => {
   it("records a manual payment from the Czech entry dialog", async () => {
     let capturedBody: Record<string, unknown> | undefined;
     fetchSpy = mockFetchRoutesByMethod({
-      ...baseAuthHandlers(),
+      ...commonHandlers(),
       [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
       [paymentsUrl()]: {
         GET: () => jsonResponse({ payments: [] }),
@@ -149,7 +179,7 @@ describe("ContractPaymentsTab", () => {
   it("sends the contract's own currency, not a hardcoded one, when recording a payment", async () => {
     let capturedBody: Record<string, unknown> | undefined;
     fetchSpy = mockFetchRoutesByMethod({
-      ...baseAuthHandlers(),
+      ...commonHandlers(),
       [contractUrl()]: { GET: () => jsonResponse(contractSummary({ currencyCode: "EUR" })) },
       [paymentsUrl()]: {
         GET: () => jsonResponse({ payments: [] }),
@@ -178,7 +208,7 @@ describe("ContractPaymentsTab", () => {
   it("dismisses a valid payment entry without submitting it", async () => {
     let postCalls = 0;
     fetchSpy = mockFetchRoutesByMethod({
-      ...baseAuthHandlers(),
+      ...commonHandlers(),
       [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
       [paymentsUrl()]: {
         GET: () => jsonResponse({ payments: [] }),
@@ -202,7 +232,7 @@ describe("ContractPaymentsTab", () => {
 
   it("excludes a reversed payment from the net total and explains the audit link", async () => {
     fetchSpy = mockFetchRoutesByMethod({
-      ...baseAuthHandlers(),
+      ...commonHandlers(),
       [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
       [paymentsUrl()]: {
         GET: () =>
@@ -245,7 +275,10 @@ describe("ContractPaymentsTab", () => {
 
     renderApp(`/app/contracts/${CONTRACT_ID}/predpisy-a-platby`);
     await screen.findByRole("heading", { name: "Platby" });
-    expect(screen.getByText("0,00 Kč")).toBeInTheDocument();
+    // Scoped to "Celkem přijato" specifically — the account summary above
+    // it (all-zero here, via `commonHandlers()`'s default) also renders
+    // several "0,00 Kč" stat tiles of its own.
+    expect(screen.getByText("Celkem přijato").nextElementSibling).toHaveTextContent("0,00 Kč");
     expect(screen.getByText("(stornováno)")).toBeInTheDocument();
     expect(screen.getByText("Storno platby z 15. 1. 2027")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Stornovat platbu/u })).not.toBeInTheDocument();
@@ -254,7 +287,7 @@ describe("ContractPaymentsTab", () => {
   it("submits an auditable reversal with the required reason", async () => {
     let capturedBody: Record<string, unknown> | undefined;
     fetchSpy = mockFetchRoutesByMethod({
-      ...baseAuthHandlers(),
+      ...commonHandlers(),
       [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
       [paymentsUrl()]: {
         GET: () =>
@@ -314,7 +347,7 @@ describe("ContractPaymentsTab", () => {
 
   it("keeps a cancelled contract's payment history read-only", async () => {
     fetchSpy = mockFetchRoutesByMethod({
-      ...baseAuthHandlers(),
+      ...commonHandlers(),
       [contractUrl()]: {
         GET: () => jsonResponse(contractSummary({ status: "cancelled", temporalState: "cancelled" })),
       },
@@ -351,7 +384,7 @@ describe("ContractPaymentsTab", () => {
 
   it("shows a payment's allocated period and unallocated remainder", async () => {
     fetchSpy = mockFetchRoutesByMethod({
-      ...baseAuthHandlers(),
+      ...commonHandlers(),
       [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
       [paymentsUrl()]: {
         GET: () =>
@@ -386,7 +419,7 @@ describe("ContractPaymentsTab", () => {
   it("reallocates a payment to a different period via the dialog", async () => {
     let capturedBody: Record<string, unknown> | undefined;
     fetchSpy = mockFetchRoutesByMethod({
-      ...baseAuthHandlers(),
+      ...commonHandlers(),
       [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
       [paymentsUrl()]: {
         GET: () =>
@@ -468,7 +501,7 @@ describe("ContractPaymentsTab", () => {
 
   it("shows a server error when a reallocation would not change anything", async () => {
     fetchSpy = mockFetchRoutesByMethod({
-      ...baseAuthHandlers(),
+      ...commonHandlers(),
       [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
       [paymentsUrl()]: {
         GET: () =>
@@ -522,7 +555,7 @@ describe("ContractPaymentsTab", () => {
 
   it("shows a payment's reallocation history once the disclosure is opened", async () => {
     fetchSpy = mockFetchRoutesByMethod({
-      ...baseAuthHandlers(),
+      ...commonHandlers(),
       [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
       [paymentsUrl()]: {
         GET: () =>
@@ -578,7 +611,7 @@ describe("ContractPaymentsTab", () => {
   it("shows a retry option when the reallocation dialog's periods fail to load", async () => {
     let periodsCallCount = 0;
     fetchSpy = mockFetchRoutesByMethod({
-      ...baseAuthHandlers(),
+      ...commonHandlers(),
       [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
       [paymentsUrl()]: {
         GET: () =>
@@ -634,5 +667,74 @@ describe("ContractPaymentsTab", () => {
 
     expect(await within(dialog).findByLabelText("Období od 1. 3. 2027")).toBeInTheDocument();
     expect(periodsCallCount).toBe(2);
+  });
+
+  it("shows the account summary's headline figures and period ledger", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
+      [paymentsUrl()]: { GET: () => jsonResponse({ payments: [] }) },
+      [accountSummaryUrl()]: {
+        GET: () =>
+          jsonResponse(
+            zeroAccountSummary({
+              expectedAmountMinor: 1_450_000,
+              paidAmountMinor: 500_000,
+              overdueAmountMinor: 950_000,
+              periods: [
+                {
+                  periodStart: "2027-03-01",
+                  dueOn: "2027-03-15",
+                  currencyCode: "CZK",
+                  expectedAmountMinor: 1_450_000,
+                  paidAmountMinor: 500_000,
+                  status: "overdue",
+                },
+              ],
+            }),
+          ),
+      },
+    });
+
+    renderApp(`/app/contracts/${CONTRACT_ID}/predpisy-a-platby`);
+    // The "Stav účtu" heading itself renders immediately (the date picker
+    // above it stays visible and interactive while data loads/reloads),
+    // so waiting on it alone would race the account-summary fetch — wait
+    // on the period ledger table (data-dependent) instead.
+    const table = await screen.findByRole("table", { name: "Přehled období" });
+    expect(within(screen.getByRole("group", { name: "Očekáváno" })).getByText("14 500,00 Kč")).toBeInTheDocument();
+    expect(within(screen.getByRole("group", { name: "Přijato" })).getByText("5 000,00 Kč")).toBeInTheDocument();
+    expect(
+      within(screen.getByRole("group", { name: "Po splatnosti" })).getByText("9 500,00 Kč"),
+    ).toBeInTheDocument();
+    expect(within(table).getByText("15. 3. 2027")).toBeInTheDocument();
+    expect(within(table).getByText("Po splatnosti")).toBeInTheDocument();
+  });
+
+  it("refetches the account summary when a different date is chosen", async () => {
+    const requestedAsOf: string[] = [];
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
+      [paymentsUrl()]: { GET: () => jsonResponse({ payments: [] }) },
+      [accountSummaryUrl()]: {
+        GET: () => {
+          requestedAsOf.push(todayIsoDate());
+          return jsonResponse(zeroAccountSummary());
+        },
+      },
+      [accountSummaryUrl("2027-01-01")]: {
+        GET: () => {
+          requestedAsOf.push("2027-01-01");
+          return jsonResponse(zeroAccountSummary({ asOf: "2027-01-01" }));
+        },
+      },
+    });
+
+    renderApp(`/app/contracts/${CONTRACT_ID}/predpisy-a-platby`);
+    await screen.findByRole("heading", { name: "Stav účtu" });
+    fireEvent.change(screen.getByLabelText("Ke dni"), { target: { value: "2027-01-01" } });
+
+    await waitFor(() => expect(requestedAsOf).toContain("2027-01-01"));
   });
 });

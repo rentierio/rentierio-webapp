@@ -2,6 +2,7 @@ import { useParams } from "@tanstack/react-router";
 
 import { useContractDetail } from "@/api/useContractDetail";
 import { Alert } from "@/components/ui/Alert";
+import { AccountSummarySection } from "@/components/contracts/AccountSummarySection";
 import { PaymentsSection } from "@/components/contracts/PaymentsSection";
 
 export function ContractPaymentsTab() {
@@ -29,10 +30,13 @@ export function ContractPaymentsTab() {
   const contract = contractQuery.data;
 
   return (
-    <PaymentsSection
-      contractId={contractId}
-      currencyCode={contract.currencyCode}
-      canRecord={contract.status !== "cancelled"}
-    />
+    <div className="flex flex-col gap-8">
+      <AccountSummarySection contractId={contractId} currencyCode={contract.currencyCode} />
+      <PaymentsSection
+        contractId={contractId}
+        currencyCode={contract.currencyCode}
+        canRecord={contract.status !== "cancelled"}
+      />
+    </div>
   );
 }

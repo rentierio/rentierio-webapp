@@ -17,8 +17,8 @@ unit management**, **people and rental contracts**, **recurring charges,
 monthly obligations, and one-off adjustments**, a **security-deposit
 ledger**, a **utility meter registry** (backend only), **manual
 payment records**, an **automatic payment schedule**, a **payment
-allocation engine**, and a **manual allocation review/reallocation UI**:
-a Rust
+allocation engine**, a **manual allocation review/reallocation UI**, and
+a **contract arrears/account-balance summary**: a Rust
 workspace that builds and runs, a `/health`
 and `/ready` HTTP surface, structured logging, a PostgreSQL connection
 pool, a Taskfile-driven workflow for development, staging, and
@@ -413,10 +413,9 @@ change.
 
 ### Current limitations (by design)
 
-- No manual allocation review/reallocation UI, no arrears/account-balance
-  view, no bank statement import, no
-  meter readings/consumption, no settlement, and no document data or UI
-  yet — see [`.agents/README.md`](./.agents/README.md) for exactly what
+- No bank statement import, no meter readings/consumption, no
+  settlement, and no document data or UI yet — see
+  [`.agents/README.md`](./.agents/README.md) for exactly what
   has shipped so far ([Properties and units](#properties-and-units) and
   [People and rental contracts](#people-and-rental-contracts) below cover
   the first two slices in this README specifically). Rent prescriptions,

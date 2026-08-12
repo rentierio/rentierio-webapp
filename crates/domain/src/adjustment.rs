@@ -47,10 +47,13 @@ impl AdjustmentKind {
     /// `adjustments` migration's column comment) as a signed contribution
     /// to a running total: a debit increases what's owed, a credit
     /// decreases it. This is the canonical home for that arithmetic rule —
-    /// `frontend/src/lib/obligationTotals.ts`'s
-    /// `adjustmentSignedAmountMinor` is its documented frontend mirror,
-    /// the same relationship `lib/date.ts`'s `isEffectiveOnDate` has to
-    /// [`crate::recurring_charge::is_effective_on`]. Kept in `domain`
+    /// `db::account_summary::adjustments_net_minor` (Phase 3, PR 3.5) is
+    /// its one caller, summing every already-effective adjustment into a
+    /// contract's account summary. (An earlier, client-side "expected
+    /// totals" feature, `frontend/src/lib/obligationTotals.ts`, used to
+    /// mirror this rule in TypeScript; that file no longer exists — see
+    /// `.agents/roadmap.md`'s PR 2.5 entry — and PR 3.5's server-side
+    /// computation replaced it rather than reviving it.) Kept in `domain`
     /// rather than alongside `deposit`'s analogous sign handling (which
     /// lives in the `db` crate only because a reversal's sign requires a
     /// database round-trip to look up its target) since this rule needs

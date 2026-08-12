@@ -759,6 +759,46 @@ a period still genuinely outstanding across every payment, plus (given an
 optional `payment_id`) any period that specific payment currently has a
 live allocation in.
 
+## Arrears and account balance
+
+PR 3.5 — `domain::account_summary`, `db::account_summary`, one new route
+(`GET /rental-contracts/:contract_id/account-summary`), and
+`AccountSummarySection.tsx` on the frontend. See CLAUDE.md's "Arrears and
+account balance" section for the full rule set (the five figures'
+definitions, the due-date-vs-status distinction, cache invalidation); the
+architectural point worth repeating here: this slice adds **no new
+table**. It is a pure read over rows every earlier Phase 3 slice already
+writes, computed fresh on every request — the same "derive on demand,
+never store a background-maintained cache" rule
+`rental_contract::derive_temporal_state` and `payment_schedule::
+derive_schedule_status` already established, just applied to a
+five-figure aggregate instead of a single per-period status.
+
+The one genuinely new query, `db::account_summary::period_ledger`, is
+`payment_schedule::list_for_contract` with one addition: its
+`payment_allocations` join is filtered to allocations whose own payment
+was `received_on <= as_of`. Without that filter, this endpoint would just
+be `payment_schedule::list_for_contract` again — the two queries look
+almost identical, but they answer different questions. `payment_schedule`
+always answers "what does this contract owe *right now*" (used by the
+"Platby" page, which has no reason to ever ask about the past); this
+endpoint answers "what did this contract owe *as of any given date*",
+which requires excluding money that, as of that date, hadn't arrived yet
+— even though it already exists in the database by the time the query
+actually runs. Reusing `payment_schedule`'s own query here (rather than
+adding the date filter) would silently make every historical snapshot
+identical to "today", which defeats the entire point of the feature.
+
+`db::account_summary::adjustments_net_minor` fetches a contract's
+adjustments via the existing `adjustments::list_for_contract` and sums
+them in Rust via `domain::adjustment::AdjustmentKind::signed_amount_minor`,
+rather than a second SQL aggregate duplicating that sign rule — the kind
+of small "two representations of the same fact must never drift"
+decision this codebase generally resolves by picking one canonical home
+(here, the existing Rust function) over a parallel SQL expression, since
+an adjustment's own row count per contract is never large enough to make
+the extra round trip worth avoiding.
+
 ## What not to build yet
 
 - No message queue, external job runner (e.g. Sidekiq-style), or cron

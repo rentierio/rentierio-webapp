@@ -20,6 +20,7 @@ use sqlx::postgres::PgPoolOptions;
 
 pub use sqlx::{Error, PgPool};
 
+pub mod account_summary;
 pub mod adjustments;
 pub mod deposits;
 pub mod magic_links;

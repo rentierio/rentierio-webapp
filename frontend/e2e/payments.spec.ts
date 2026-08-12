@@ -150,4 +150,28 @@ test.describe("manual payments and reallocation", () => {
 
     await expect(dialog.getByText("Zvolené rozdělení je stejné jako současné.")).toBeVisible({ timeout: 10_000 });
   });
+
+  test("the account summary reflects a recorded payment", async ({ page }) => {
+    const email = uniqueTestEmail("payments-account-summary");
+    await provisionUser(email, "Payments Account Summary Workspace");
+    await loginViaMagicLink(page, email);
+    await createPropertyUnitAndContract(page);
+
+    await page.getByRole("heading", { level: 2, name: "Stav účtu" }).waitFor();
+    // "Očekáváno"/"Po splatnosti" depend on whether the real clock has
+    // already passed the 15th (the contract's own payment due day) —
+    // deliberately not asserted here, since that would make this test's
+    // outcome depend on which day of the month it happens to run. "Přijato"
+    // (total money received, regardless of due date) has no such
+    // dependency, so it is what this test exercises.
+    const paidTile = page.getByRole("group", { name: "Přijato", exact: true });
+    await expect(paidTile.getByText("0,00 Kč")).toBeVisible({ timeout: 10_000 });
+
+    await page.getByRole("button", { name: "Zapsat platbu" }).click();
+    await page.getByLabel("Částka").fill("14500");
+    await page.getByRole("button", { name: "Uložit platbu" }).click();
+    await page.getByText(/Alokace:/u).waitFor({ timeout: 10_000 });
+
+    await expect(paidTile.getByText("14 500,00 Kč")).toBeVisible({ timeout: 10_000 });
+  });
 });
