@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
+import { accountSummaryKeys } from "@/api/accountSummary";
 import type { ApiRequestError } from "@/api/http";
 import {
   confirmScheduledPayment,
@@ -34,6 +35,7 @@ export function useConfirmScheduledPayment() {
       // "Předpisy a platby" ledger would otherwise miss it until its own
       // unrelated refetch happens to run.
       void queryClient.invalidateQueries({ queryKey: paymentKeys.list(contractId) });
+      void queryClient.invalidateQueries({ queryKey: accountSummaryKeys.forContract(contractId) });
     },
   });
 }

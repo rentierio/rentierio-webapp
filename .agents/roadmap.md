@@ -394,13 +394,39 @@ original plan, inserted here rather than renumbering everything after it.
 - Out of scope, as planned: bank import (PR 3.6/3.7) and the
   arrears/account-balance view (PR 3.5).
 
-### PR 3.5 — Arrears and account balance
+### PR 3.5 — Arrears and account balance (done)
 
-- Compute expected, paid, overdue, prepaid, and unallocated amounts as of a
-  selected date.
-- Add contract account summary and period ledger.
-- Add edge-case tests for reversals, adjustments, and partial allocations.
-- Out of scope: cross-contract household accounting.
+- Added `domain::account_summary`/`db::account_summary` — a read-only
+  aggregation over rows every earlier Phase 3 slice already writes
+  (`monthly_obligations`, `payment_allocations`, `payments`,
+  `adjustments`), never a new stored table. `compute_account_summary`
+  computes `expected`/`paid`/`overdue`/`prepaid`/`unallocated` as of a
+  caller-supplied date, exactly the five figures this bullet originally
+  asked for; `db::account_summary::build`'s period-ledger query is the
+  same one `payment_schedule::list_for_contract`'s own doc comment had
+  already anticipated ("a future caller wanting a full historical view...
+  can read every period without a schema change"), just with
+  `payment_allocations` additionally filtered to allocations from
+  payments *received on or before* the selected date — the one thing a
+  genuine historical snapshot needs that `payment_schedule` (always
+  "right now") never did.
+- Added `GET /rental-contracts/:contract_id/account-summary?asOf=`
+  (defaults to today) and the "Stav účtu" section on the "Předpisy a
+  platby" tab, above the existing `PaymentsSection` — five stat tiles
+  plus the full period ledger table with a per-period status badge
+  (reusing `domain::payment_schedule::derive_schedule_status`, generalized
+  from "today" to any `as_of`).
+- Added edge-case tests for reversals (a payment received after `asOf` is
+  excluded; reversing one drops the period back to overdue), adjustments
+  (a debit/credit only counts once `effectiveOn <= asOf`), and partial/
+  manual allocations (an overpayment beyond every generated period is
+  `unallocated`; a manual reallocation, PR 3.4, can leave one period
+  overdue while another is prepaid, and the summary reports both rather
+  than netting them against each other).
+- Out of scope, as planned: cross-contract household accounting — this
+  stays a single-contract view, the same boundary PR 3.2.5's "Platby"
+  page already draws for its own cross-contract listing (current periods
+  only, not a historical/arrears report).
 
 ### PR 3.6 — Bank statement file import
 

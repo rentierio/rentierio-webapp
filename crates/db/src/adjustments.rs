@@ -24,6 +24,21 @@ pub struct Adjustment {
     pub created_at: DateTime<Utc>,
 }
 
+impl Adjustment {
+    /// The one place this row's `kind` column is decoded into
+    /// `domain::adjustment::AdjustmentKind` — every caller that needs the
+    /// typed value (`api::adjustments::routes`' response conversion,
+    /// `db::account_summary::adjustments_net_minor`'s sign lookup) goes
+    /// through this instead of each writing its own
+    /// `.parse().expect(...)`, so the "the CHECK constraint guarantees
+    /// this never fails" assumption lives in exactly one place.
+    pub fn kind(&self) -> domain::adjustment::AdjustmentKind {
+        self.kind
+            .parse()
+            .expect("kind column always holds a value the CHECK constraint allows")
+    }
+}
+
 const ADJUSTMENT_COLUMNS: &str =
     "id, workspace_id, contract_id, kind, amount_minor, currency_code, effective_on, reason, created_at";
 
@@ -128,9 +143,12 @@ pub async fn create(
 
 /// Every adjustment for a contract, oldest effective date first (then
 /// `created_at`/`id` as a deterministic tiebreak) — the same ordering
-/// `deposits::list_for_contract` uses for its ledger.
-pub async fn list_for_contract(
-    pool: &PgPool,
+/// `deposits::list_for_contract` uses for its ledger. Generic over
+/// `PgExecutor` (mirroring `payment_allocations::list_for_payment`'s own
+/// reasoning) so `db::account_summary::build` can run this inside the
+/// same transaction as its other reads, against the same snapshot.
+pub async fn list_for_contract<'e, E: sqlx::PgExecutor<'e>>(
+    executor: E,
     contract_id: Uuid,
     workspace_id: Uuid,
 ) -> Result<Vec<Adjustment>, sqlx::Error> {
@@ -141,7 +159,7 @@ pub async fn list_for_contract(
     ))
     .bind(contract_id)
     .bind(workspace_id)
-    .fetch_all(pool)
+    .fetch_all(executor)
     .await
 }
 

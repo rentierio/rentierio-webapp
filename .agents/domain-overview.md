@@ -352,8 +352,13 @@ used to show — see "Resolved questions" below.
   built on top of it required a manual "Vygenerovat" action to populate
   monthly obligations in the first place — rejected as broken UX in the
   contract-detail redesign and removed outright (see CLAUDE.md's "One-off
-  adjustments" section). No replacement exists yet; this question is open
-  again pending real automatic generation.
+  adjustments" section). Re-resolved, for good, by Phase 3, PR 3.5's
+  `domain::account_summary`/`db::account_summary`: a real backend
+  aggregation endpoint, computed on demand from whatever obligations
+  already exist (no manual generation button, and no automatic
+  generation triggered by this endpoint either — see "Resolved questions
+  (Phase 3, PR 3.5)" below) rather than a client-side combination of two
+  already-fetched lists.
 - **Should an adjustment's `effectiveOn` be bounded above by the
   contract's `endsOn`/`terminatedOn`, the way a monthly obligation's
   charge period is?** Resolved: no, deliberately left unbounded — a late
@@ -475,6 +480,51 @@ used to show — see "Resolved questions" below.
   an already-reversed receipt would desync from the reversal's own
   already-mirrored rows, since `reverse` only mirrors a payment's
   allocations at the moment it's reversed, not continuously.
+
+## Resolved questions (Phase 3, PR 3.5)
+
+- **Does an arrears/account-balance view need a new stored entity —
+  a "statement" or "balance" row?** Resolved: no. Every figure it reports
+  (expected, paid, overdue, prepaid, unallocated) is derivable, on
+  demand, from rows four earlier slices already write
+  (`monthly_obligations`, `payment_allocations`, `payments`,
+  `adjustments`) — the same "derive on demand, never store a
+  background-maintained cache" rule `rental_contract::
+  derive_temporal_state` and `payment_schedule::derive_schedule_status`
+  already established. Storing a "balance" row would need its own
+  invalidation logic duplicating every existing site that already
+  invalidates `monthly_obligations`/`payment_allocations`, for a value
+  that costs nothing to recompute.
+- **Can `payment_schedule::list_for_contract` just be reused directly for
+  a historical "as of" report, since its own doc comment already
+  anticipated this?** Resolved: no, not directly — that query answers
+  "what's true right now", with no date parameter at all. A genuinely
+  historical snapshot needs one more filter `payment_schedule` never
+  needed: `payment_allocations` must be restricted to allocations whose
+  own payment was received on or before the selected date, or a payment
+  recorded *after* that date would incorrectly appear to have already
+  been received "as of" an earlier one. `db::account_summary::
+  period_ledger` is therefore its own query, structurally close to
+  `list_for_contract` but not the same one.
+- **Should a period's `overdue`/`prepaid` bucketing use its own
+  `ScheduleStatus`, since that's already computed for the display
+  badge?** Resolved: no. `ScheduleStatus::Paid` wins over the due-date
+  check regardless of whether the period was paid before or after its
+  due date (`derive_schedule_status`'s own "paid regardless of due date"
+  rule) — so a period paid weeks ahead of schedule reports `Paid`, not
+  `Upcoming`. Bucketing by status would silently misclassify that
+  prepayment as `expected`/settled rather than `prepaid`. The account
+  summary compares `dueOn` to `asOf` directly for its own five figures,
+  and only uses `ScheduleStatus` for the period ledger's own display
+  badge, where "Paid" is exactly the right thing to show regardless of
+  timing.
+- **Do adjustments get their own "overdue" treatment once effective?**
+  Resolved: no — an adjustment has no due-date concept at all (see
+  "Resolved questions (Phase 2, PR 2.5)" above), so there is no calendar
+  moment at which an already-effective adjustment could "become"
+  overdue the way an unpaid recurring-charge period does. It folds into
+  `expected` the moment `effectiveOn` passes, and `overdue` stays a
+  purely period-based figure, never touched by adjustments.
 
 ## Resolved questions (Phase 5, PR 5.1)
 

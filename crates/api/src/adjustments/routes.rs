@@ -72,10 +72,7 @@ impl From<db::adjustments::Adjustment> for AdjustmentResponse {
         AdjustmentResponse {
             id: row.id,
             contract_id: row.contract_id,
-            kind: row
-                .kind
-                .parse()
-                .expect("kind column always holds a value the CHECK constraint allows"),
+            kind: row.kind(),
             amount_minor: row.amount_minor,
             currency_code: row.currency_code,
             effective_on: row.effective_on,

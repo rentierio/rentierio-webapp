@@ -4,6 +4,7 @@
 //! startup sequence, so it can be exercised directly in tests without
 //! binding a real TCP listener.
 
+pub mod account_summary;
 pub mod adjustments;
 pub mod auth;
 pub mod config;
@@ -34,6 +35,7 @@ use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetReques
 use tower_http::trace::{DefaultOnFailure, DefaultOnResponse, TraceLayer};
 use tracing::Level;
 
+use account_summary::routes as account_summary_routes;
 use adjustments::routes as adjustments_routes;
 use auth::routes as auth_routes;
 use deposits::routes as deposit_routes;
@@ -261,6 +263,14 @@ pub fn build_router(state: AppState, auth_governor_config: Arc<AuthGovernorConfi
             post(payment_schedule_routes::confirm_scheduled_payment),
         );
 
+    // Contract-level arrears/account summary (Phase 3, PR 3.5) — a
+    // read-only report over data every prior Phase 3 slice already
+    // writes; see `account_summary`'s module doc comment.
+    let account_summary_router = Router::new().route(
+        "/rental-contracts/:contract_id/account-summary",
+        get(account_summary_routes::get_account_summary),
+    );
+
     // Utility meter registry (Phase 5, PR 5.1) — a meter belongs to a
     // property (main meter) or one of its units (sub-meter); see
     // `utility_meters`'s module doc comment.
@@ -296,6 +306,7 @@ pub fn build_router(state: AppState, auth_governor_config: Arc<AuthGovernorConfi
         .merge(adjustments_router)
         .merge(payments_router)
         .merge(payment_schedule_router)
+        .merge(account_summary_router)
         .merge(utility_meters_router)
         .fallback(routes::not_found)
         .with_state(state)

@@ -27,9 +27,12 @@ PR 3.2.5 — a daily background sweep plus a workspace-wide "Platby" page
 that derives each current contract's monthly paid/overdue/upcoming status
 and lets a landlord confirm it with one click), a **payment
 allocation engine** (Phase 3, PR 3.3 — an ad-hoc payment is automatically
-spread across a contract's outstanding periods oldest-due-date-first), and
+spread across a contract's outstanding periods oldest-due-date-first),
 a **manual allocation review/correction UI** (Phase 3, PR 3.4 — a
-landlord-driven reallocation with its own append-only audit trail): a Rust
+landlord-driven reallocation with its own append-only audit trail), and a
+**contract arrears/account-balance summary** (Phase 3, PR 3.5 — a
+read-only, no-new-table report computed on demand from every earlier
+Phase 3 slice's own rows): a Rust
 Cargo workspace that builds, lints, and
 runs a real HTTP server with `/health` and `/ready`, structured logging,
 typed configuration for three environments, a PostgreSQL connection
@@ -81,7 +84,14 @@ exactly the one period it targets. A landlord can manually correct that
 allocation (`POST .../payments/:payment_id/reallocate`, plus a
 "Přealokovat" action and dialog on `PaymentsSection.tsx`), with every
 correction recorded in a separate `payment_reallocations` audit trail —
-see `CLAUDE.md`'s "Payment allocation review and correction" section.
+see `CLAUDE.md`'s "Payment allocation review and correction" section. A
+contract's "Předpisy a platby" tab also shows a "Stav účtu" summary
+(`GET .../account-summary?asOf=`) — expected/paid/overdue/prepaid/
+unallocated totals as of a selected date, plus the full period ledger
+behind them — computed fresh on every request from the same
+`monthly_obligations`/`payment_allocations`/`payments`/`adjustments` rows,
+never a new stored table; see `CLAUDE.md`'s "Arrears and account balance"
+section.
 Settlement and document
 business logic/tables, and
 public self-registration, are still to come; users are only ever created
