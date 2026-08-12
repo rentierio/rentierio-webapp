@@ -9,7 +9,7 @@ import {
   mockFetchRoutesByMethod,
 } from "@/test/authMocks";
 import { renderApp } from "@/test/renderApp";
-import { todayIsoDate } from "@/lib/date";
+import { utcTodayIsoDate } from "@/lib/date";
 
 const CONTRACT_ID = "aaaaaaaa-2222-4222-8222-222222222222";
 
@@ -46,13 +46,13 @@ function baseAuthHandlers() {
   };
 }
 
-function accountSummaryUrl(asOf: string = todayIsoDate()) {
+function accountSummaryUrl(asOf: string = utcTodayIsoDate()) {
   return `${API_BASE_PATH}/rental-contracts/${CONTRACT_ID}/account-summary?asOf=${asOf}` as const;
 }
 
 function zeroAccountSummary(overrides: Record<string, unknown> = {}) {
   return {
-    asOf: todayIsoDate(),
+    asOf: utcTodayIsoDate(),
     expectedAmountMinor: 0,
     paidAmountMinor: 0,
     overdueAmountMinor: 0,
@@ -719,7 +719,7 @@ describe("ContractPaymentsTab", () => {
       [paymentsUrl()]: { GET: () => jsonResponse({ payments: [] }) },
       [accountSummaryUrl()]: {
         GET: () => {
-          requestedAsOf.push(todayIsoDate());
+          requestedAsOf.push(utcTodayIsoDate());
           return jsonResponse(zeroAccountSummary());
         },
       },
@@ -736,5 +736,32 @@ describe("ContractPaymentsTab", () => {
     fireEvent.change(screen.getByLabelText("Ke dni"), { target: { value: "2027-01-01" } });
 
     await waitFor(() => expect(requestedAsOf).toContain("2027-01-01"));
+  });
+
+  it("prompts for a date instead of erroring when the date picker is cleared", async () => {
+    let accountSummaryCallCount = 0;
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [contractUrl()]: { GET: () => jsonResponse(contractSummary()) },
+      [paymentsUrl()]: { GET: () => jsonResponse({ payments: [] }) },
+      [accountSummaryUrl()]: {
+        GET: () => {
+          accountSummaryCallCount += 1;
+          return jsonResponse(zeroAccountSummary());
+        },
+      },
+    });
+
+    renderApp(`/app/contracts/${CONTRACT_ID}/predpisy-a-platby`);
+    await screen.findByRole("heading", { name: "Stav účtu" });
+    await waitFor(() => expect(accountSummaryCallCount).toBe(1));
+
+    fireEvent.change(screen.getByLabelText("Ke dni"), { target: { value: "" } });
+
+    expect(await screen.findByText("Zadejte platné datum.")).toBeInTheDocument();
+    expect(screen.queryByText("Stav účtu se nepodařilo načíst.")).not.toBeInTheDocument();
+    // No second request fired for the empty value — the query is disabled,
+    // not retried against an invalid `asOf`.
+    expect(accountSummaryCallCount).toBe(1);
   });
 });

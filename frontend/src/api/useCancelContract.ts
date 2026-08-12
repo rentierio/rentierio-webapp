@@ -1,5 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 
+import { accountSummaryKeys } from "@/api/accountSummary";
 import { cancelContract, contractKeys } from "@/api/rentalContracts";
 import { personKeys } from "@/api/people";
 import { monthlyObligationKeys } from "@/api/monthlyObligations";
@@ -25,6 +26,10 @@ export function useCancelContract(contractId: string) {
       // showing rows the server has already deleted.
       void queryClient.invalidateQueries({ queryKey: monthlyObligationKeys.forContract(contractId) });
       void queryClient.invalidateQueries({ queryKey: adjustmentKeys.forContract(contractId) });
+      // Same reasoning as useTerminateContract: ContractDetailHeader sits
+      // above the tab Outlet, so "Stav účtu" can already be mounted when
+      // this fires and must not keep showing pre-cancellation figures.
+      void queryClient.invalidateQueries({ queryKey: accountSummaryKeys.forContract(contractId) });
     },
   });
 }

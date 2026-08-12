@@ -522,6 +522,21 @@ async fn account_summary_404s_for_a_missing_contract() {
 
 #[tokio::test]
 #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn account_summary_rejects_an_as_of_outside_the_supported_range() {
+    let (app, state) = test_app().await;
+    let (_workspace, token) = provision_workspace(&state, "account-summary-as-of-range").await;
+    let contract_id = create_contract_via_http(&app, &token).await;
+
+    let response = get_account_summary(&app, &token, &contract_id, Some("1899-12-31")).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        json_body(response).await["error"]["code"],
+        "validation_failed"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
 async fn workspace_a_cannot_read_workspace_bs_account_summary() {
     let (app, state) = test_app().await;
     let (_workspace_a, token_a) = provision_workspace(&state, "account-summary-isolation-a").await;

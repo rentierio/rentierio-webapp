@@ -6,7 +6,7 @@ import { useAccountSummary } from "@/api/useAccountSummary";
 import { Alert } from "@/components/ui/Alert";
 import { StatusBadge, type StatusTone } from "@/components/ui/StatusBadge";
 import { TextInput } from "@/components/ui/TextInput";
-import { formatIsoDate, todayIsoDate } from "@/lib/date";
+import { formatIsoDate, utcTodayIsoDate } from "@/lib/date";
 import { formatMoney } from "@/lib/money";
 
 const STATUS_LABELS: Record<ScheduleStatus, string> = {
@@ -142,7 +142,13 @@ export function AccountSummarySection({
   contractId: string;
   currencyCode: string;
 }) {
-  const [asOf, setAsOf] = useState(todayIsoDate());
+  // UTC, not the browser's local timezone: the server's own default (when
+  // `asOf` is omitted) is `Utc::now().date_naive()`, and the "Platby"
+  // page's schedule generation window is UTC-anchored too — using local
+  // "today" here could disagree with both during the UTC-to-Prague offset
+  // window (e.g. 00:00-02:00 in Prague), the same reasoning
+  // `DepositClosingDialog` already documents for its own date default.
+  const [asOf, setAsOf] = useState(utcTodayIsoDate());
   const summary = useAccountSummary(contractId, asOf);
 
   return (
@@ -161,7 +167,9 @@ export function AccountSummarySection({
           onChange={(event) => setAsOf(event.target.value)}
         />
       </div>
-      {summary.isPending ? (
+      {asOf === "" ? (
+        <p className="text-sm text-slate-500">Zadejte platné datum.</p>
+      ) : summary.isPending ? (
         <p className="text-sm text-slate-500">Načítáme stav účtu…</p>
       ) : summary.isError ? (
         <Alert tone="warning" title="Stav účtu se nepodařilo načíst.">

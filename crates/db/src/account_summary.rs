@@ -36,9 +36,11 @@ struct PeriodLedgerRow {
 /// (with `paid_amount_minor` possibly nonzero, from a manual prepayment —
 /// see `domain::account_summary::compute_account_summary`'s own doc
 /// comment on why that matters), so the caller can bucket it into
-/// `prepaid` rather than lose it.
-async fn period_ledger(
-    pool: &PgPool,
+/// `prepaid` rather than lose it. Generic over `PgExecutor` so [`build`]
+/// can run this against a single transaction's snapshot alongside its
+/// other two reads.
+async fn period_ledger<'e, E: sqlx::PgExecutor<'e>>(
+    executor: E,
     contract_id: Uuid,
     workspace_id: Uuid,
     as_of: NaiveDate,
@@ -54,7 +56,14 @@ async fn period_ledger(
          allocated AS (
              SELECT pa.period_start, SUM(pa.amount_minor)::BIGINT AS paid_amount_minor
              FROM payment_allocations pa
-             JOIN payments p ON p.id = pa.payment_id
+             -- `p.workspace_id = $2` is redundant given the composite FK
+             -- `payment_allocations_payment_contract_workspace_fkey`
+             -- (payment_id, contract_id, workspace_id) -> payments (id,
+             -- contract_id, workspace_id), which already guarantees a
+             -- matched payment shares this row's workspace — kept anyway,
+             -- explicit rather than implied, per this codebase's own rule
+             -- to always constrain the workspace ID in the SQL itself.
+             JOIN payments p ON p.id = pa.payment_id AND p.workspace_id = $2
              WHERE pa.contract_id = $1 AND pa.workspace_id = $2 AND p.received_on <= $3
              GROUP BY pa.period_start
          )
@@ -67,7 +76,7 @@ async fn period_ledger(
     .bind(contract_id)
     .bind(workspace_id)
     .bind(as_of)
-    .fetch_all(pool)
+    .fetch_all(executor)
     .await
 }
 
@@ -76,37 +85,38 @@ async fn period_ledger(
 /// migration comment: "the date this adjustment counts toward for...
 /// 'as of a date' purposes"). Fetches every row via the existing
 /// `adjustments::list_for_contract` and sums with
-/// `domain::adjustment::AdjustmentKind::signed_amount_minor` rather than
-/// duplicating that sign rule as a second, hand-written SQL `CASE`
-/// expression — a contract's own adjustments are never numerous enough
-/// (a handful of one-off debits/credits, not a per-period table) for this
-/// to be worth a raw aggregate query instead.
-async fn adjustments_net_minor(
-    pool: &PgPool,
+/// `db::adjustments::Adjustment::kind`'s `AdjustmentKind::
+/// signed_amount_minor` rather than duplicating that sign rule as a
+/// second, hand-written SQL `CASE` expression — a contract's own
+/// adjustments are never numerous enough (a handful of one-off debits/
+/// credits, not a per-period table) for this to be worth a raw aggregate
+/// query instead. Generic over `PgExecutor` for the same reason
+/// [`period_ledger`] is.
+async fn adjustments_net_minor<'e, E: sqlx::PgExecutor<'e>>(
+    executor: E,
     contract_id: Uuid,
     workspace_id: Uuid,
     as_of: NaiveDate,
 ) -> Result<i64, sqlx::Error> {
     let adjustments =
-        crate::adjustments::list_for_contract(pool, contract_id, workspace_id).await?;
+        crate::adjustments::list_for_contract(executor, contract_id, workspace_id).await?;
     Ok(adjustments
         .into_iter()
         .filter(|adjustment| adjustment.effective_on <= as_of)
         .map(|adjustment| {
-            let kind: domain::adjustment::AdjustmentKind = adjustment
-                .kind
-                .parse()
-                .expect("kind column always holds a value the CHECK constraint allows");
-            kind.signed_amount_minor(adjustment.amount_minor)
+            adjustment
+                .kind()
+                .signed_amount_minor(adjustment.amount_minor)
         })
         .sum())
 }
 
 /// The net total of every payment (receipt and reversal alike — see
 /// `payments.amount_minor`'s own sign convention) received on or before
-/// `as_of`.
-async fn paid_net_minor(
-    pool: &PgPool,
+/// `as_of`. Generic over `PgExecutor` for the same reason
+/// [`period_ledger`] is.
+async fn paid_net_minor<'e, E: sqlx::PgExecutor<'e>>(
+    executor: E,
     contract_id: Uuid,
     workspace_id: Uuid,
     as_of: NaiveDate,
@@ -119,7 +129,7 @@ async fn paid_net_minor(
     .bind(contract_id)
     .bind(workspace_id)
     .bind(as_of)
-    .fetch_one(pool)
+    .fetch_one(executor)
     .await
 }
 
@@ -145,19 +155,30 @@ pub struct AccountSummaryData {
 /// Builds a contract's full account summary as of `as_of`: the period
 /// ledger, the net adjustment and payment totals, and
 /// `domain::account_summary::compute_account_summary`'s own aggregate
-/// figures — everything the API layer needs for one response, in three
-/// plain reads (no lock: this is a read-only report, the same
-/// no-transaction treatment `payment_schedule::list_for_contract` already
-/// gives a "right now" read).
+/// figures — everything the API layer needs for one response. The three
+/// reads run inside one `REPEATABLE READ, READ ONLY` transaction (the
+/// same pattern `deposits::ledger_for_contract` already uses for its own
+/// multi-read snapshot) rather than three independent pool checkouts —
+/// without it, a payment or adjustment committed between two of the
+/// reads could make `unallocated`/`expected` momentarily disagree with
+/// each other over money that both queries should have seen (or neither
+/// should have).
 pub async fn build(
     pool: &PgPool,
     contract_id: Uuid,
     workspace_id: Uuid,
     as_of: NaiveDate,
 ) -> Result<AccountSummaryData, sqlx::Error> {
-    let rows = period_ledger(pool, contract_id, workspace_id, as_of).await?;
-    let adjustments_total = adjustments_net_minor(pool, contract_id, workspace_id, as_of).await?;
-    let paid_total = paid_net_minor(pool, contract_id, workspace_id, as_of).await?;
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+
+    let rows = period_ledger(&mut *tx, contract_id, workspace_id, as_of).await?;
+    let adjustments_total =
+        adjustments_net_minor(&mut *tx, contract_id, workspace_id, as_of).await?;
+    let paid_total = paid_net_minor(&mut *tx, contract_id, workspace_id, as_of).await?;
+    tx.commit().await?;
 
     let entries: Vec<PeriodLedgerEntry> = rows
         .iter()

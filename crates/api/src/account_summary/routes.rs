@@ -15,6 +15,7 @@
 use axum::extract::{Query, State};
 use axum::Json;
 use chrono::{NaiveDate, Utc};
+use domain::account_summary::PeriodLedgerEntry;
 use domain::payment_schedule::ScheduleStatus;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -70,6 +71,9 @@ pub async fn get_account_summary(
         .ok_or(ApiError::ContractNotFound)?;
 
     let as_of = query.as_of.unwrap_or_else(|| Utc::now().date_naive());
+    if let Err(errors) = domain::account_summary::validate_as_of(as_of) {
+        return Err(ApiError::ValidationFailed(errors));
+    }
 
     let data = db::account_summary::build(&state.db_pool, contract_id, ctx.workspace_id, as_of)
         .await
@@ -78,18 +82,22 @@ pub async fn get_account_summary(
     let periods = data
         .periods
         .into_iter()
-        .map(|period| AccountSummaryPeriodResponse {
-            period_start: period.period_start,
-            due_on: period.due_on,
-            currency_code: period.currency_code,
-            expected_amount_minor: period.expected_amount_minor,
-            paid_amount_minor: period.paid_amount_minor,
-            status: domain::payment_schedule::derive_schedule_status(
-                period.expected_amount_minor,
-                period.paid_amount_minor,
-                period.due_on,
-                as_of,
-            ),
+        .map(|period| {
+            let status = PeriodLedgerEntry {
+                period_start: period.period_start,
+                due_on: period.due_on,
+                expected_amount_minor: period.expected_amount_minor,
+                paid_amount_minor: period.paid_amount_minor,
+            }
+            .status(as_of);
+            AccountSummaryPeriodResponse {
+                period_start: period.period_start,
+                due_on: period.due_on,
+                currency_code: period.currency_code,
+                expected_amount_minor: period.expected_amount_minor,
+                paid_amount_minor: period.paid_amount_minor,
+                status,
+            }
         })
         .collect();
 
