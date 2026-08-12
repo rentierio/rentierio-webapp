@@ -327,14 +327,16 @@ async fn get_allocation_periods(
     app: &axum::Router,
     token: &str,
     contract_id: &str,
+    payment_id: Option<&str>,
 ) -> axum::response::Response {
+    let uri = match payment_id {
+        Some(id) => {
+            format!("/rental-contracts/{contract_id}/payment-allocation-periods?paymentId={id}")
+        }
+        None => format!("/rental-contracts/{contract_id}/payment-allocation-periods"),
+    };
     app.clone()
-        .oneshot(request(
-            "GET",
-            &format!("/rental-contracts/{contract_id}/payment-allocation-periods"),
-            token,
-            None,
-        ))
+        .oneshot(request("GET", &uri, token, None))
         .await
         .unwrap()
 }
@@ -1169,15 +1171,24 @@ async fn allocation_periods_reflects_expected_and_allocated_totals() {
     let contract_id = create_contract_via_http_starting(&app, &token, &days_ago(365)).await;
     get_payment_schedule(&app, &token).await;
 
-    create_payment(
-        &app,
-        &token,
-        &contract_id,
-        sample_payment_payload(1_450_000, &days_ago(1)),
+    let created = json_body(
+        create_payment(
+            &app,
+            &token,
+            &contract_id,
+            sample_payment_payload(1_450_000, &days_ago(1)),
+        )
+        .await,
     )
     .await;
+    let payment_id = created["id"].as_str().unwrap();
 
-    let response = get_allocation_periods(&app, &token, &contract_id).await;
+    // The current period is now fully covered by this one payment; passing
+    // its own id is what keeps a fully-covered period in the result at all
+    // (see the module-level note on `get_allocation_periods` and CLAUDE.md's
+    // "Payment allocation review and correction" section) — without it,
+    // only genuinely outstanding periods (here, just "next") come back.
+    let response = get_allocation_periods(&app, &token, &contract_id, Some(payment_id)).await;
     assert_eq!(response.status(), StatusCode::OK);
     let body = json_body(response).await;
     let periods = body["periods"].as_array().unwrap();
@@ -1192,6 +1203,205 @@ async fn allocation_periods_reflects_expected_and_allocated_totals() {
         .find(|p| p["periodStart"] == next_period_start().to_string())
         .unwrap();
     assert_eq!(next["allocatedAmountMinor"], 0);
+}
+
+/// Without a `paymentId`, a period that's already fully covered by
+/// *someone* drops out of the list entirely — the whole reason this
+/// endpoint doesn't just return `outstanding_periods_for_contract`
+/// unfiltered (a long-lived contract would otherwise accumulate one
+/// settled period per month forever).
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn allocation_periods_without_a_payment_id_excludes_fully_covered_periods() {
+    let (app, state) = test_app().await;
+    let (_workspace, token) = provision_workspace(&state, "payments-allocation-periods-bare").await;
+    let contract_id = create_contract_via_http_starting(&app, &token, &days_ago(365)).await;
+    get_payment_schedule(&app, &token).await;
+
+    create_payment(
+        &app,
+        &token,
+        &contract_id,
+        sample_payment_payload(1_450_000, &days_ago(1)),
+    )
+    .await;
+
+    let response = get_allocation_periods(&app, &token, &contract_id, None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    let periods = body["periods"].as_array().unwrap();
+    assert!(!periods
+        .iter()
+        .any(|p| p["periodStart"] == current_period_start().to_string()));
+    assert!(periods
+        .iter()
+        .any(|p| p["periodStart"] == next_period_start().to_string()));
+}
+
+/// A contract with no generated obligations at all returns an empty list,
+/// not an error.
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn allocation_periods_is_empty_for_a_contract_with_no_generated_obligations() {
+    let (app, state) = test_app().await;
+    let (_workspace, token) =
+        provision_workspace(&state, "payments-allocation-periods-empty").await;
+    let contract_id = create_contract_via_http_starting(&app, &token, &days_ago(365)).await;
+
+    let response = get_allocation_periods(&app, &token, &contract_id, None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["periods"].as_array().unwrap().len(), 0);
+}
+
+/// A payment id from a *different* contract in the same workspace must
+/// not unlock periods that don't belong to the contract in the URL.
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn allocation_periods_ignores_a_payment_id_from_a_different_contract() {
+    let (app, state) = test_app().await;
+    let (_workspace, token) =
+        provision_workspace(&state, "payments-allocation-periods-cross").await;
+    let contract_a = create_contract_via_http_starting(&app, &token, &days_ago(365)).await;
+    let contract_b = create_contract_via_http_starting(&app, &token, &days_ago(365)).await;
+    get_payment_schedule(&app, &token).await;
+
+    let created_on_b = json_body(
+        create_payment(
+            &app,
+            &token,
+            &contract_b,
+            sample_payment_payload(1_450_000, &days_ago(1)),
+        )
+        .await,
+    )
+    .await;
+    let payment_on_b = created_on_b["id"].as_str().unwrap();
+
+    // contract_a's own current period is untouched (nothing paid it), so
+    // asking for contract_a's periods with contract_b's payment id must
+    // not make it appear as if that payment's money is sitting there.
+    let response = get_allocation_periods(&app, &token, &contract_a, Some(payment_on_b)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    let periods = body["periods"].as_array().unwrap();
+    let current = periods
+        .iter()
+        .find(|p| p["periodStart"] == current_period_start().to_string())
+        .unwrap();
+    assert_eq!(current["allocatedAmountMinor"], 0);
+}
+
+/// A contract from another workspace must 404, matching every other
+/// payment-related read's isolation guarantee.
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn workspace_a_cannot_read_workspace_bs_allocation_periods() {
+    let (app, state) = test_app().await;
+    let (_workspace_a, token_a) =
+        provision_workspace(&state, "allocation-periods-isolation-a").await;
+    let (_workspace_b, token_b) =
+        provision_workspace(&state, "allocation-periods-isolation-b").await;
+    let contract_id = create_contract_via_http_starting(&app, &token_b, &days_ago(365)).await;
+
+    let response = get_allocation_periods(&app, &token_a, &contract_id, None).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        json_body(response).await["error"]["code"],
+        "contract_not_found"
+    );
+}
+
+/// A contract from another workspace must 404 for the reallocation
+/// history read too.
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn workspace_a_cannot_read_workspace_bs_reallocation_history() {
+    let (app, state) = test_app().await;
+    let (_workspace_a, token_a) = provision_workspace(&state, "reallocations-isolation-a").await;
+    let (_workspace_b, token_b) = provision_workspace(&state, "reallocations-isolation-b").await;
+    let contract_id = create_contract_via_http_starting(&app, &token_b, &days_ago(365)).await;
+    get_payment_schedule(&app, &token_b).await;
+
+    let created = json_body(
+        create_payment(
+            &app,
+            &token_b,
+            &contract_id,
+            sample_payment_payload(1_450_000, &days_ago(1)),
+        )
+        .await,
+    )
+    .await;
+    let payment_id = created["id"].as_str().unwrap();
+
+    let response = list_payment_reallocations(&app, &token_a, &contract_id, payment_id).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        json_body(response).await["error"]["code"],
+        "contract_not_found"
+    );
+}
+
+/// A payment id genuinely from a different contract in the *same*
+/// workspace must also 404 for the reallocation history read — the exact
+/// gap an early review caught (the db-layer lookup previously matched on
+/// `payment_id`/`workspace_id` only, never `contract_id`).
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn reallocation_history_404s_for_a_payment_from_a_different_contract_in_the_same_workspace() {
+    let (app, state) = test_app().await;
+    let (_workspace, token) = provision_workspace(&state, "reallocations-cross-contract").await;
+    let contract_a = create_contract_via_http_starting(&app, &token, &days_ago(365)).await;
+    let contract_b = create_contract_via_http_starting(&app, &token, &days_ago(365)).await;
+    get_payment_schedule(&app, &token).await;
+
+    let created_on_b = json_body(
+        create_payment(
+            &app,
+            &token,
+            &contract_b,
+            sample_payment_payload(1_450_000, &days_ago(1)),
+        )
+        .await,
+    )
+    .await;
+    let payment_on_b = created_on_b["id"].as_str().unwrap();
+
+    let response = list_payment_reallocations(&app, &token, &contract_a, payment_on_b).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        json_body(response).await["error"]["code"],
+        "payment_not_found"
+    );
+}
+
+/// A payment that's never been reallocated returns an empty history, not
+/// an error.
+#[tokio::test]
+#[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+async fn reallocation_history_is_empty_for_an_untouched_payment() {
+    let (app, state) = test_app().await;
+    let (_workspace, token) = provision_workspace(&state, "reallocations-empty").await;
+    let contract_id = create_contract_via_http_starting(&app, &token, &days_ago(365)).await;
+    get_payment_schedule(&app, &token).await;
+
+    let created = json_body(
+        create_payment(
+            &app,
+            &token,
+            &contract_id,
+            sample_payment_payload(1_450_000, &days_ago(1)),
+        )
+        .await,
+    )
+    .await;
+    let payment_id = created["id"].as_str().unwrap();
+
+    let response = list_payment_reallocations(&app, &token, &contract_id, payment_id).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["reallocations"].as_array().unwrap().len(), 0);
 }
 
 /// A reallocation targeting a period the contract has no generated

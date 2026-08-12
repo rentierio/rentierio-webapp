@@ -45,6 +45,8 @@ export function ReallocatePaymentDialog({
   payment,
   periods,
   periodsLoading,
+  periodsError,
+  onRetryPeriods,
   onClose,
   onSubmit,
   isPending,
@@ -54,6 +56,8 @@ export function ReallocatePaymentDialog({
   payment: Payment;
   periods: AllocationPeriod[];
   periodsLoading: boolean;
+  periodsError: boolean;
+  onRetryPeriods: () => void;
   onClose: () => void;
   onSubmit: (input: ReallocatePaymentInput) => void;
   isPending: boolean;
@@ -81,7 +85,12 @@ export function ReallocatePaymentDialog({
   const totalMinor = parsed?.reduce((sum, entry) => sum + entry.amountMinor, 0) ?? null;
   const remainingMinor = totalMinor === null ? null : payment.amountMinor - totalMinor;
   const valid =
-    reason.trim() !== "" && parsed !== null && remainingMinor !== null && remainingMinor >= 0 && periods.length > 0;
+    reason.trim() !== "" &&
+    parsed !== null &&
+    remainingMinor !== null &&
+    remainingMinor >= 0 &&
+    periods.length > 0 &&
+    !periodsError;
 
   return (
     <Dialog open={open} onClose={() => { if (!isPending) onClose(); }} title="Přealokovat platbu">
@@ -99,6 +108,15 @@ export function ReallocatePaymentDialog({
         </p>
         {periodsLoading ? (
           <p className="mt-4 text-sm text-slate-500">Načítáme dostupná období…</p>
+        ) : periodsError ? (
+          <div className="mt-4">
+            <Alert tone="warning">
+              Dostupná období se nepodařilo načíst.{" "}
+              <button type="button" className="font-medium underline" onClick={onRetryPeriods}>
+                Zkusit znovu
+              </button>
+            </Alert>
+          </div>
         ) : periods.length === 0 ? (
           <div className="mt-4">
             <Alert tone="warning">

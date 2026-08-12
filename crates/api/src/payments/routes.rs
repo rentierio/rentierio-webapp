@@ -20,7 +20,7 @@
 
 use std::collections::HashMap;
 
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use chrono::{DateTime, NaiveDate, Utc};
@@ -397,17 +397,33 @@ pub async fn list_payment_reallocations(
     AppPath((contract_id, payment_id)): AppPath<(Uuid, Uuid)>,
 ) -> Result<Json<PaymentReallocationListResponse>, ApiError> {
     require_contract(&state, contract_id, ctx.workspace_id).await?;
+    db::payments::find_by_id_and_contract(
+        &state.db_pool,
+        payment_id,
+        contract_id,
+        ctx.workspace_id,
+    )
+    .await
+    .map_err(|err| map_db_error("loading payment for reallocation history", err))?
+    .ok_or(ApiError::PaymentNotFound)?;
 
-    let events =
-        db::payment_reallocations::list_for_payment(&state.db_pool, payment_id, ctx.workspace_id)
-            .await
-            .map_err(|err| map_db_error("listing payment reallocations", err))?;
+    let events = db::payment_reallocations::list_for_payment(
+        &state.db_pool,
+        payment_id,
+        contract_id,
+        ctx.workspace_id,
+    )
+    .await
+    .map_err(|err| map_db_error("listing payment reallocations", err))?;
 
     let event_ids: Vec<Uuid> = events.iter().map(|event| event.id).collect();
-    let entries =
-        db::payment_reallocations::list_entries_for_reallocations(&state.db_pool, &event_ids)
-            .await
-            .map_err(|err| map_db_error("listing payment reallocation entries", err))?;
+    let entries = db::payment_reallocations::list_entries_for_reallocations(
+        &state.db_pool,
+        &event_ids,
+        ctx.workspace_id,
+    )
+    .await
+    .map_err(|err| map_db_error("listing payment reallocation entries", err))?;
 
     let mut entries_by_reallocation: HashMap<
         Uuid,
@@ -468,22 +484,34 @@ pub struct AllocationPeriodListResponse {
     pub periods: Vec<AllocationPeriodResponse>,
 }
 
-/// Every period this contract has generated `monthly_obligations` for,
-/// with its expected total and what's currently allocated to it across
-/// every payment — the candidate periods a reallocation dialog offers the
-/// landlord, so the frontend never has to guess which `periodStart` values
-/// `db::payments::reallocate` would actually accept.
+#[derive(Debug, Deserialize)]
+pub struct ListAllocationPeriodsQuery {
+    #[serde(default, rename = "paymentId")]
+    pub payment_id: Option<Uuid>,
+}
+
+/// The candidate periods a reallocation dialog offers the landlord, so the
+/// frontend never has to guess which `periodStart` values `db::payments::
+/// reallocate` would actually accept — deliberately bounded (see
+/// `db::payment_allocations::relevant_periods_for_reallocation`'s doc
+/// comment), not every period this contract has ever generated
+/// `monthly_obligations` for. Pass `?paymentId=` (the payment the dialog
+/// is currently reallocating) so a period that payment already fully
+/// covers, but nothing else is still outstanding for, still appears —
+/// without it, only genuinely outstanding periods are returned.
 pub async fn list_allocation_periods(
     State(state): State<AppState>,
     ctx: AuthContext,
     AppPath(contract_id): AppPath<Uuid>,
+    Query(query): Query<ListAllocationPeriodsQuery>,
 ) -> Result<Json<AllocationPeriodListResponse>, ApiError> {
     require_contract(&state, contract_id, ctx.workspace_id).await?;
 
-    let periods = db::payment_allocations::outstanding_periods_for_contract(
+    let periods = db::payment_allocations::relevant_periods_for_reallocation(
         &state.db_pool,
         contract_id,
         ctx.workspace_id,
+        query.payment_id,
     )
     .await
     .map_err(|err| map_db_error("listing payment allocation periods", err))?;

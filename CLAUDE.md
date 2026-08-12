@@ -987,8 +987,9 @@ calling it done.
 - **A proposed period must be one the contract has actually generated
   `monthly_obligations` for** — checked against the same
   `outstanding_periods_for_contract` rows the automatic algorithm itself
-  reads, inside `reallocate`'s own transaction (409 `validation_failed`
-  with an `unknown_period` field code), not a client-trusted date.
+  reads, inside `reallocate`'s own transaction (400 `validation_failed`
+  with an `unknown_period` field code, the same status every other
+  `ApiError::ValidationFailed` uses), not a client-trusted date.
 - **A proposal identical to the payment's current live allocation is
   rejected** (`ReallocatePaymentError::Unchanged`, 409
   `payment_reallocation_unchanged`) — the same "a proposal that changes
@@ -1005,12 +1006,37 @@ calling it done.
   stays explicit anyway for the same defense-in-depth reason
   `recurring_charges::end`'s own contract lock stays explicit despite never
   checking status.
+- **Nothing caps how much of a single period's own expected total a
+  reallocation can push into it — only the payment-wide total is bounded.**
+  This is deliberate, not an oversight: the whole point of a manual
+  override is that the landlord's explicit choice wins over what the
+  automatic algorithm would have done, and a period the landlord has
+  decided to treat as "settled" (even if the exact figure runs slightly
+  over) is exactly that kind of choice. The consequence is contained
+  either way — `allocate_oldest_due_first` already skips any period whose
+  outstanding balance is `<= 0` regardless of *why* (over-allocated by a
+  landlord or exactly matched), and `confirm_scheduled`'s own `paid >=
+  expected` guard means a period can never end up owing a *negative*
+  amount from this.
 - **`GET /rental-contracts/:contract_id/payment-allocation-periods`** is a
-  new, small read exposing `outstanding_periods_for_contract` over HTTP —
-  the reallocation dialog's own list of candidate periods, so the frontend
-  never has to guess which `periodStart` values `reallocate` would accept.
-  Not scoped to one payment: it reports every period's expected total and
-  what's allocated to it *across every payment*, letting the dialog show
+  new, small read exposing `db::payment_allocations::
+  relevant_periods_for_reallocation` over HTTP — the reallocation dialog's
+  own list of candidate periods, so the frontend never has to guess which
+  `periodStart` values `reallocate` would accept. Deliberately *not* the
+  same unbounded set `outstanding_periods_for_contract` returns (every
+  period the contract has ever generated `monthly_obligations` for,
+  needed by `create`'s algorithm and by `reallocate`'s own period
+  validation, but not by a list a human actually has to read): a
+  long-lived contract accumulates one settled `monthly_obligations` row
+  per month forever, so this endpoint keeps only a period that's still
+  genuinely outstanding across every payment, plus — when the caller
+  passes `?paymentId=`, the reallocation dialog's own target payment —
+  any period that specific payment currently has a live allocation in,
+  even if other payments have already fully covered it, so the dialog
+  never hides where its own target payment's money currently sits. Not
+  scoped to *which contracts'* other payments count toward "already
+  allocated" — within the returned set, that figure is always the total
+  *across every payment* on the contract, letting the dialog show
   "already allocated by other payments" context for whichever period the
   landlord is moving money into.
 - **`GET /rental-contracts/:contract_id/payments/:payment_id/reallocations`**

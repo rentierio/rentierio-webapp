@@ -30,6 +30,21 @@ const METHOD_LABELS: Record<PaymentMethod, string> = {
 
 const PAYMENTS_GRID_COLS = "grid-cols-[120px_1fr_140px_1.4fr_170px]";
 
+/** `validation_failed`'s field-level details differ by which action
+ * produced them — a create-payment error is about amount/date/currency, a
+ * reallocation error is about a period or a total, and neither generic
+ * fallback text fits the other. Checked before the shared fallback below. */
+function validationFieldMessage(error: ApiRequestError): string | null {
+  const fields = error.fields ?? [];
+  if (fields.some((f) => f.code === "unknown_period")) {
+    return "Zvolené období není u této smlouvy k dispozici.";
+  }
+  if (fields.some((f) => f.code === "exceeds_payment_amount")) {
+    return "Součet zadaných částek přesahuje částku platby.";
+  }
+  return null;
+}
+
 function actionError(error: unknown) {
   if (!(error instanceof ApiRequestError)) return "Platbu se nepodařilo uložit.";
   if (error.code === "payment_already_reversed")
@@ -40,7 +55,9 @@ function actionError(error: unknown) {
     return "Přealokovat lze jen nestornovanou přijatou platbu.";
   if (error.code === "payment_reallocation_unchanged") return "Zvolené rozdělení je stejné jako současné.";
   if (error.code === "contract_cancelled") return "Tato smlouva je zrušená a nemůže mít nové platby.";
-  if (error.code === "validation_failed") return "Zkontrolujte částku, datum a měnu platby.";
+  if (error.code === "validation_failed") {
+    return validationFieldMessage(error) ?? "Zkontrolujte zadané údaje.";
+  }
   return "Platbu se nepodařilo uložit.";
 }
 
@@ -55,6 +72,8 @@ function PaymentReallocationHistory({ contractId, payment }: { contractId: strin
     <div className="mt-1">
       <button
         type="button"
+        aria-expanded={open}
+        aria-label={`Historie přealokací platby ze dne ${formatIsoDate(payment.receivedOn)}`}
         className="text-xs font-medium text-brand-700 underline"
         onClick={() => setOpen((prev) => !prev)}
       >
@@ -108,7 +127,11 @@ export function PaymentsSection({
   const [reversalReason, setReversalReason] = useState("");
   const [reallocationTarget, setReallocationTarget] = useState<Payment | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const allocationPeriods = useAllocationPeriods(contractId, reallocationTarget !== null);
+  const allocationPeriods = useAllocationPeriods(
+    contractId,
+    reallocationTarget?.id ?? "",
+    reallocationTarget !== null,
+  );
 
   if (payments.isPending) {
     return <p className="text-sm text-slate-500">Načítáme platby…</p>;
@@ -188,7 +211,7 @@ export function PaymentsSection({
                     <span role="cell" className="whitespace-nowrap text-slate-900">
                       {formatIsoDate(row.receivedOn)}
                     </span>
-                    <span role="cell" className="font-medium text-slate-900">
+                    <div role="cell" className="font-medium text-slate-900">
                       {row.kind === "reversal" ? "Storno" : "Přijetí"}
                       {row.method ? (
                         <span className="block text-xs font-normal text-slate-500">{METHOD_LABELS[row.method]}</span>
@@ -221,7 +244,7 @@ export function PaymentsSection({
                         </span>
                       ) : null}
                       <PaymentReallocationHistory contractId={contractId} payment={row} />
-                    </span>
+                    </div>
                     <span role="cell" className="whitespace-nowrap text-right text-slate-900">
                       {row.amountMinor > 0 ? "+" : "−"}
                       {formatMoney(Math.abs(row.amountMinor), row.currencyCode)}
@@ -285,6 +308,8 @@ export function PaymentsSection({
           payment={reallocationTarget}
           periods={allocationPeriods.data?.periods ?? []}
           periodsLoading={allocationPeriods.isPending}
+          periodsError={allocationPeriods.isError}
+          onRetryPeriods={() => void allocationPeriods.refetch()}
           onClose={() => setReallocationTarget(null)}
           isPending={reallocateMutation.isPending}
           errorMessage={error}

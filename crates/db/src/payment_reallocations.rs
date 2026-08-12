@@ -85,17 +85,24 @@ pub async fn create(
 
 /// Every reallocation event recorded for a single payment, newest first —
 /// backs the "Historie přealokací" panel on the contract's payment ledger.
+/// Scoped by `contract_id` as well as `workspace_id`, matching every other
+/// payment lookup in this crate (`payments::reverse`/`reallocate` both
+/// resolve their target the same way) — a payment id from a *different*
+/// contract in the same workspace must 404, not leak that other
+/// contract's history.
 pub async fn list_for_payment(
     pool: &PgPool,
     payment_id: Uuid,
+    contract_id: Uuid,
     workspace_id: Uuid,
 ) -> Result<Vec<PaymentReallocation>, sqlx::Error> {
     sqlx::query_as::<_, PaymentReallocation>(&format!(
         "SELECT {REALLOCATION_COLUMNS} FROM payment_reallocations
-         WHERE payment_id = $1 AND workspace_id = $2
-         ORDER BY created_at DESC"
+         WHERE payment_id = $1 AND contract_id = $2 AND workspace_id = $3
+         ORDER BY created_at DESC, id DESC"
     ))
     .bind(payment_id)
+    .bind(contract_id)
     .bind(workspace_id)
     .fetch_all(pool)
     .await
@@ -104,10 +111,17 @@ pub async fn list_for_payment(
 /// Every before/after entry for a batch of reallocation events, in one
 /// query — the same N+1-avoidance shape `payment_allocations::
 /// list_for_contract` already uses for a whole contract's payments. The
-/// caller groups rows back onto their own `reallocation_id`.
+/// caller groups rows back onto their own `reallocation_id`. Joins back to
+/// the parent `payment_reallocations` row to apply `workspace_id` — the
+/// entries table itself carries no `workspace_id` of its own (see the
+/// migration's own comment for why), so without this join the function
+/// would trust `reallocation_ids` blindly; every caller today already
+/// sources those ids from a workspace-scoped `list_for_payment` query, but
+/// this keeps the function safe to call with an unscoped id list too.
 pub async fn list_entries_for_reallocations(
     pool: &PgPool,
     reallocation_ids: &[Uuid],
+    workspace_id: Uuid,
 ) -> Result<Vec<(String, PaymentReallocationEntry)>, sqlx::Error> {
     if reallocation_ids.is_empty() {
         return Ok(Vec::new());
@@ -122,12 +136,14 @@ pub async fn list_entries_for_reallocations(
     }
 
     let rows = sqlx::query_as::<_, Row>(
-        "SELECT reallocation_id, side, period_start, amount_minor
-         FROM payment_reallocation_entries
-         WHERE reallocation_id = ANY($1)
-         ORDER BY reallocation_id, side, period_start",
+        "SELECT e.reallocation_id, e.side, e.period_start, e.amount_minor
+         FROM payment_reallocation_entries e
+         JOIN payment_reallocations r ON r.id = e.reallocation_id
+         WHERE e.reallocation_id = ANY($1) AND r.workspace_id = $2
+         ORDER BY e.reallocation_id, e.side, e.period_start",
     )
     .bind(reallocation_ids)
+    .bind(workspace_id)
     .fetch_all(pool)
     .await?;
 
@@ -276,14 +292,71 @@ mod tests {
             .await
             .unwrap();
 
-        let from_own_workspace = list_for_payment(&pool, created.id, workspace_a)
+        let from_own_workspace = list_for_payment(&pool, created.id, contract_id, workspace_a)
             .await
             .unwrap();
         assert_eq!(from_own_workspace.len(), 1);
 
-        let from_other_workspace = list_for_payment(&pool, created.id, workspace_b)
+        let from_other_workspace = list_for_payment(&pool, created.id, contract_id, workspace_b)
             .await
             .unwrap();
         assert!(from_other_workspace.is_empty());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn list_for_payment_returns_nothing_for_a_payment_from_a_different_contract() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_a = create_contract(&pool, workspace_id).await;
+        let contract_b = create_contract(&pool, workspace_id).await;
+        let march = NaiveDate::from_ymd_opt(2027, 3, 1).unwrap();
+        let april = NaiveDate::from_ymd_opt(2027, 4, 1).unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_a, workspace_id, march)
+            .await
+            .unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_a, workspace_id, april)
+            .await
+            .unwrap();
+
+        let payment = validate_new_payment(
+            NewPayment {
+                amount_minor: 1_450_000,
+                currency_code: "CZK".to_string(),
+                received_on: days_ago(1),
+                method: PaymentMethod::BankTransfer,
+                reference: None,
+                note: None,
+            },
+            Utc::now().date_naive(),
+        )
+        .unwrap();
+        let (created, _allocations) =
+            crate::payments::create(&pool, contract_a, workspace_id, &payment)
+                .await
+                .unwrap();
+
+        let reallocation = domain::payment_allocation::validate_new_reallocation(
+            domain::payment_allocation::NewReallocation {
+                reason: "Moved to April".to_string(),
+                allocations: vec![Allocation {
+                    period_start: april,
+                    amount_minor: 1_450_000,
+                }],
+            },
+        )
+        .unwrap();
+        crate::payments::reallocate(&pool, created.id, workspace_id, contract_a, &reallocation)
+            .await
+            .unwrap();
+
+        // The payment genuinely belongs to contract_a; asking for it under
+        // contract_b (same workspace) must find nothing, the same
+        // isolation `payments::reverse`/`reallocate` already enforce on
+        // their own payment lookup.
+        let from_wrong_contract = list_for_payment(&pool, created.id, contract_b, workspace_id)
+            .await
+            .unwrap();
+        assert!(from_wrong_contract.is_empty());
     }
 }

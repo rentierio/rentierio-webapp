@@ -34,8 +34,11 @@ export function useCreatePayment(contractId: string) {
       void queryClient.invalidateQueries({ queryKey: paymentKeys.list(contractId) });
       // An ad-hoc payment is now auto-allocated across the contract's
       // outstanding periods (PR 3.3) — the "Platby" page's cached view
-      // would otherwise still show those periods as unpaid.
+      // would otherwise still show those periods as unpaid, and any open
+      // reallocation dialog's own "already allocated by other payments"
+      // hint would otherwise still show the pre-payment figures.
       void queryClient.invalidateQueries({ queryKey: paymentScheduleKeys.list });
+      void queryClient.invalidateQueries({ queryKey: allocationPeriodKeys.forContract(contractId) });
     },
   });
 }
@@ -50,20 +53,23 @@ export function useReversePayment(contractId: string) {
       // A reversed payment's allocations are mirrored onto the reversal
       // row — the "Platby" page's cached view of those periods would
       // otherwise still show them as paid until its own unrelated refetch
-      // happens to run.
+      // happens to run, and the same for any open reallocation dialog's
+      // own period figures.
       void queryClient.invalidateQueries({ queryKey: paymentScheduleKeys.list });
+      void queryClient.invalidateQueries({ queryKey: allocationPeriodKeys.forContract(contractId) });
     },
   });
 }
 
-/** The candidate periods a reallocation dialog offers — every period the
- * contract has generated obligations for, with what's already allocated to
- * it across every payment (Phase 3, PR 3.4). */
-export function useAllocationPeriods(contractId: string, enabled: boolean) {
+/** The candidate periods a reallocation dialog offers for `paymentId` —
+ * see `fetchAllocationPeriods`'s doc comment for why this is scoped to one
+ * payment (not every period the contract has ever generated obligations
+ * for) and what passing that payment's own id changes about the result. */
+export function useAllocationPeriods(contractId: string, paymentId: string, enabled: boolean) {
   const { authenticatedFetch } = useAuth();
   return useQuery({
-    queryKey: allocationPeriodKeys.list(contractId),
-    queryFn: ({ signal }) => fetchAllocationPeriods(authenticatedFetch, contractId, signal),
+    queryKey: allocationPeriodKeys.list(contractId, paymentId),
+    queryFn: ({ signal }) => fetchAllocationPeriods(authenticatedFetch, contractId, paymentId, signal),
     enabled,
   });
 }
@@ -89,7 +95,11 @@ export function useReallocatePayment(contractId: string) {
     onSuccess: (_data, { paymentId }) => {
       void queryClient.invalidateQueries({ queryKey: paymentKeys.list(contractId) });
       void queryClient.invalidateQueries({ queryKey: paymentKeys.reallocations(contractId, paymentId) });
-      void queryClient.invalidateQueries({ queryKey: allocationPeriodKeys.list(contractId) });
+      // Invalidates every payment's own cached period list for this
+      // contract (key-prefix match), not just this one payment's — moving
+      // money out of a period can make it outstanding again for whichever
+      // *other* payment's dialog is showing it.
+      void queryClient.invalidateQueries({ queryKey: allocationPeriodKeys.forContract(contractId) });
       // A reallocation can move money into or out of "this month"/"next
       // month" — the same cache staleness `useReversePayment` already
       // documents for the "Platby" page's schedule view.

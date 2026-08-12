@@ -741,6 +741,24 @@ payments::reallocate` writes to in the same transaction as the live
 `payment_allocations` delete-and-reinsert, so the two can never disagree
 about what a reallocation actually did.
 
+One more architectural point, added after an early review caught it:
+`outstanding_periods_for_contract` (PR 3.3's own query, used by `create`'s
+algorithm and by `reallocate`'s "is this a real period" validation) must
+keep returning *every* period the contract has ever generated
+`monthly_obligations` for, unfiltered by paid status — both of those
+callers need to see a period even if it's long since fully settled. The
+`GET .../payment-allocation-periods` listing endpoint has no such
+requirement, and a long-lived contract accumulates one settled
+`monthly_obligations` row per month forever (nothing ever prunes old
+ones), so reusing that same query there would make the reallocation
+dialog grow by one form field per month, forever. `db::
+payment_allocations::relevant_periods_for_reallocation` is therefore a
+second, separate query — never a filtered wrapper around the first, since
+their correctness requirements are opposite each other — that keeps only
+a period still genuinely outstanding across every payment, plus (given an
+optional `payment_id`) any period that specific payment currently has a
+live allocation in.
+
 ## What not to build yet
 
 - No message queue, external job runner (e.g. Sidekiq-style), or cron

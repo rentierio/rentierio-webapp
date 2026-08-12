@@ -122,7 +122,7 @@ test.describe("manual payments and reallocation", () => {
     });
     await expect(row.getByText(`Alokace: ${currentPeriodLabel!.replace("Období od ", "")}`)).not.toBeVisible();
 
-    await page.getByRole("button", { name: "Historie přealokací" }).click();
+    await page.getByRole("button", { name: /Historie přealokací platby ze dne/u }).click();
     await expect(page.getByText(/Nájemce potvrdil, že šlo o jiný měsíc/u)).toBeVisible();
     await expect(
       page.getByText(

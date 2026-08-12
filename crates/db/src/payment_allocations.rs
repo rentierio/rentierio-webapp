@@ -149,6 +149,81 @@ pub async fn outstanding_periods_for_contract<'e, E: sqlx::PgExecutor<'e>>(
         .collect())
 }
 
+/// The candidate periods a reallocation dialog actually needs to offer —
+/// deliberately a *bounded* subset of [`outstanding_periods_for_contract`],
+/// not a reuse of it. That function must return every period the contract
+/// has ever generated `monthly_obligations` for, unfiltered by paid
+/// status, because `create`'s automatic algorithm and `reallocate`'s own
+/// "is this a real period" validation both need to see one a landlord
+/// might legitimately target even if it's long since fully settled. A
+/// reallocation *listing* endpoint has no such requirement, and a
+/// long-lived contract accumulates one fully-paid `monthly_obligations`
+/// row per month forever (nothing ever prunes old ones) — exposing that
+/// whole unbounded history as one form field per month would make the
+/// dialog grow forever. This keeps only a period that's still genuinely
+/// outstanding across every payment (`allocated < expected`), plus —
+/// when `payment_id` is given — any period that specific payment
+/// currently has a live allocation in, even if other payments have
+/// already fully covered it, so the dialog never hides where its own
+/// target payment's money currently sits. `payment_id: None` (a bare
+/// contract-wide listing, not yet scoped to one payment) simply omits
+/// that second half.
+pub async fn relevant_periods_for_reallocation(
+    pool: &PgPool,
+    contract_id: Uuid,
+    workspace_id: Uuid,
+    payment_id: Option<Uuid>,
+) -> Result<Vec<PeriodBalance>, sqlx::Error> {
+    #[derive(FromRow)]
+    struct Row {
+        period_start: NaiveDate,
+        expected_amount_minor: i64,
+        already_allocated_amount_minor: i64,
+    }
+
+    let rows = sqlx::query_as::<_, Row>(
+        "WITH expected AS (
+             SELECT period_start, SUM(amount_minor)::BIGINT AS expected_amount_minor,
+                    MIN(due_on) AS due_on
+             FROM monthly_obligations
+             WHERE contract_id = $1 AND workspace_id = $2
+             GROUP BY period_start
+         ),
+         allocated AS (
+             SELECT period_start, SUM(amount_minor)::BIGINT AS allocated_amount_minor
+             FROM payment_allocations
+             WHERE contract_id = $1 AND workspace_id = $2
+             GROUP BY period_start
+         ),
+         own AS (
+             SELECT DISTINCT period_start
+             FROM payment_allocations
+             WHERE contract_id = $1 AND workspace_id = $2 AND payment_id = $3
+         )
+         SELECT expected.period_start, expected.expected_amount_minor,
+                COALESCE(allocated.allocated_amount_minor, 0)::BIGINT AS already_allocated_amount_minor
+         FROM expected
+         LEFT JOIN allocated ON allocated.period_start = expected.period_start
+         WHERE COALESCE(allocated.allocated_amount_minor, 0) < expected.expected_amount_minor
+            OR EXISTS (SELECT 1 FROM own WHERE own.period_start = expected.period_start)
+         ORDER BY expected.due_on, expected.period_start",
+    )
+    .bind(contract_id)
+    .bind(workspace_id)
+    .bind(payment_id)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|row| PeriodBalance {
+            period_start: row.period_start,
+            expected_amount_minor: row.expected_amount_minor,
+            already_allocated_amount_minor: row.already_allocated_amount_minor,
+        })
+        .collect())
+}
+
 /// Deletes every allocation row for `contract_id` from `from_date`'s own
 /// calendar month onward — called wherever a `monthly_obligations` row is
 /// invalidated for the same reason (a recurring charge's create/
@@ -201,6 +276,27 @@ pub async fn delete_all_for_contract<'e, E: sqlx::PgExecutor<'e>>(
 ) -> Result<(), sqlx::Error> {
     sqlx::query("DELETE FROM payment_allocations WHERE contract_id = $1 AND workspace_id = $2")
         .bind(contract_id)
+        .bind(workspace_id)
+        .execute(executor)
+        .await?;
+    Ok(())
+}
+
+/// Deletes every allocation row for a single payment — used by
+/// `db::payments::reallocate` to clear a receipt's current distribution
+/// before writing its landlord-chosen replacement. Constrained by
+/// `workspace_id` (and, since a payment belongs to exactly one contract,
+/// implicitly by `contract_id` too) even though `reallocate` has already
+/// resolved `payment_id` against both — this crate's every other write to
+/// this table goes through a workspace-scoped helper rather than a bare
+/// `WHERE id = $1`, and this one shouldn't be the exception.
+pub async fn delete_for_payment<'e, E: sqlx::PgExecutor<'e>>(
+    executor: E,
+    payment_id: Uuid,
+    workspace_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM payment_allocations WHERE payment_id = $1 AND workspace_id = $2")
+        .bind(payment_id)
         .bind(workspace_id)
         .execute(executor)
         .await?;
@@ -416,5 +512,122 @@ mod tests {
             .await
             .unwrap();
         assert!(from_other_workspace.is_empty());
+    }
+
+    /// The core reason this function exists rather than reusing
+    /// `outstanding_periods_for_contract` directly: a period one payment
+    /// has already fully covered (so it's no longer "outstanding" for
+    /// anyone) must still appear when the caller passes *that* payment's
+    /// own id — otherwise a reallocation dialog would silently hide where
+    /// its own target payment's money currently sits.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn relevant_periods_includes_a_fully_covered_period_only_for_its_own_payment() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+        let march = NaiveDate::from_ymd_opt(2027, 3, 1).unwrap();
+        let april = NaiveDate::from_ymd_opt(2027, 4, 1).unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_id, march)
+            .await
+            .unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_id, april)
+            .await
+            .unwrap();
+
+        // March is fully covered by this payment; April is untouched by
+        // anyone (still outstanding).
+        let payment = sample_payment(1_450_000, days_ago(1));
+        let (created, allocations) =
+            crate::payments::create(&pool, contract_id, workspace_id, &payment)
+                .await
+                .unwrap();
+        assert_eq!(allocations[0].period_start, march);
+
+        // Without a payment_id, only the still-outstanding period (April)
+        // comes back -- March is fully settled and drops out.
+        let without_payment_id =
+            relevant_periods_for_reallocation(&pool, contract_id, workspace_id, None)
+                .await
+                .unwrap();
+        assert_eq!(without_payment_id.len(), 1);
+        assert_eq!(without_payment_id[0].period_start, april);
+
+        // With this payment's own id, March reappears too, since this
+        // payment's money currently sits there.
+        let with_payment_id =
+            relevant_periods_for_reallocation(&pool, contract_id, workspace_id, Some(created.id))
+                .await
+                .unwrap();
+        assert_eq!(with_payment_id.len(), 2);
+        assert!(with_payment_id.iter().any(|p| p.period_start == march));
+        assert!(with_payment_id.iter().any(|p| p.period_start == april));
+    }
+
+    /// A long-settled period that nothing currently outstanding (or the
+    /// given payment) touches must not accumulate into the result — the
+    /// whole point of this function over the unfiltered
+    /// `outstanding_periods_for_contract`.
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn relevant_periods_excludes_a_period_fully_covered_by_a_different_payment() {
+        let pool = test_pool().await;
+        let workspace_id = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_id).await;
+        let march = NaiveDate::from_ymd_opt(2027, 3, 1).unwrap();
+        let april = NaiveDate::from_ymd_opt(2027, 4, 1).unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_id, march)
+            .await
+            .unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_id, april)
+            .await
+            .unwrap();
+
+        // March fully covered by payment A; payment B (being reallocated)
+        // has nothing to do with March at all.
+        crate::payments::create(
+            &pool,
+            contract_id,
+            workspace_id,
+            &sample_payment(1_450_000, days_ago(2)),
+        )
+        .await
+        .unwrap();
+        let (payment_b, _allocations) = crate::payments::create(
+            &pool,
+            contract_id,
+            workspace_id,
+            &sample_payment(1_450_000, days_ago(1)),
+        )
+        .await
+        .unwrap();
+
+        let periods =
+            relevant_periods_for_reallocation(&pool, contract_id, workspace_id, Some(payment_b.id))
+                .await
+                .unwrap();
+        // April is outstanding (payment B's own money already spilled
+        // there via oldest-due-first, since March was already taken by
+        // payment A) -- March itself must not reappear just because
+        // *some* payment exists in this contract.
+        assert!(!periods.iter().any(|p| p.period_start == march));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL (task dev:up); run via task test:integration"]
+    async fn relevant_periods_is_isolated_by_workspace() {
+        let pool = test_pool().await;
+        let workspace_a = create_workspace(&pool).await;
+        let workspace_b = create_workspace(&pool).await;
+        let contract_id = create_contract(&pool, workspace_a).await;
+        let march = NaiveDate::from_ymd_opt(2027, 3, 1).unwrap();
+        crate::monthly_obligations::generate_for_period(&pool, contract_id, workspace_a, march)
+            .await
+            .unwrap();
+
+        let periods = relevant_periods_for_reallocation(&pool, contract_id, workspace_b, None)
+            .await
+            .unwrap();
+        assert!(periods.is_empty());
     }
 }

@@ -20,6 +20,7 @@
 
 use chrono::{Datelike, NaiveDate};
 
+use crate::rental_contract::MAX_AMOUNT_MINOR;
 use crate::validation::{push_required, FieldError};
 
 /// One period's expected total and what's already been allocated to it
@@ -124,11 +125,11 @@ pub fn validate_new_reallocation(
     let mut seen_periods = std::collections::HashSet::new();
     for (index, entry) in input.allocations.iter().enumerate() {
         let field = format!("allocations[{index}]");
-        if entry.amount_minor <= 0 {
+        if entry.amount_minor <= 0 || entry.amount_minor > MAX_AMOUNT_MINOR {
             errors.push(FieldError::new(
                 format!("{field}.amountMinor"),
                 "out_of_range",
-                "amountMinor must be a positive number of minor units.",
+                format!("amountMinor must be between 1 and {MAX_AMOUNT_MINOR}."),
             ));
         }
         if entry.period_start.day() != 1 {
@@ -162,12 +163,22 @@ pub fn validate_new_reallocation(
 /// invent more. Depends on the payment row's own amount, so `db::payments
 /// ::reallocate` calls this itself against the row it has locked, rather
 /// than the route handler calling it ahead of time from unlocked data.
+///
+/// Sums in `i128` rather than `i64`: every individual entry is already
+/// bounded to `MAX_AMOUNT_MINOR` by [`validate_new_reallocation`], which
+/// makes an `i64` overflow practically unreachable through a real request,
+/// but summing in a wider type costs nothing and turns "practically" into
+/// "structurally" — the same reasoning that bounds every other money field
+/// in this domain applies doubly to a sum of several of them.
 pub fn validate_reallocation_total_within_payment_amount(
     allocations: &[Allocation],
     payment_amount_minor: i64,
 ) -> Result<(), Vec<FieldError>> {
-    let total_minor: i64 = allocations.iter().map(|entry| entry.amount_minor).sum();
-    if total_minor > payment_amount_minor {
+    let total_minor: i128 = allocations
+        .iter()
+        .map(|entry| i128::from(entry.amount_minor))
+        .sum();
+    if total_minor > i128::from(payment_amount_minor) {
         Err(vec![FieldError::new(
             "allocations",
             "exceeds_payment_amount",
@@ -390,6 +401,117 @@ mod tests {
     }
 
     #[test]
+    fn rejects_a_negative_entry_amount() {
+        let input = reallocation(
+            "Fixing a typo",
+            vec![Allocation {
+                period_start: date(2027, 3, 1),
+                amount_minor: -500,
+            }],
+        );
+        let errors = validate_new_reallocation(input).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "allocations[0].amountMinor" && e.code == "out_of_range"));
+    }
+
+    #[test]
+    fn rejects_an_entry_amount_over_the_maximum() {
+        let input = reallocation(
+            "Fixing a typo",
+            vec![Allocation {
+                period_start: date(2027, 3, 1),
+                amount_minor: MAX_AMOUNT_MINOR + 1,
+            }],
+        );
+        let errors = validate_new_reallocation(input).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "allocations[0].amountMinor" && e.code == "out_of_range"));
+    }
+
+    #[test]
+    fn accepts_an_entry_amount_exactly_at_the_maximum() {
+        let input = reallocation(
+            "Large correction",
+            vec![Allocation {
+                period_start: date(2027, 3, 1),
+                amount_minor: MAX_AMOUNT_MINOR,
+            }],
+        );
+        assert!(validate_new_reallocation(input).is_ok());
+    }
+
+    #[test]
+    fn a_reason_of_only_unicode_whitespace_is_rejected_as_blank() {
+        let input = reallocation(
+            "\u{a0}\u{2003}",
+            vec![Allocation {
+                period_start: date(2027, 3, 1),
+                amount_minor: 500,
+            }],
+        );
+        let errors = validate_new_reallocation(input).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "reason" && e.code == "required"));
+    }
+
+    #[test]
+    fn accepts_a_reason_at_exactly_the_maximum_length_and_rejects_one_character_over() {
+        let at_max = reallocation(
+            &"a".repeat(REALLOCATION_REASON_MAX_LEN),
+            vec![Allocation {
+                period_start: date(2027, 3, 1),
+                amount_minor: 500,
+            }],
+        );
+        assert!(validate_new_reallocation(at_max).is_ok());
+
+        let over_max = reallocation(
+            &"a".repeat(REALLOCATION_REASON_MAX_LEN + 1),
+            vec![Allocation {
+                period_start: date(2027, 3, 1),
+                amount_minor: 500,
+            }],
+        );
+        let errors = validate_new_reallocation(over_max).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "reason" && e.code == "too_long"));
+    }
+
+    #[test]
+    fn rejects_a_period_appearing_three_times() {
+        let input = reallocation(
+            "Fixing a typo",
+            vec![
+                Allocation {
+                    period_start: date(2027, 3, 1),
+                    amount_minor: 100,
+                },
+                Allocation {
+                    period_start: date(2027, 3, 1),
+                    amount_minor: 200,
+                },
+                Allocation {
+                    period_start: date(2027, 3, 1),
+                    amount_minor: 300,
+                },
+            ],
+        );
+        let errors = validate_new_reallocation(input).unwrap_err();
+        let duplicate_errors: Vec<_> = errors
+            .iter()
+            .filter(|e| {
+                e.field == "allocations[1].periodStart" || e.field == "allocations[2].periodStart"
+            })
+            .filter(|e| e.code == "duplicate_period")
+            .collect();
+        assert_eq!(duplicate_errors.len(), 2);
+    }
+
+    #[test]
     fn rejects_a_period_start_that_is_not_the_first_of_a_month() {
         let input = reallocation(
             "Fixing a typo",
@@ -451,5 +573,30 @@ mod tests {
             },
         ];
         assert!(validate_reallocation_total_within_payment_amount(&allocations, 1_000).is_ok());
+    }
+
+    /// Regression test for the exact reproduction a review found: two
+    /// entries each at the domain's own maximum would overflow a plain
+    /// `i64` sum. Each entry alone is valid (at `MAX_AMOUNT_MINOR`, the
+    /// per-entry bound `validate_new_reallocation` enforces), so this
+    /// function must still reject the combined total cleanly rather than
+    /// panicking or silently wrapping.
+    #[test]
+    fn total_within_payment_amount_never_overflows_even_at_the_maximum_entry_bound() {
+        let allocations = vec![
+            Allocation {
+                period_start: date(2027, 3, 1),
+                amount_minor: MAX_AMOUNT_MINOR,
+            },
+            Allocation {
+                period_start: date(2027, 4, 1),
+                amount_minor: MAX_AMOUNT_MINOR,
+            },
+        ];
+        let errors =
+            validate_reallocation_total_within_payment_amount(&allocations, 1_000).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.field == "allocations" && e.code == "exceeds_payment_amount"));
     }
 }

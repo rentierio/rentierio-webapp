@@ -34,7 +34,7 @@ paid with one click. An ad-hoc payment is automatically allocated across
 a contract's outstanding periods (oldest due date first, splitting
 across periods if it overpays one); a landlord can manually correct that
 allocation too, with every correction recorded in its own audit trail.
-There is still no meter readings, no settlement, no
+There are still no meter readings, no settlement, no
 document data, and no public self-registration — see
 [`Authentication`](#authentication),
 [`Properties and units`](#properties-and-units), and
