@@ -197,6 +197,42 @@ fn normalize_currency_code(raw: &str, line_number: usize) -> Result<String, Impo
     if trimmed.is_empty() {
         return Ok("CZK".to_string());
     }
+    normalize_non_blank_currency_code(trimmed, line_number)
+}
+
+/// [`parse_fio_csv`]'s own currency handling — unlike ABO (a format old
+/// enough that a blank field's "must be CZK" reasoning above actually
+/// holds), Fio's CSV export is a modern format whose account could just
+/// as easily be EUR or USD; a blank/missing `Měna` column gives no real
+/// basis for assuming CZK, and silently guessing would misprice every
+/// candidate the row produces instead of failing loudly the way this
+/// module otherwise always does. So a blank value here is rejected, not
+/// defaulted.
+fn require_currency_code(raw: &str, line_number: usize) -> Result<String, ImportParseError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(invalid_line(
+            line_number,
+            "currency (\"Měna\") is required and cannot be blank",
+        ));
+    }
+    normalize_non_blank_currency_code(trimmed, line_number)
+}
+
+/// Shared by [`normalize_currency_code`] and [`require_currency_code`]
+/// once each has already handled its own blank-field behavior. Accepts
+/// two shapes: a plain alphabetic code (`"CZK"`/`"EUR"`/`"USD"`, what
+/// Fio's own CSV export uses), or an all-digit ISO 4217 *numeric* code
+/// (`"203"`/`"978"`/`"840"`, zero-padded — what ABO's own field actually
+/// contains; a first version of this function wrongly assumed ABO used
+/// the alphabetic form too, which would have rejected every real ABO
+/// statement whose currency field wasn't blank). Either way, the result
+/// must resolve to one of [`SUPPORTED_CURRENCY_CODES`], never silently
+/// coerced.
+fn normalize_non_blank_currency_code(
+    trimmed: &str,
+    line_number: usize,
+) -> Result<String, ImportParseError> {
     let unsupported = || {
         invalid_line(
             line_number,
@@ -380,10 +416,27 @@ pub fn parse_abo(content: &str) -> Result<ParsedStatement, ImportParseError> {
             )
         })?;
         if value_code != 2 {
-            // 1 = debit, 4 = storno debit, 5 = storno credit — none of
-            // these represent plain incoming money.
-            skipped_count += 1;
-            continue;
+            match value_code {
+                // 1 = debit, 4 = storno debit, 5 = storno credit — none
+                // of these represent plain incoming money.
+                1 | 4 | 5 => {
+                    skipped_count += 1;
+                    continue;
+                }
+                // Anything else is a format mismatch this module has
+                // no documented meaning for — failing loudly here is
+                // this module's whole design philosophy (see its own
+                // doc comment); silently treating an unrecognized code
+                // as "just some other kind of skippable line" could
+                // hide a real transaction behind a format this parser
+                // simply doesn't understand yet.
+                _ => {
+                    return Err(invalid_line(
+                        line_number,
+                        format!("unrecognized value code {value_code}"),
+                    ));
+                }
+            }
         }
 
         let external_account = char_slice(&chars, 19, 35, line_number)?;
@@ -609,10 +662,12 @@ fn parse_decimal_amount_to_minor(raw: &str, line_number: usize) -> Result<i64, I
 /// Fio export lets the user choose which columns to include, so treating
 /// this like ABO's own fixed layout would break on any export that
 /// doesn't happen to select every column in this module's preferred
-/// order. Only `ID pohybu`, `Datum`, and `Objem` are required; every other
-/// column this module reads (`Měna`, `Protiúčet`, `Kód banky`, `VS`,
-/// `KS`, `SS`, `Zpráva pro příjemce`, `Komentář`) is optional, and a
-/// missing optional column behaves exactly like a present-but-blank one.
+/// order. `ID pohybu`, `Datum`, `Objem`, and `Měna` are required (see
+/// [`require_currency_code`] for why currency isn't allowed to default
+/// the way it does for ABO); every other column this module reads
+/// (`Protiúčet`, `Kód banky`, `VS`, `KS`, `SS`, `Zpráva pro příjemce`,
+/// `Komentář`) is optional, and a missing optional column behaves
+/// exactly like a present-but-blank one.
 /// A negative `Objem` (an outgoing line) is recognized but skipped, the
 /// same "only incoming money becomes a candidate" rule [`parse_abo`]
 /// follows — see this module's own doc comment for why.
@@ -661,7 +716,12 @@ pub fn parse_fio_csv(content: &str) -> Result<ParsedStatement, ImportParseError>
         .ok_or_else(|| invalid_line(header_line_number, "missing required column \"Datum\""))?;
     let amount_index = find_column(&headers, "Objem")
         .ok_or_else(|| invalid_line(header_line_number, "missing required column \"Objem\""))?;
-    let currency_index = find_column(&headers, "Měna");
+    // Required, unlike ABO's own currency field — see
+    // `require_currency_code`'s own doc comment for why a blank/missing
+    // currency has no safe default for a modern, multi-currency-capable
+    // export the way it does for ABO.
+    let currency_index = find_column(&headers, "Měna")
+        .ok_or_else(|| invalid_line(header_line_number, "missing required column \"Měna\""))?;
     let account_index = find_column(&headers, "Protiúčet");
     let bank_code_index = find_column(&headers, "Kód banky");
     let vs_index = find_column(&headers, "VS");
@@ -670,7 +730,7 @@ pub fn parse_fio_csv(content: &str) -> Result<ParsedStatement, ImportParseError>
     let message_index = find_column(&headers, "Zpráva pro příjemce");
     let comment_index = find_column(&headers, "Komentář");
 
-    let required_width = [id_index, date_index, amount_index]
+    let required_width = [id_index, date_index, amount_index, currency_index]
         .into_iter()
         .max()
         .unwrap_or(0)
@@ -720,7 +780,7 @@ pub fn parse_fio_csv(content: &str) -> Result<ParsedStatement, ImportParseError>
         }
 
         let received_on = parse_ddmmyyyy_dot(&fields[date_index], line_number)?;
-        let currency_code = normalize_currency_code(get(currency_index), line_number)?;
+        let currency_code = require_currency_code(&fields[currency_index], line_number)?;
         let counterparty_account = optional_text(
             get(account_index),
             COUNTERPARTY_ACCOUNT_MAX_LEN,
@@ -916,6 +976,30 @@ mod tests {
             assert!(result.candidates.is_empty());
             assert_eq!(result.skipped_count, 1);
         }
+    }
+
+    #[test]
+    fn rejects_an_unrecognized_value_code_instead_of_silently_skipping_it() {
+        // Only 1 (debit), 4 (storno debit), and 5 (storno credit) are
+        // documented non-credit codes — anything else is a format
+        // mismatch this module has no business guessing about.
+        let line = abo_line(
+            "9876543210123456",
+            "50000",
+            "9",
+            "",
+            "0800",
+            "",
+            "",
+            "",
+            "",
+            "150327",
+        );
+        let errors = parse_abo(&line).unwrap_err();
+        assert!(matches!(
+            errors,
+            ImportParseError::InvalidLine { line_number: 1, .. }
+        ));
     }
 
     #[test]
@@ -1193,8 +1277,8 @@ mod tests {
 
     #[test]
     fn column_order_does_not_matter() {
-        let header = "Datum;Objem;ID pohybu";
-        let row = "15.03.2027;1450,00;12345678901";
+        let header = "Datum;Objem;ID pohybu;Měna";
+        let row = "15.03.2027;1450,00;12345678901;CZK";
         let content = format!("{header}\n{row}");
         let result = parse_fio_csv(&content).unwrap();
         assert_eq!(result.candidates.len(), 1);
@@ -1223,13 +1307,29 @@ mod tests {
     }
 
     #[test]
-    fn treats_a_blank_fio_currency_field_as_czk() {
+    fn rejects_a_blank_fio_currency_field() {
+        // Unlike ABO, a blank `Měna` has no safe default here — Fio's
+        // export is a modern format whose account could just as easily
+        // hold EUR/USD, so guessing CZK could misprice every candidate.
         let content = format!(
             "{FIO_HEADER}\n{}",
             fio_row("1", "15.03.2027", "1450,00", "", "", "", "", "", "", "", "")
         );
-        let result = parse_fio_csv(&content).unwrap();
-        assert_eq!(result.candidates[0].currency_code, "CZK");
+        let errors = parse_fio_csv(&content).unwrap_err();
+        assert!(matches!(
+            errors,
+            ImportParseError::InvalidLine { line_number: 2, .. }
+        ));
+    }
+
+    #[test]
+    fn rejects_a_fio_header_missing_the_currency_column() {
+        let content = "ID pohybu;Datum;Objem\n1;15.03.2027;1450,00";
+        let errors = parse_fio_csv(content).unwrap_err();
+        assert!(matches!(
+            errors,
+            ImportParseError::InvalidLine { line_number: 1, .. }
+        ));
     }
 
     #[test]
