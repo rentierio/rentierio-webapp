@@ -91,8 +91,9 @@ CREATE TABLE staged_payment_candidates (
         )
     ),
     -- Stable per format: Fio's own "ID pohybu" for fio_csv (already
-    -- globally unique per Fio's own system); for abo, a hash of enough
-    -- fields to identify a real transaction (see
+    -- globally unique per Fio's own system); for abo, a composite of
+    -- every field (including the record's own item-identification
+    -- number) that together identifies a real transaction (see
     -- domain::bank_statement_import's module doc comment) — never
     -- re-derived from mutable state, so re-uploading the same file (or
     -- an overlapping date range) always collides on this column instead

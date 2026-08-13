@@ -7,7 +7,7 @@
 //! PR 3.7's job.
 
 use chrono::{DateTime, NaiveDate, Utc};
-use domain::bank_statement_import::{BankStatementFormat, ParsedStatement};
+use domain::bank_statement_import::{BankStatementFormat, ParsedCandidate, ParsedStatement};
 use sqlx::FromRow;
 use uuid::Uuid;
 
@@ -101,7 +101,17 @@ pub async fn create(
     .execute(&mut *tx)
     .await?;
 
-    for candidate in &parsed.candidates {
+    // Inserted in a canonical order (by `source_identifier`, not file
+    // line order) so two concurrent imports whose candidates overlap
+    // always attempt to acquire the unique index's row locks in the
+    // same relative order — otherwise two such imports inserting their
+    // overlapping rows in opposite orders could deadlock on each
+    // other's held lock, which Postgres would resolve by aborting one
+    // (surfacing as a plain `sqlx::Error`, mapped to a transient 503).
+    let mut candidates_in_insert_order: Vec<&ParsedCandidate> = parsed.candidates.iter().collect();
+    candidates_in_insert_order.sort_by(|a, b| a.source_identifier.cmp(&b.source_identifier));
+
+    for candidate in candidates_in_insert_order {
         let inserted = sqlx::query_as::<_, StagedPaymentCandidate>(&format!(
             "INSERT INTO staged_payment_candidates
                  (workspace_id, import_id, amount_minor, currency_code, received_on,

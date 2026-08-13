@@ -179,8 +179,9 @@ spec.
   amount, currency, received date, counterparty account/bank code, the
   three Czech payment symbols (variable/constant/specific), an optional
   description, and a `source_identifier` stable across re-uploads (Fio's
-  own globally-unique "ID pohybu" for `fio_csv`; a composite hash of
-  identifying fields for `abo`) that a database uniqueness constraint
+  own globally-unique "ID pohybu" for `fio_csv`; a composite of every
+  identifying field, including the record's own item-identification
+  number, for `abo`) that a database uniqueness constraint
   uses to reject re-staging the same real-world transaction twice. Never
   linked to a `RentalContract` or converted into a `Payment` by this
   slice — matching a candidate to a contract, and creating the resulting
@@ -581,11 +582,16 @@ PR 3.7's matching workflow will add; until then, no such edge exists.
   constraint (`staged_payment_candidates_source_identifier_unique`), not
   an application-level check. For `fio_csv`, this is Fio's own
   bank-assigned "ID pohybu" — already globally unique, so deduplication
-  is exact. ABO has no equivalent field, so its `source_identifier` is a
-  composite of every field that together identifies one real-world
-  transaction (account, amount, currency, references, date) — exact for
-  any two genuinely distinct transactions, by construction, though not
-  backed by a bank-issued id the way Fio's is.
+  is exact. ABO's `source_identifier` is instead a composite of every
+  field that together identifies one real-world transaction (account,
+  the record's own item-identification number, amount, currency,
+  references, date) — this composite is what makes two transactions
+  differing in any of those fields collide-free, but it is *not* backed
+  by any primary-source-verified guarantee that the item-identification
+  number itself is globally unique the way Fio's own field explicitly
+  is (see the verification-source caveat in
+  `domain::bank_statement_import`'s own doc comment) — a real ABO export
+  should still be tested before trusting this in production.
 - **Does an outgoing (debit) or correction (storno) line get staged as a
   candidate too?** Resolved: no — only a plain incoming credit becomes a
   `StagedPaymentCandidate`; a debit or storno line is recognized (so it

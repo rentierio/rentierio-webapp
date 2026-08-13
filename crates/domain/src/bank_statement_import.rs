@@ -27,10 +27,21 @@
 //! from your own bank before trusting it in production.
 //!
 //! **Only incoming money ever becomes a candidate.** An outgoing/debit
-//! line, or a correction ("storno") of an earlier line, is recognized
-//! but deliberately not staged — reconciling a correction against a
-//! candidate that might already have been matched to a contract (PR 3.7)
-//! is out of scope for this slice, which only stages plain receipts.
+//! line is recognized but deliberately not staged — reconciling a
+//! correction against a candidate that might already have been matched
+//! to a contract (PR 3.7) is out of scope for this slice, which only
+//! stages plain receipts. [`parse_abo`] additionally distinguishes a
+//! correction ("storno") of an earlier line from a plain debit via
+//! ABO's own explicit value-code field (`4`/`5` vs `1`) — both are
+//! skipped identically either way, so the distinction doesn't change
+//! behavior, only the skip reason. Fio's CSV export has no field this
+//! module could verify as reliably indicating a storno without access
+//! to a real exported statement (see the verification note below), so
+//! [`parse_fio_csv`] only looks at `Objem`'s sign: a storno *credit*
+//! (reversing an earlier outgoing payment) would currently be staged
+//! like an ordinary receipt rather than recognized and skipped. This is
+//! a disclosed limitation, not a silent gap — flag it if you can verify
+//! Fio's actual column for this.
 
 use chrono::NaiveDate;
 
@@ -39,6 +50,21 @@ use crate::validation::{push_required, FieldError};
 
 /// Matches `bank_statement_imports.file_name`'s own check constraint.
 pub const FILE_NAME_MAX_LEN: usize = 255;
+
+// The rest of these match `staged_payment_candidates`'s own check
+// constraints exactly (see the migration) — checked here too, not just
+// left to the database, so a field a real statement genuinely carries
+// too long (e.g. an 11-character foreign BIC in a bank-code column)
+// aborts the import with a specific, line-numbered `ImportParseError`
+// instead of an opaque database constraint violation surfacing as a
+// generic 503.
+pub const COUNTERPARTY_ACCOUNT_MAX_LEN: usize = 50;
+pub const COUNTERPARTY_BANK_CODE_MAX_LEN: usize = 10;
+pub const VARIABLE_SYMBOL_MAX_LEN: usize = 20;
+pub const CONSTANT_SYMBOL_MAX_LEN: usize = 10;
+pub const SPECIFIC_SYMBOL_MAX_LEN: usize = 20;
+pub const DESCRIPTION_MAX_LEN: usize = 1000;
+pub const SOURCE_IDENTIFIER_MAX_LEN: usize = 200;
 
 /// Trims and bounds an uploaded file's own name — the same
 /// trim-and-bound shape every other required text field in this codebase
@@ -140,37 +166,93 @@ fn invalid_line(line_number: usize, reason: impl Into<String>) -> ImportParseErr
     }
 }
 
-/// Normalizes a bank-supplied currency code: trims and uppercases, then
-/// falls back to CZK for a blank field (ABO predates the multi-currency
-/// era of Czech internet banking, so a domestic-only export commonly
-/// leaves this field blank entirely) rather than rejecting the line —
-/// but a *non-blank* value must still be one of
-/// [`SUPPORTED_CURRENCY_CODES`], never silently coerced.
+/// Maps an ISO 4217 *numeric* currency code (ABO's own field is numeric,
+/// not alphabetic — see [`normalize_currency_code`]) to the alphabetic
+/// code this codebase otherwise uses everywhere. Leading zeros (ABO
+/// zero-pads the field to its own fixed width) are already handled by
+/// `str::parse` itself before this ever runs.
+fn numeric_currency_code(numeric: u32) -> Option<&'static str> {
+    match numeric {
+        203 => Some("CZK"),
+        978 => Some("EUR"),
+        840 => Some("USD"),
+        _ => None,
+    }
+}
+
+/// Normalizes a bank-supplied currency code, then falls back to CZK for
+/// a blank field (ABO predates the multi-currency era of Czech internet
+/// banking, so a domestic-only export commonly leaves this field blank
+/// entirely) rather than rejecting the line — but a *non-blank* value
+/// must still resolve to one of [`SUPPORTED_CURRENCY_CODES`], never
+/// silently coerced. Accepts two shapes, since this one function backs
+/// both parsers: a plain alphabetic code (`"CZK"`/`"EUR"`/`"USD"`, what
+/// Fio's own CSV export uses), or an all-digit ISO 4217 *numeric* code
+/// (`"203"`/`"978"`/`"840"`, zero-padded — what ABO's own field actually
+/// contains; a first version of this function wrongly assumed ABO used
+/// the alphabetic form too, which would have rejected every real ABO
+/// statement whose currency field wasn't blank).
 fn normalize_currency_code(raw: &str, line_number: usize) -> Result<String, ImportParseError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Ok("CZK".to_string());
     }
+    let unsupported = || {
+        invalid_line(
+            line_number,
+            format!("unsupported currency code {trimmed:?}"),
+        )
+    };
+    if trimmed.chars().all(|c| c.is_ascii_digit()) {
+        let numeric: u32 = trimmed.parse().map_err(|_| unsupported())?;
+        return numeric_currency_code(numeric)
+            .map(str::to_string)
+            .ok_or_else(unsupported);
+    }
     let upper = trimmed.to_ascii_uppercase();
     if SUPPORTED_CURRENCY_CODES.contains(&upper.as_str()) {
         Ok(upper)
     } else {
+        Err(unsupported())
+    }
+}
+
+/// Rejects a value longer than `max_len` characters with a specific,
+/// line-numbered error — the domain-level mirror of a
+/// `staged_payment_candidates` text-column check constraint, checked
+/// before the database ever sees the value (see the `MAX_LEN` constants
+/// above).
+fn ensure_len(
+    value: &str,
+    max_len: usize,
+    field_name: &str,
+    line_number: usize,
+) -> Result<(), ImportParseError> {
+    if value.chars().count() > max_len {
         Err(invalid_line(
             line_number,
-            format!("unsupported currency code {trimmed:?}"),
+            format!("{field_name} is longer than {max_len} characters"),
         ))
+    } else {
+        Ok(())
     }
 }
 
 /// A trimmed optional text field: `None` for blank/whitespace-only,
-/// otherwise the trimmed value.
-fn optional_text(raw: &str) -> Option<String> {
+/// otherwise the trimmed value — rejected outright if it exceeds
+/// `max_len` (see [`ensure_len`]).
+fn optional_text(
+    raw: &str,
+    max_len: usize,
+    field_name: &str,
+    line_number: usize,
+) -> Result<Option<String>, ImportParseError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_string())
+        return Ok(None);
     }
+    ensure_len(trimmed, max_len, field_name, line_number)?;
+    Ok(Some(trimmed.to_string()))
 }
 
 /// A fixed-width numeric symbol field (variable/constant/specific
@@ -179,11 +261,16 @@ fn optional_text(raw: &str) -> Option<String> {
 /// without it — a variable symbol a tenant actually typed as "2024001"
 /// comes back as literally that, not "0002024001"), then `None` for a
 /// value of exactly zero, which is ABO's own convention for "not
-/// provided" on these fields.
+/// provided" on these fields. Rejected outright if the resulting digit
+/// string exceeds `max_len` (see [`ensure_len`]) — `u64::MAX` is 20
+/// digits, which fits `VARIABLE_SYMBOL_MAX_LEN`/`SPECIFIC_SYMBOL_MAX_LEN`
+/// exactly but overflows `CONSTANT_SYMBOL_MAX_LEN`'s tighter 10-digit
+/// bound, so this check is not merely defensive for that field.
 fn numeric_symbol(
     raw: &str,
-    line_number: usize,
+    max_len: usize,
     field_name: &str,
+    line_number: usize,
 ) -> Result<Option<String>, ImportParseError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -196,10 +283,11 @@ fn numeric_symbol(
         )
     })?;
     if value == 0 {
-        Ok(None)
-    } else {
-        Ok(Some(value.to_string()))
+        return Ok(None);
     }
+    let text = value.to_string();
+    ensure_len(&text, max_len, field_name, line_number)?;
+    Ok(Some(text))
 }
 
 /// `line[start..end]`, sliced by *character* position, not byte
@@ -278,17 +366,13 @@ pub fn parse_abo(content: &str) -> Result<ParsedStatement, ImportParseError> {
             continue;
         }
 
-        let external_account = char_slice(&chars, 19, 35, line_number)?;
-        let value_raw = char_slice(&chars, 48, 60, line_number)?;
+        // Read and check the value code first, before requiring the
+        // line to be long enough for every other field — a debit/storno
+        // line (see below) is safely skippable even if it's shorter
+        // than a real credit line needs to be (e.g. trailing whitespace
+        // trimmed by whatever produced the export), so it must never
+        // hit a "line too short" error for fields it doesn't need.
         let value_code_raw = char_slice(&chars, 60, 61, line_number)?;
-        let variable_symbol_raw = char_slice(&chars, 61, 71, line_number)?;
-        let bank_code_raw = char_slice(&chars, 73, 77, line_number)?;
-        let constant_symbol_raw = char_slice(&chars, 77, 81, line_number)?;
-        let specific_symbol_raw = char_slice(&chars, 81, 91, line_number)?;
-        let client_name_raw = char_slice(&chars, 97, 117, line_number)?;
-        let currency_raw = char_slice(&chars, 117, 122, line_number)?;
-        let due_date_raw = char_slice(&chars, 122, 128, line_number)?;
-
         let value_code: u32 = value_code_raw.trim().parse().map_err(|_| {
             invalid_line(
                 line_number,
@@ -302,6 +386,17 @@ pub fn parse_abo(content: &str) -> Result<ParsedStatement, ImportParseError> {
             continue;
         }
 
+        let external_account = char_slice(&chars, 19, 35, line_number)?;
+        let item_identification = char_slice(&chars, 35, 48, line_number)?;
+        let value_raw = char_slice(&chars, 48, 60, line_number)?;
+        let variable_symbol_raw = char_slice(&chars, 61, 71, line_number)?;
+        let bank_code_raw = char_slice(&chars, 73, 77, line_number)?;
+        let constant_symbol_raw = char_slice(&chars, 77, 81, line_number)?;
+        let specific_symbol_raw = char_slice(&chars, 81, 91, line_number)?;
+        let client_name_raw = char_slice(&chars, 97, 117, line_number)?;
+        let currency_raw = char_slice(&chars, 117, 122, line_number)?;
+        let due_date_raw = char_slice(&chars, 122, 128, line_number)?;
+
         let amount_minor: i64 = value_raw.trim().parse().map_err(|_| {
             invalid_line(line_number, format!("amount {value_raw:?} is not numeric"))
         })?;
@@ -314,27 +409,73 @@ pub fn parse_abo(content: &str) -> Result<ParsedStatement, ImportParseError> {
 
         let received_on = parse_ddmmyy(&due_date_raw, line_number)?;
         let currency_code = normalize_currency_code(&currency_raw, line_number)?;
-        let counterparty_account = optional_text(&external_account);
-        let counterparty_bank_code = optional_text(&bank_code_raw);
-        let variable_symbol = numeric_symbol(&variable_symbol_raw, line_number, "variable symbol")?;
-        let constant_symbol = numeric_symbol(&constant_symbol_raw, line_number, "constant symbol")?;
-        let specific_symbol = numeric_symbol(&specific_symbol_raw, line_number, "specific symbol")?;
-        let description = optional_text(&client_name_raw);
+        let counterparty_account = optional_text(
+            &external_account,
+            COUNTERPARTY_ACCOUNT_MAX_LEN,
+            "counterparty account",
+            line_number,
+        )?;
+        let counterparty_bank_code = optional_text(
+            &bank_code_raw,
+            COUNTERPARTY_BANK_CODE_MAX_LEN,
+            "counterparty bank code",
+            line_number,
+        )?;
+        let variable_symbol = numeric_symbol(
+            &variable_symbol_raw,
+            VARIABLE_SYMBOL_MAX_LEN,
+            "variable symbol",
+            line_number,
+        )?;
+        let constant_symbol = numeric_symbol(
+            &constant_symbol_raw,
+            CONSTANT_SYMBOL_MAX_LEN,
+            "constant symbol",
+            line_number,
+        )?;
+        let specific_symbol = numeric_symbol(
+            &specific_symbol_raw,
+            SPECIFIC_SYMBOL_MAX_LEN,
+            "specific symbol",
+            line_number,
+        )?;
+        let description = optional_text(
+            &client_name_raw,
+            DESCRIPTION_MAX_LEN,
+            "description",
+            line_number,
+        )?;
 
         // Stable across re-uploads: every field that together identifies
         // this one real-world transaction, joined so two genuinely
         // different transactions on the same day for the same amount
         // (plausible — two tenants paying the same rent) essentially
         // never collide once the account/reference fields differ too.
+        // Includes the record's own item-identification field (positions
+        // 36-48, "identifikace položky") — without it, two same-day
+        // same-amount credits to the same account with no variable/
+        // specific symbol (a plain transfer with no reference at all,
+        // not an unusual case) would otherwise collide and the second
+        // would be silently dropped as a "duplicate" instead of staged.
+        // This still isn't a bank-assigned globally-unique id the way
+        // Fio's own "ID pohybu" is (see this module's own doc comment),
+        // just a further-strengthened composite key.
         let source_identifier = format!(
-            "abo:{}:{}:{}:{}:{}:{}",
+            "abo:{}:{}:{}:{}:{}:{}:{}",
             external_account.trim(),
+            item_identification.trim(),
             amount_minor,
             currency_code,
             variable_symbol.as_deref().unwrap_or(""),
             specific_symbol.as_deref().unwrap_or(""),
             received_on,
         );
+        ensure_len(
+            &source_identifier,
+            SOURCE_IDENTIFIER_MAX_LEN,
+            "source identifier",
+            line_number,
+        )?;
 
         candidates.push(ParsedCandidate {
             amount_minor,
@@ -478,20 +619,41 @@ fn parse_decimal_amount_to_minor(raw: &str, line_number: usize) -> Result<i64, I
 pub fn parse_fio_csv(content: &str) -> Result<ParsedStatement, ImportParseError> {
     let content = content.strip_prefix('\u{FEFF}').unwrap_or(content);
 
-    let mut lines = content.lines().enumerate();
-    let (header_line_number, headers) = loop {
-        match lines.next() {
-            Some((_, raw_line)) if raw_line.trim().is_empty() => continue,
-            Some((index, raw_line)) => {
-                let headers: Vec<String> = split_csv_line(raw_line)
-                    .into_iter()
-                    .map(|f| f.trim().to_string())
-                    .collect();
-                break (index + 1, headers);
-            }
-            None => return Err(ImportParseError::NoTransactions),
+    // Scans forward for the first line that looks like the real header —
+    // one containing at least one of the three required column names —
+    // rather than assuming line 1 always is it. Some Fio export variants
+    // (e.g. the API's own CSV export) prepend an account/period summary
+    // block (`accountId;...`, `bankId;...`, `dateStart;...`, one field
+    // per line) before the actual column-header row; blindly treating
+    // that as the header would misread every one of those lines' own
+    // first field as "ID pohybu" and fail immediately. A line that
+    // matches none of the three is assumed to be exactly that kind of
+    // preamble and skipped; a line that matches at least one is treated
+    // as the real header from here on, so a header genuinely missing one
+    // of the other two still gets the specific "missing required column"
+    // error below instead of a generic "no transactions" one.
+    let mut header_line_number = None;
+    let mut headers: Vec<String> = Vec::new();
+    let mut data_start_index = 0usize;
+    for (index, raw_line) in content.lines().enumerate() {
+        if raw_line.trim().is_empty() {
+            continue;
         }
-    };
+        let candidate: Vec<String> = split_csv_line(raw_line)
+            .into_iter()
+            .map(|f| f.trim().to_string())
+            .collect();
+        let looks_like_header = ["ID pohybu", "Datum", "Objem"]
+            .iter()
+            .any(|name| find_column(&candidate, name).is_some());
+        if looks_like_header {
+            header_line_number = Some(index + 1);
+            headers = candidate;
+            data_start_index = index + 1;
+            break;
+        }
+    }
+    let header_line_number = header_line_number.ok_or(ImportParseError::NoTransactions)?;
 
     let id_index = find_column(&headers, "ID pohybu")
         .ok_or_else(|| invalid_line(header_line_number, "missing required column \"ID pohybu\""))?;
@@ -517,7 +679,7 @@ pub fn parse_fio_csv(content: &str) -> Result<ParsedStatement, ImportParseError>
     let mut candidates = Vec::new();
     let mut skipped_count = 0usize;
 
-    for (index, raw_line) in lines {
+    for (index, raw_line) in content.lines().enumerate().skip(data_start_index) {
         let line_number = index + 1;
         if raw_line.trim().is_empty() {
             continue;
@@ -559,18 +721,61 @@ pub fn parse_fio_csv(content: &str) -> Result<ParsedStatement, ImportParseError>
 
         let received_on = parse_ddmmyyyy_dot(&fields[date_index], line_number)?;
         let currency_code = normalize_currency_code(get(currency_index), line_number)?;
-        let counterparty_account = optional_text(get(account_index));
-        let counterparty_bank_code = optional_text(get(bank_code_index));
-        let variable_symbol = numeric_symbol(get(vs_index), line_number, "variable symbol")?;
-        let constant_symbol = numeric_symbol(get(ks_index), line_number, "constant symbol")?;
-        let specific_symbol = numeric_symbol(get(ss_index), line_number, "specific symbol")?;
-        let description =
-            optional_text(get(message_index)).or_else(|| optional_text(get(comment_index)));
+        let counterparty_account = optional_text(
+            get(account_index),
+            COUNTERPARTY_ACCOUNT_MAX_LEN,
+            "counterparty account",
+            line_number,
+        )?;
+        let counterparty_bank_code = optional_text(
+            get(bank_code_index),
+            COUNTERPARTY_BANK_CODE_MAX_LEN,
+            "counterparty bank code",
+            line_number,
+        )?;
+        let variable_symbol = numeric_symbol(
+            get(vs_index),
+            VARIABLE_SYMBOL_MAX_LEN,
+            "variable symbol",
+            line_number,
+        )?;
+        let constant_symbol = numeric_symbol(
+            get(ks_index),
+            CONSTANT_SYMBOL_MAX_LEN,
+            "constant symbol",
+            line_number,
+        )?;
+        let specific_symbol = numeric_symbol(
+            get(ss_index),
+            SPECIFIC_SYMBOL_MAX_LEN,
+            "specific symbol",
+            line_number,
+        )?;
+        let description = match optional_text(
+            get(message_index),
+            DESCRIPTION_MAX_LEN,
+            "description",
+            line_number,
+        )? {
+            Some(text) => Some(text),
+            None => optional_text(
+                get(comment_index),
+                DESCRIPTION_MAX_LEN,
+                "description",
+                line_number,
+            )?,
+        };
 
         // "ID pohybu" is Fio's own globally-unique transaction id — see
         // this module's top-level doc comment for why that makes
         // deduplication exact here, unlike ABO's composite key.
         let source_identifier = format!("fio:{id_pohybu}");
+        ensure_len(
+            &source_identifier,
+            SOURCE_IDENTIFIER_MAX_LEN,
+            "source identifier",
+            line_number,
+        )?;
 
         candidates.push(ParsedCandidate {
             amount_minor,
@@ -1187,5 +1392,208 @@ mod tests {
             first.candidates[0].source_identifier,
             second.candidates[0].source_identifier
         );
+    }
+
+    #[test]
+    fn accepts_abos_own_numeric_currency_code_for_czk() {
+        // ABO's currency field is the ISO 4217 *numeric* code, not the
+        // alphabetic one — a real statement whose currency field isn't
+        // blank would have failed outright without this.
+        let line = abo_line(
+            "9876543210123456",
+            "145000000",
+            "2",
+            "",
+            "0800",
+            "",
+            "",
+            "",
+            "00203",
+            "150327",
+        );
+        let result = parse_abo(&line).unwrap();
+        assert_eq!(result.candidates[0].currency_code, "CZK");
+    }
+
+    #[test]
+    fn accepts_abos_own_numeric_currency_code_for_eur() {
+        let line = abo_line(
+            "9876543210123456",
+            "145000000",
+            "2",
+            "",
+            "0800",
+            "",
+            "",
+            "",
+            "00978",
+            "150327",
+        );
+        let result = parse_abo(&line).unwrap();
+        assert_eq!(result.candidates[0].currency_code, "EUR");
+    }
+
+    #[test]
+    fn rejects_an_unsupported_numeric_currency_code() {
+        // 392 is ISO 4217 numeric for JPY, which this codebase doesn't
+        // support (see `SUPPORTED_CURRENCY_CODES`).
+        let line = abo_line(
+            "9876543210123456",
+            "145000000",
+            "2",
+            "",
+            "0800",
+            "",
+            "",
+            "",
+            "00392",
+            "150327",
+        );
+        let errors = parse_abo(&line).unwrap_err();
+        assert!(matches!(
+            errors,
+            ImportParseError::InvalidLine { line_number: 1, .. }
+        ));
+    }
+
+    #[test]
+    fn a_different_item_identification_number_produces_a_different_source_identifier() {
+        // Two lines identical in every field this module used to key on
+        // (account, amount, currency, no VS/SS, same date) — a plain
+        // transfer with no reference at all is common, not a contrived
+        // edge case. Only the record's own item-identification number
+        // (positions 36-48) differs, proving the dedup key no longer
+        // collides on this realistic case.
+        let mut line_a = abo_line(
+            "9876543210123456",
+            "145000000",
+            "2",
+            "",
+            "0800",
+            "",
+            "",
+            "",
+            "",
+            "150327",
+        );
+        let mut line_b = line_a.clone();
+        line_a.replace_range(35..48, "0000000000001");
+        line_b.replace_range(35..48, "0000000000002");
+        let a = parse_abo(&line_a).unwrap();
+        let b = parse_abo(&line_b).unwrap();
+        assert_ne!(
+            a.candidates[0].source_identifier,
+            b.candidates[0].source_identifier
+        );
+    }
+
+    #[test]
+    fn a_short_debit_line_is_skipped_without_erroring_on_fields_it_does_not_need() {
+        // Long enough to read the value code (needs 61 characters) but
+        // far short of the 128 a real credit line needs — proves a
+        // debit/storno line is skipped before the parser ever requires
+        // fields it doesn't need to make that decision.
+        let mut short_line = "0".repeat(70);
+        short_line.replace_range(0..3, "075");
+        short_line.replace_range(60..61, "1"); // 1 = debit
+        let result = parse_abo(&short_line).unwrap();
+        assert!(result.candidates.is_empty());
+        assert_eq!(result.skipped_count, 1);
+    }
+
+    #[test]
+    fn rejects_a_counterparty_account_longer_than_the_database_allows() {
+        let content = format!(
+            "{FIO_HEADER}\n{}",
+            fio_row(
+                "1",
+                "15.03.2027",
+                "1450,00",
+                "CZK",
+                &"1".repeat(COUNTERPARTY_ACCOUNT_MAX_LEN + 1),
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+            )
+        );
+        let errors = parse_fio_csv(&content).unwrap_err();
+        assert!(matches!(
+            errors,
+            ImportParseError::InvalidLine { line_number: 2, .. }
+        ));
+    }
+
+    #[test]
+    fn rejects_a_bank_code_longer_than_the_database_allows() {
+        // A foreign BIC/SWIFT code (e.g. a foreign incoming payment) can
+        // easily exceed the 10-character bound this codebase's own
+        // `counterparty_bank_code` column allows.
+        let content = format!(
+            "{FIO_HEADER}\n{}",
+            fio_row(
+                "1",
+                "15.03.2027",
+                "1450,00",
+                "CZK",
+                "",
+                "GIBACZPXXXX",
+                "",
+                "",
+                "",
+                "",
+                "",
+            )
+        );
+        let errors = parse_fio_csv(&content).unwrap_err();
+        assert!(matches!(
+            errors,
+            ImportParseError::InvalidLine { line_number: 2, .. }
+        ));
+    }
+
+    #[test]
+    fn a_preamble_before_the_real_header_is_skipped() {
+        // Some Fio export variants prepend an account/period summary
+        // block before the real column-header row — none of those
+        // preamble lines' own field names should ever be mistaken for
+        // the header.
+        let preamble =
+            "accountId;2200000001\nbankId;2010\ncurrency;CZK\niban;CZ0000000000000000000000\n";
+        let content = format!(
+            "{preamble}{FIO_HEADER}\n{}",
+            fio_row(
+                "1",
+                "15.03.2027",
+                "1450,00",
+                "CZK",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+            )
+        );
+        let result = parse_fio_csv(&content).unwrap();
+        assert_eq!(result.candidates.len(), 1);
+        assert_eq!(result.candidates[0].amount_minor, 145_000);
+    }
+
+    #[test]
+    fn a_header_missing_one_required_column_after_a_preamble_still_names_it() {
+        // A header found after skipping preamble lines that's missing
+        // one of the three required columns must still get the specific
+        // "missing required column" error, not a generic "no
+        // transactions" one from the preamble-skipping loop.
+        let content = "accountId;2200000001\nID pohybu;Datum\n12345678901;15.03.2027";
+        let errors = parse_fio_csv(content).unwrap_err();
+        assert!(matches!(
+            errors,
+            ImportParseError::InvalidLine { line_number: 2, .. }
+        ));
     }
 }

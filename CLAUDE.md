@@ -1178,9 +1178,15 @@ PR 3.7's job, same as the roadmap always scoped it.
   (Fio banka's own documented CSV export, chosen for the second format
   specifically because its "ID pohybu" column is a genuinely unique,
   bank-assigned transaction id — exact deduplication, not a heuristic
-  one, unlike ABO which has no such field). Both share the same result
-  type (`ParsedStatement`/`ParsedCandidate`) and the same staging tables
-  below — adding a third format later would cost a third parser
+  one). ABO's own `075` record carries a similar per-transaction
+  reference (the item-identification field, positions 36-48) that
+  `parse_abo` folds into its own composite `source_identifier` too —
+  strengthening it well past "account + amount + date", though not
+  documented by any primary source this codebase could reach as a
+  guaranteed-globally-unique id the way Fio's own field explicitly is
+  (see the verification-source caveat right below). Both share the same
+  result type (`ParsedStatement`/`ParsedCandidate`) and the same staging
+  tables below — adding a third format later would cost a third parser
   function, not a second pipeline.
 - **A verification-source transparency caveat, stated in the module's own
   doc comment, not hidden**: this codebase's development sandbox could
@@ -1471,8 +1477,9 @@ implementation:
   exist (see "Properties and units", "People and rental contracts",
   "Recurring charges", "Monthly obligations", "One-off adjustments",
   "Payments", "Payment schedule", "Payment allocation", "Payment
-  allocation review and correction", "Arrears and account balance", and
-  "Bank statement import staging" above), but there is still no
+  allocation review and correction", "Arrears and account balance",
+  "Utility meters", and "Bank statement import staging" above), but
+  there is still no
   automatic matching of a staged candidate to a contract (PR 3.7), no
   meter readings/consumption, no settlement, and no document data/tables
   yet — those land in later, focused PRs (`.agents/roadmap.md`'s Phase 3

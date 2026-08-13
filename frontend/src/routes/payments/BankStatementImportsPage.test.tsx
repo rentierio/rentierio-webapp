@@ -106,6 +106,28 @@ describe("BankStatementImportsPage", () => {
     expect(screen.getByText("Najem byt 5")).toBeInTheDocument();
   });
 
+  it("explains that a re-uploaded file's payments were already imported when there are no new candidates", async () => {
+    fetchSpy = mockFetchRoutesByMethod({
+      ...baseAuthHandlers(),
+      [importsUrl()]: {
+        GET: () =>
+          jsonResponse({
+            imports: [importFixture({ stagedCount: 0, duplicateCount: 2 })],
+          }),
+      },
+      [candidatesUrl("import-1")]: {
+        GET: () => jsonResponse({ candidates: [] }),
+      },
+    });
+
+    const user = userEvent.setup();
+    renderApp("/app/bankovni-vypisy");
+    await screen.findByRole("heading", { name: "Bankovní výpisy" });
+    await user.click(await screen.findByRole("button", { name: "Zobrazit" }));
+
+    expect(await screen.findByText(/už byly naimportovány dříve/u)).toBeInTheDocument();
+  });
+
   it("uploads a file and shows the created import's candidates", async () => {
     const imports: Record<string, unknown>[] = [];
     let capturedBody: Record<string, unknown> | undefined;

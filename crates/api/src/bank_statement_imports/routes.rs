@@ -3,7 +3,7 @@
 //! ```text
 //! POST /bank-statement-imports
 //! GET  /bank-statement-imports
-//! GET  /bank-statement-imports/:id/candidates
+//! GET  /bank-statement-imports/:import_id/candidates
 //! ```
 //!
 //! Workspace-scoped, not contract-nested — see
@@ -200,7 +200,7 @@ pub async fn list_bank_statement_imports(
 }
 
 // ---------------------------------------------------------------------
-// GET /bank-statement-imports/:id/candidates
+// GET /bank-statement-imports/:import_id/candidates
 // ---------------------------------------------------------------------
 
 #[derive(Debug, Serialize)]

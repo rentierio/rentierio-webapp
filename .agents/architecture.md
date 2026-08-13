@@ -852,7 +852,12 @@ constraint mid-transaction.
 concurrent imports of the same (or overlapping) statement can never both
 insert the same real-world transaction, without this module ever needing
 its own locking beyond the transaction Postgres already provides for a
-single `INSERT` statement.
+single `INSERT` statement. `create` inserts candidates in a canonical
+order (sorted by `source_identifier`, not file line order) specifically
+so this stays true without a deadlock risk: two concurrent imports whose
+candidates overlap always attempt to acquire the unique index's row
+locks in the same relative order, rather than each new file's own,
+possibly-opposite line order.
 
 ## What not to build yet
 

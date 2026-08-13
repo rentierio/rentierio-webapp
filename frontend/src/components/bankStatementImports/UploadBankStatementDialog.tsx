@@ -43,7 +43,15 @@ export function UploadBankStatementDialog({
   const [format, setFormat] = useState<BankStatementFormat>("abo");
   const [file, setFile] = useState<File | null>(null);
   const [decodeError, setDecodeError] = useState<string | null>(null);
+  // `isPending` (the create-import mutation) only becomes true once the
+  // mutation itself starts, which is *after* `file.arrayBuffer()` and
+  // the `TextDecoder` call below have already resolved — without this,
+  // the submit button stays enabled during that read/decode window and
+  // a fast second click starts a second import (whose rows would all
+  // come back as duplicates of the first).
+  const [isReading, setIsReading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const busy = isPending || isReading;
 
   const reset = () => {
     setFile(null);
@@ -62,15 +70,16 @@ export function UploadBankStatementDialog({
     <Dialog
       open={open}
       onClose={() => {
-        if (!isPending) closeAndReset();
+        if (!busy) closeAndReset();
       }}
       title="Nahrát bankovní výpis"
     >
       <form
         onSubmit={(event) => {
           event.preventDefault();
-          if (!file || isPending) return;
+          if (!file || busy) return;
           setDecodeError(null);
+          setIsReading(true);
           void file
             .arrayBuffer()
             .then((buffer) => {
@@ -79,6 +88,9 @@ export function UploadBankStatementDialog({
             })
             .catch(() => {
               setDecodeError("Soubor se nepodařilo přečíst.");
+            })
+            .finally(() => {
+              setIsReading(false);
             });
         }}
       >
@@ -120,11 +132,11 @@ export function UploadBankStatementDialog({
           </div>
         ) : null}
         <div className="mt-6 flex justify-end gap-3">
-          <Button type="button" variant="secondary" disabled={isPending} onClick={closeAndReset}>
+          <Button type="button" variant="secondary" disabled={busy} onClick={closeAndReset}>
             Zrušit
           </Button>
-          <Button type="submit" disabled={!file || isPending}>
-            {isPending ? "Zpracováváme…" : "Nahrát a naimportovat"}
+          <Button type="submit" disabled={!file || busy}>
+            {busy ? "Zpracováváme…" : "Nahrát a naimportovat"}
           </Button>
         </div>
       </form>

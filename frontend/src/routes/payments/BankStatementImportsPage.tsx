@@ -2,6 +2,7 @@ import { useState } from "react";
 
 import type {
   BankStatementFormat,
+  BankStatementImport,
   CreateBankStatementImportInput,
   StagedPaymentCandidate,
 } from "@/api/bankStatementImports";
@@ -58,17 +59,22 @@ export function BankStatementImportsPage() {
   const createImport = useCreateBankStatementImport();
   const [dialogOpen, setDialogOpen] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
-  const [selectedImportId, setSelectedImportId] = useState<string | null>(null);
-  const candidates = useStagedPaymentCandidates(selectedImportId);
-
-  const selectedImport = imports.data?.imports.find((item) => item.id === selectedImportId) ?? null;
+  // Holds the selected import's own display fields directly (set from
+  // whichever source triggered the selection — a "Zobrazit" click's own
+  // row, or a just-created import's own mutation response) rather than
+  // looking it up from `imports.data` by id. Looking it up would leave
+  // this section absent for a moment right after a successful upload,
+  // since the imports-list query still has to be invalidated and
+  // refetched before it contains the brand-new row.
+  const [selectedImport, setSelectedImport] = useState<BankStatementImport | null>(null);
+  const candidates = useStagedPaymentCandidates(selectedImport?.id ?? null);
 
   const submitUpload = (input: CreateBankStatementImportInput) => {
     setUploadError(null);
     createImport.mutate(input, {
       onSuccess: (created) => {
         setDialogOpen(false);
-        setSelectedImportId(created.id);
+        setSelectedImport(created);
       },
       onError: (error) => {
         setUploadError(uploadErrorMessage(error));
@@ -136,7 +142,7 @@ export function BankStatementImportsPage() {
                   key={item.id}
                   role="row"
                   className={`grid ${IMPORTS_GRID_COLS} items-center gap-4 border-b border-slate-100 px-5 py-3 text-sm last:border-b-0 ${
-                    selectedImportId === item.id ? "bg-brand-50" : ""
+                    selectedImport?.id === item.id ? "bg-brand-50" : ""
                   }`}
                 >
                   <span role="cell" className="whitespace-nowrap text-slate-700">
@@ -161,7 +167,7 @@ export function BankStatementImportsPage() {
                     {item.skippedCount}
                   </span>
                   <span role="cell" className="flex justify-end">
-                    <Button variant="secondary" onClick={() => setSelectedImportId(item.id)}>
+                    <Button variant="secondary" onClick={() => setSelectedImport(item)}>
                       Zobrazit
                     </Button>
                   </span>
@@ -188,7 +194,11 @@ export function BankStatementImportsPage() {
           ) : candidates.data.candidates.length === 0 ? (
             <EmptyState
               title="Žádné návrhy plateb"
-              description="Tento import neobsahoval žádnou příchozí platbu k naimportování."
+              description={
+                selectedImport.duplicateCount > 0
+                  ? "Všechny příchozí platby z tohoto souboru už byly naimportovány dříve — zobrazují se u toho staršího importu."
+                  : "Tento import neobsahoval žádnou příchozí platbu k naimportování."
+              }
             />
           ) : (
             <div className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
