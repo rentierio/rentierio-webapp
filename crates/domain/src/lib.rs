@@ -31,6 +31,7 @@
 
 pub mod account_summary;
 pub mod adjustment;
+pub mod bank_statement_import;
 pub mod crypto;
 pub mod deposit;
 pub mod email;

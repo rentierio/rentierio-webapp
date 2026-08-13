@@ -165,6 +165,27 @@ spec.
   clicking "Vygenerovat" themselves. *Implemented (`.agents/roadmap.md`'s
   PR 3.2.5) as a workspace-wide "Platby" page, deliberately separate from
   the unchanged contract-detail payment ledger tab.*
+- **BankStatementImport** (implemented as `bank_statement_imports`) — one
+  uploaded bank statement file (ABO/GPC or Fio banka CSV), workspace-
+  scoped, not contract-nested: a landlord's bank account collects rent
+  from every tenant at once, and matching a candidate to a specific
+  contract is a separate, later concern (see `StagedPaymentCandidate`
+  below). Records the format, file name, and how many recognized lines
+  were newly staged, already-staged (duplicate), or deliberately skipped
+  (an outgoing/debit line). *Implemented (`.agents/roadmap.md`'s PR 3.6)
+  as a workspace-wide "Bankovní výpisy" page.*
+- **StagedPaymentCandidate** (implemented as `staged_payment_candidates`)
+  — one recognized incoming transaction from a `BankStatementImport`:
+  amount, currency, received date, counterparty account/bank code, the
+  three Czech payment symbols (variable/constant/specific), an optional
+  description, and a `source_identifier` stable across re-uploads (Fio's
+  own globally-unique "ID pohybu" for `fio_csv`; a composite hash of
+  identifying fields for `abo`) that a database uniqueness constraint
+  uses to reject re-staging the same real-world transaction twice. Never
+  linked to a `RentalContract` or converted into a `Payment` by this
+  slice — matching a candidate to a contract, and creating the resulting
+  `Payment`, is PR 3.7's job. *Implemented (`.agents/roadmap.md`'s PR
+  3.6).*
 - **Utility Meter** (implemented as `UtilityMeter`) — a physical meter
   attached to a property (a "main meter") or, optionally, one of that
   property's units (a "sub-meter") — never directly to a tenant. Has a
@@ -206,11 +227,18 @@ RentalContract 1───* Payment 1───* PaymentAllocation   (each targeti
 Payment 1───* PaymentReallocation 1───* PaymentReallocationEntry   (a before/after snapshot per event)
 RentalContract 1───* AnnualSettlement
 (Property | Unit | Person | RentalContract | AnnualSettlement) 1───* Document
+BankStatementImport 1───* StagedPaymentCandidate
 ```
 
 `RentalContract *───* Person` (via `ContractParty`) was resolved as a
 many-to-many, not the one-tenant-per-contract hypothesis this section
 used to show — see "Resolved questions" below.
+
+`BankStatementImport`/`StagedPaymentCandidate` are deliberately not
+linked to any node above — both are workspace-scoped only, never
+attached to a `Property`/`Unit`/`RentalContract`. Drawing a link from
+`StagedPaymentCandidate` to `RentalContract`/`Payment` is exactly what
+PR 3.7's matching workflow will add; until then, no such edge exists.
 
 ## Domain rules to capture (examples, not exhaustive)
 
@@ -525,6 +553,73 @@ used to show — see "Resolved questions" below.
   overdue the way an unpaid recurring-charge period does. It folds into
   `expected` the moment `effectiveOn` passes, and `overdue` stays a
   purely period-based figure, never touched by adjustments.
+
+## Resolved questions (Phase 3, PR 3.6)
+
+- **The roadmap originally called for one documented format — why two?**
+  Resolved: expanded to ABO/GPC *and* Fio banka CSV at the landlord's
+  explicit request, since either could plausibly be what their own
+  bank's internet banking actually exports, and picking only one risked
+  building a feature nobody could use. Both share the same domain result
+  type (`ParsedStatement`/`ParsedCandidate`) and the same staging tables,
+  so adding the second format cost a second parser function, not a
+  second pipeline.
+- **Does a staged import need its own new table, or can it reuse
+  `payments`?** Resolved: a new, workspace-scoped pair of tables
+  (`bank_statement_imports`/`staged_payment_candidates`), never
+  `payments`. A staged candidate is explicitly *not yet* a payment — it
+  hasn't been matched to a contract, and might never be (e.g. it belongs
+  to a tenant not yet in the system, or turns out to be a duplicate/
+  misread line). Writing it into `payments` first and "fixing it later"
+  would mean a landlord's real ledger briefly contains unverified,
+  unmatched rows; staying in a separate staging table means the ledger
+  itself is never at risk. This mirrors what `payments.source`'s own
+  migration comment had already anticipated for this exact PR.
+- **How is "the same transaction, re-uploaded" detected exactly, rather
+  than heuristically?** Resolved: a `source_identifier` stable across
+  re-parsing the same input, enforced unique per workspace by a database
+  constraint (`staged_payment_candidates_source_identifier_unique`), not
+  an application-level check. For `fio_csv`, this is Fio's own
+  bank-assigned "ID pohybu" — already globally unique, so deduplication
+  is exact. ABO has no equivalent field, so its `source_identifier` is a
+  composite of every field that together identifies one real-world
+  transaction (account, amount, currency, references, date) — exact for
+  any two genuinely distinct transactions, by construction, though not
+  backed by a bank-issued id the way Fio's is.
+- **Does an outgoing (debit) or correction (storno) line get staged as a
+  candidate too?** Resolved: no — only a plain incoming credit becomes a
+  `StagedPaymentCandidate`; a debit or storno line is recognized (so it
+  still counts toward `parsedLineCount`/`skippedCount`) but deliberately
+  not staged. Reconciling a correction against a candidate that might
+  already have been matched to a contract needs PR 3.7's matching
+  infrastructure, which doesn't exist yet — staging a debit/storno line
+  now would just create a row nothing could safely act on.
+- **How was correctness verified without access to either bank's own
+  format specification?** Resolved, and documented as a known caveat
+  rather than hidden: this codebase's own development sandbox couldn't
+  reach either bank's official PDF, so the ABO field layout is
+  cross-checked against a real, published open-source parser's source
+  instead, and the Fio CSV column list against multiple independently-
+  converging secondary descriptions. Both parsers are deliberately
+  strict — an unexpected field aborts the whole import with a specific,
+  line-numbered error rather than silently guessing — so a real-world
+  mismatch surfaces as an obvious rejection, not quietly wrong financial
+  data. See `domain::bank_statement_import`'s module doc comment.
+- **ABO is a single-byte-per-character (Windows-1250) format — does that
+  matter once the file is decoded into a Rust `String`?** Resolved: yes,
+  critically. A Czech diacritic is multi-byte in UTF-8 but was exactly
+  one byte/character in the original encoding, so byte-slicing a decoded
+  `String` at the spec's own character offsets would silently misalign
+  every field after the first diacritic. `parse_abo` slices by
+  `Vec<char>` position instead, verified by a dedicated test with a
+  diacritic in an earlier field.
+- **Fio's CSV export lets a user choose which columns to include — does
+  the parser assume a fixed column order the way ABO assumes fixed
+  character positions?** Resolved: no. `parse_fio_csv` reads the header
+  row and looks up each column it needs by name, so a column's position
+  in the file (or a column's absence entirely, for an optional field)
+  never matters — only the three columns the algorithm actually can't
+  proceed without (`ID pohybu`, `Datum`, `Objem`) are required at all.
 
 ## Resolved questions (Phase 5, PR 5.1)
 

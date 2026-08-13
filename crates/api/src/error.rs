@@ -204,6 +204,11 @@ pub enum ApiError {
     /// The proposed reallocation is identical to the payment's current
     /// live allocation — nothing would actually change.
     PaymentReallocationUnchanged,
+    /// No bank statement import with the requested id exists in the
+    /// authenticated workspace — including one that exists but belongs to
+    /// a *different* workspace, which must be indistinguishable from
+    /// "does not exist at all".
+    BankStatementImportNotFound,
 }
 
 impl ApiError {
@@ -220,7 +225,8 @@ impl ApiError {
             | ApiError::DepositTransactionNotFound
             | ApiError::UtilityMeterNotFound
             | ApiError::PaymentNotFound
-            | ApiError::PaymentSchedulePeriodNotFound => StatusCode::NOT_FOUND,
+            | ApiError::PaymentSchedulePeriodNotFound
+            | ApiError::BankStatementImportNotFound => StatusCode::NOT_FOUND,
             ApiError::InvalidCredentials
             | ApiError::AuthenticationRequired
             | ApiError::SessionExpired => StatusCode::UNAUTHORIZED,
@@ -320,6 +326,7 @@ impl ApiError {
             ApiError::PaymentSchedulePeriodAlreadyPaid => "payment_schedule_period_already_paid",
             ApiError::InvalidPaymentReallocation => "invalid_payment_reallocation",
             ApiError::PaymentReallocationUnchanged => "payment_reallocation_unchanged",
+            ApiError::BankStatementImportNotFound => "bank_statement_import_not_found",
         }
     }
 
@@ -434,6 +441,9 @@ impl ApiError {
             }
             ApiError::PaymentReallocationUnchanged => {
                 "This reallocation would not change anything."
+            }
+            ApiError::BankStatementImportNotFound => {
+                "The requested bank statement import was not found."
             }
         }
     }
@@ -610,6 +620,7 @@ mod tests {
             ApiError::PaymentSchedulePeriodAlreadyPaid,
             ApiError::InvalidPaymentReallocation,
             ApiError::PaymentReallocationUnchanged,
+            ApiError::BankStatementImportNotFound,
         ] {
             let message = err.message();
             for forbidden in ["sqlx", "SELECT", "panic", "/home", "postgres://"] {
@@ -637,6 +648,10 @@ mod tests {
             (
                 ApiError::PaymentSchedulePeriodNotFound,
                 "payment_schedule_period_not_found",
+            ),
+            (
+                ApiError::BankStatementImportNotFound,
+                "bank_statement_import_not_found",
             ),
         ] {
             let response = err.into_response();

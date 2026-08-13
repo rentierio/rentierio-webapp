@@ -799,6 +799,61 @@ decision this codebase generally resolves by picking one canonical home
 an adjustment's own row count per contract is never large enough to make
 the extra round trip worth avoiding.
 
+## Bank statement import staging
+
+PR 3.6 — `domain::bank_statement_import` (two pure, framework-free
+parsers, `parse_abo` and `parse_fio_csv`), a new migration
+(`bank_statement_imports`/`staged_payment_candidates`),
+`db::bank_statement_imports`, three routes under `/bank-statement-
+imports`, and a new "Bankovní výpisy" page on the frontend. See
+CLAUDE.md's "Bank statement import staging" section for the full rule
+set; the architectural points worth repeating here:
+
+**Two new tables, deliberately not `payments`.** A staged candidate
+hasn't been matched to a contract and might never be, so writing it
+straight into the real payment ledger and "fixing it up later" would let
+unverified data sit in a landlord's actual accounting, even briefly.
+Staying in a separate, workspace-scoped staging table (never
+contract-nested — one statement mixes every tenant's transactions at
+once) means the ledger itself can never be at risk from an import. This
+is the same boundary `payments.source`'s own migration comment had
+already drawn for this exact PR, before this slice existed.
+
+**The domain layer stays purely textual — no encoding, no I/O.**
+`parse_abo`/`parse_fio_csv` both take an already-decoded Rust `String`
+and return either a `ParsedStatement` or a specific, line-numbered
+`ImportParseError`; neither function knows anything about file bytes,
+`multipart/form-data`, or character encodings. The frontend is where the
+one encoding-sensitive step actually happens: it reads the uploaded
+`File` as an `ArrayBuffer` and decodes it with `TextDecoder`
+(`'windows-1250'` for ABO, `'utf-8'` for Fio CSV) before ever calling the
+API, so `POST /bank-statement-imports`'s `content` field is always plain
+UTF-8 text by the time it reaches the Rust side. This keeps the parsing
+logic testable with plain string fixtures (see the two parsers' own unit
+tests) and keeps `domain` itself free of any encoding-conversion crate.
+
+**Insert-then-update, not two round trips a caller could see
+separately.** `db::bank_statement_imports::create` inserts the
+`bank_statement_imports` summary row with every count at zero (trivially
+satisfying its own `parsed_line_count = staged_count + duplicate_count +
+skipped_count` check constraint), inserts every candidate via `ON
+CONFLICT (workspace_id, source_identifier) DO NOTHING`, then updates all
+four counts together once they're actually known — all inside one
+transaction, so nothing outside that transaction can ever observe a
+`bank_statement_imports` row whose own counts don't already add up.
+Doing the count-computing insert first would require knowing
+`staged_count` before the candidates exist yet, which isn't possible; the
+zero-then-update shape sidesteps that without ever violating the
+constraint mid-transaction.
+
+**Deduplication is a database constraint doing real work, not a
+`SELECT`-then-`INSERT` race.** `ON CONFLICT ... DO NOTHING` against
+`staged_payment_candidates_source_identifier_unique` means two
+concurrent imports of the same (or overlapping) statement can never both
+insert the same real-world transaction, without this module ever needing
+its own locking beyond the transaction Postgres already provides for a
+single `INSERT` statement.
+
 ## What not to build yet
 
 - No message queue, external job runner (e.g. Sidekiq-style), or cron
