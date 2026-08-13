@@ -44,6 +44,7 @@ export const APP_NAV_GROUPS: NavGroup[] = [
     label: "Peníze",
     items: [
       { label: "Platby", to: "/app/platby" },
+      { label: "Bankovní výpisy", to: "/app/bankovni-vypisy" },
       { label: "Vyúčtování", planned: true },
     ],
   },

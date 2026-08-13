@@ -428,13 +428,44 @@ original plan, inserted here rather than renumbering everything after it.
   page already draws for its own cross-contract listing (current periods
   only, not a historical/arrears report).
 
-### PR 3.6 — Bank statement file import
+### PR 3.6 — Bank statement file import (done)
 
-- Add one documented CSV or structured statement format.
-- Parse and validate imports into staged payment candidates without immediately
-  mutating the ledger.
-- Reject duplicate import rows using stable source identifiers.
-- Out of scope: automatic matching confirmation UI and direct bank APIs.
+- Expanded from the originally planned single format to two, at the
+  landlord's explicit request, since either could plausibly be the one
+  their own bank actually exports: `domain::bank_statement_import::
+  parse_abo` (the ABO/GPC fixed-width format essentially every Czech
+  bank's internet banking offers) and `parse_fio_csv` (Fio banka's own
+  documented CSV export, chosen for a second format because its "ID
+  pohybu" column is a genuinely unique, bank-assigned transaction id —
+  exact deduplication instead of a heuristic one).
+- Added `bank_statement_imports`/`staged_payment_candidates` — new,
+  workspace-scoped (not contract-nested) tables. Parsing and staging
+  never touches `payments`/`payment_allocations` at all; matching a
+  candidate to a contract is PR 3.7's job.
+- `db::bank_statement_imports::create` inserts every recognized
+  candidate in one transaction, using `ON CONFLICT (workspace_id,
+  source_identifier) DO NOTHING` against a database-level unique
+  constraint to reject a duplicate import row exactly, not
+  approximately — a re-uploaded (or date-overlapping) statement counts
+  as `duplicateCount`, never staged twice.
+- Added `POST /bank-statement-imports` (`{format, fileName, content}`,
+  `content` already UTF-8 text — the frontend decodes an ABO file's
+  Windows-1250 bytes with `TextDecoder('windows-1250')` before sending),
+  `GET /bank-statement-imports`, and `GET
+  /bank-statement-imports/:id/candidates`.
+- Added the "Bankovní výpisy" page (under "Peníze" in the sidebar): an
+  upload dialog with a format picker and file input, a list of past
+  imports with their parsed/staged/duplicate/skipped counts, and a
+  read-only candidates table for a selected import.
+- Both parsers are deliberately strict — a field that doesn't parse the
+  way the module expects aborts the whole import with a specific,
+  line-numbered error rather than silently guessing — since this
+  codebase's own sandboxed development environment couldn't reach
+  either bank's official format-specification PDF; see
+  `domain::bank_statement_import`'s module doc comment for the
+  verification-source transparency note this required.
+- Out of scope, as planned: automatic matching, a confirmation UI, and
+  direct bank APIs — all PR 3.7.
 
 ### PR 3.7 — Payment matching workflow
 

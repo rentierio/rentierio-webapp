@@ -7,6 +7,7 @@
 pub mod account_summary;
 pub mod adjustments;
 pub mod auth;
+pub mod bank_statement_imports;
 pub mod config;
 pub mod deposits;
 pub mod error;
@@ -38,6 +39,7 @@ use tracing::Level;
 use account_summary::routes as account_summary_routes;
 use adjustments::routes as adjustments_routes;
 use auth::routes as auth_routes;
+use bank_statement_imports::routes as bank_statement_imports_routes;
 use deposits::routes as deposit_routes;
 use monthly_obligations::routes as monthly_obligations_routes;
 use payment_schedule::routes as payment_schedule_routes;
@@ -271,6 +273,21 @@ pub fn build_router(state: AppState, auth_governor_config: Arc<AuthGovernorConfi
         get(account_summary_routes::get_account_summary),
     );
 
+    // Bank statement import staging (Phase 3, PR 3.6) — workspace-scoped,
+    // not contract-nested; see `bank_statement_imports`'s module doc
+    // comment. Never mutates `payments`/`payment_allocations` — matching a
+    // staged candidate to a contract is PR 3.7's job.
+    let bank_statement_imports_router = Router::new()
+        .route(
+            "/bank-statement-imports",
+            get(bank_statement_imports_routes::list_bank_statement_imports)
+                .post(bank_statement_imports_routes::create_bank_statement_import),
+        )
+        .route(
+            "/bank-statement-imports/:import_id/candidates",
+            get(bank_statement_imports_routes::list_staged_payment_candidates),
+        );
+
     // Utility meter registry (Phase 5, PR 5.1) — a meter belongs to a
     // property (main meter) or one of its units (sub-meter); see
     // `utility_meters`'s module doc comment.
@@ -307,6 +324,7 @@ pub fn build_router(state: AppState, auth_governor_config: Arc<AuthGovernorConfi
         .merge(payments_router)
         .merge(payment_schedule_router)
         .merge(account_summary_router)
+        .merge(bank_statement_imports_router)
         .merge(utility_meters_router)
         .fallback(routes::not_found)
         .with_state(state)

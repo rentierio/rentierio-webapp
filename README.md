@@ -413,8 +413,10 @@ change.
 
 ### Current limitations (by design)
 
-- No bank statement import, no meter readings/consumption, no
-  settlement, and no document data or UI yet — see
+- Bank statement import (ABO/GPC and Fio banka CSV) parses an uploaded
+  file into staged payment candidates only — there is still no automatic
+  matching of a candidate to a contract, no meter readings/consumption,
+  no settlement, and no document data or UI yet — see
   [`.agents/README.md`](./.agents/README.md) for exactly what
   has shipped so far ([Properties and units](#properties-and-units) and
   [People and rental contracts](#people-and-rental-contracts) below cover

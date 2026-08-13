@@ -12,7 +12,9 @@
 //! is the third (Phase 2, PR 2.2); `monthly_obligations` is the fourth
 //! (Phase 2, PR 2.4); `adjustments` is the fifth (Phase 2, PR 2.5);
 //! `utility_meters` is the sixth (Phase 5, PR 5.1); `payments` is the
-//! seventh (Phase 3, PR 3.1).
+//! seventh (Phase 3, PR 3.1); `bank_statement_imports` is the eighth
+//! (Phase 3, PR 3.6) — a workspace-scoped staging table, never a
+//! contract-nested one, see its own module doc comment.
 
 use std::time::Duration;
 
@@ -22,6 +24,7 @@ pub use sqlx::{Error, PgPool};
 
 pub mod account_summary;
 pub mod adjustments;
+pub mod bank_statement_imports;
 pub mod deposits;
 pub mod magic_links;
 pub mod memberships;

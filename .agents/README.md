@@ -29,10 +29,13 @@ and lets a landlord confirm it with one click), a **payment
 allocation engine** (Phase 3, PR 3.3 — an ad-hoc payment is automatically
 spread across a contract's outstanding periods oldest-due-date-first),
 a **manual allocation review/correction UI** (Phase 3, PR 3.4 — a
-landlord-driven reallocation with its own append-only audit trail), and a
+landlord-driven reallocation with its own append-only audit trail), a
 **contract arrears/account-balance summary** (Phase 3, PR 3.5 — a
 read-only, no-new-table report computed on demand from every earlier
-Phase 3 slice's own rows): a Rust
+Phase 3 slice's own rows), and **bank statement import staging** (Phase
+3, PR 3.6 — parses an uploaded ABO/GPC or Fio banka CSV file into staged
+payment candidates, workspace-scoped and never yet matched to a
+contract): a Rust
 Cargo workspace that builds, lints, and
 runs a real HTTP server with `/health` and `/ready`, structured logging,
 typed configuration for three environments, a PostgreSQL connection
@@ -42,9 +45,11 @@ pool, and a schema covering `users`/`workspaces`/`workspace_memberships`/
 `recurring_charges`/`monthly_obligations`/`adjustments` (Phase 2),
 `utility_meters` (Phase 5, PR 5.1), `payments` (Phase 3, PR 3.1), and
 `payment_allocations` (Phase 3, PR 3.3 — replacing the `payments.
-covers_period_start` column PR 3.2.5 had added), and `payment_reallocations`/
+covers_period_start` column PR 3.2.5 had added), `payment_reallocations`/
 `payment_reallocation_entries` (Phase 3, PR 3.4 — an audit trail separate
-from `payment_allocations` itself) — every business
+from `payment_allocations` itself), and `bank_statement_imports`/
+`staged_payment_candidates` (Phase 3, PR 3.6 — workspace-scoped, never
+contract-nested) — every business
 table scoped to a workspace via composite foreign keys,
 never a bare `WHERE id = $1`. The frontend (under `frontend/`) has a
 public landing page, a real login flow (email → magic-link → verify →
@@ -92,6 +97,14 @@ behind them — computed fresh on every request from the same
 `monthly_obligations`/`payment_allocations`/`payments`/`adjustments` rows,
 never a new stored table; see `CLAUDE.md`'s "Arrears and account balance"
 section.
+A landlord can also upload a bank statement file (ABO/GPC or Fio banka
+CSV) on the workspace-wide "Bankovní výpisy" page
+(`POST /bank-statement-imports`, listed/`GET /bank-statement-imports`,
+candidates via `GET .../:id/candidates`) — the file is parsed into staged
+payment candidates only, deduplicated exactly by a stable per-format
+source identifier; nothing is matched to a contract or written into
+`payments` yet, that lands in PR 3.7 — see `CLAUDE.md`'s "Bank statement
+import staging" section.
 Settlement and document
 business logic/tables, and
 public self-registration, are still to come; users are only ever created

@@ -1162,6 +1162,120 @@ and this slice adds no migration at all.
   already draws by staying current-periods-only rather than historical),
   and bank statement import/matching (PR 3.6/3.7).
 
+## Bank statement import staging
+
+The sixth Phase 3 slice, PR 3.6 — expanded from the roadmap's originally
+planned single format to two, at the landlord's explicit request
+("prosím udělej to pro ABO a CSV"), since either could plausibly be what
+their own bank's internet banking actually exports. This slice only
+parses an uploaded file into staged candidates; it never matches a
+candidate to a contract and never writes a `payments` row — both are
+PR 3.7's job, same as the roadmap always scoped it.
+
+- **Two formats, both in `domain::bank_statement_import`**: `parse_abo`
+  (the ABO/GPC fixed-width format essentially every Czech bank's
+  internet banking offers, record types `074`/`075`) and `parse_fio_csv`
+  (Fio banka's own documented CSV export, chosen for the second format
+  specifically because its "ID pohybu" column is a genuinely unique,
+  bank-assigned transaction id — exact deduplication, not a heuristic
+  one). ABO's own `075` record carries a similar per-transaction
+  reference (the item-identification field, positions 36-48) that
+  `parse_abo` folds into its own composite `source_identifier` too —
+  strengthening it well past "account + amount + date", though not
+  documented by any primary source this codebase could reach as a
+  guaranteed-globally-unique id the way Fio's own field explicitly is
+  (see the verification-source caveat right below). Both share the same
+  result type (`ParsedStatement`/`ParsedCandidate`) and the same staging
+  tables below — adding a third format later would cost a third parser
+  function, not a second pipeline.
+- **A verification-source transparency caveat, stated in the module's own
+  doc comment, not hidden**: this codebase's development sandbox could
+  not reach either bank's official format-specification PDF (network
+  egress to those domains is blocked). The ABO field layout is instead
+  cross-checked against a real, published open-source parser's source
+  (`gpc2csv`) and the Fio CSV column list against several
+  independently-converging secondary descriptions. Both parsers are
+  deliberately strict — a field that doesn't parse the way the module
+  expects aborts the whole import with a specific, line-numbered error
+  rather than silently guessing — so a real-world mismatch surfaces as
+  an obvious rejection instead of quietly wrong financial data. Test
+  against a real exported statement from your own bank before trusting
+  either parser in production.
+- **ABO is single-byte-per-character (Windows-1250) on the wire, but by
+  the time `parse_abo` runs the caller has already decoded it into a
+  Rust `String`**, where a Czech diacritic is multi-byte UTF-8.
+  `parse_abo` therefore slices by `Vec<char>` position
+  (`char_slice`), never by byte position — byte-slicing a decoded line
+  at the spec's own character offsets would silently misalign every
+  field after the first diacritic. Covered by a dedicated test with a
+  diacritic in an earlier field than the ones actually being checked.
+- **Fio's own CSV export lets the user choose which columns to
+  include, so `parse_fio_csv` locates each column by its header name,
+  never by position** — only `ID pohybu`/`Datum`/`Objem` are required at
+  all; every other column this module reads (`Měna`, `Protiúčet`, `Kód
+  banky`, `VS`, `KS`, `SS`, `Zpráva pro příjemce`, `Komentář`) is
+  optional, and a missing optional column behaves exactly like a
+  present-but-blank one. A leading UTF-8 byte-order mark is stripped
+  before the header row is read (a common artifact of "UTF-8 with BOM"
+  exports), and a value quoted per ordinary CSV convention (embedding a
+  `;` or an escaped `"`) is unquoted correctly by a small hand-rolled
+  splitter — not a new dependency, since this is the entire quoting rule
+  a bank CSV export could plausibly produce.
+- **Only a plain incoming credit ever becomes a candidate** — an
+  outgoing/debit line, or a correction ("storno") of an earlier line, is
+  recognized (so it still counts toward `parsedLineCount`/
+  `skippedCount`) but deliberately not staged, the same "not this slice's
+  job" reasoning `parse_fio_csv`'s own negative-`Objem` handling follows:
+  reconciling a correction against a candidate that might already have
+  been matched to a contract needs PR 3.7's matching infrastructure,
+  which doesn't exist yet.
+- **`bank_statement_imports`/`staged_payment_candidates` are new,
+  workspace-scoped tables — never contract-nested, and never
+  `payments`.** A staged candidate is explicitly not yet a payment: it
+  hasn't been matched to a contract, and might never be (it could belong
+  to a tenant not yet in the system, or turn out to be a misread line).
+  Writing it into `payments` first and "fixing it later" would put
+  unverified rows into a landlord's real ledger even briefly; staying in
+  a separate staging table means the ledger itself is never at risk —
+  exactly what `payments.source`'s own migration comment had already
+  anticipated for this PR.
+- **Deduplication is exact, enforced by a database constraint, not
+  application logic**: `staged_payment_candidates_source_identifier_
+  unique` (`UNIQUE (workspace_id, source_identifier)`).
+  `db::bank_statement_imports::create` inserts every parsed candidate
+  with `ON CONFLICT (workspace_id, source_identifier) DO NOTHING` in one
+  transaction alongside the `bank_statement_imports` summary row —
+  re-uploading the same file (or one with an overlapping date range)
+  counts every already-staged line as `duplicateCount`, never stages it
+  twice. `bank_statement_imports_counts_add_up`
+  (`parsed_line_count = staged_count + duplicate_count + skipped_count`)
+  is the same kind of database-level bookkeeping guarantee
+  `payments_one_reversal_per_payment` already established for the
+  payment ledger.
+- **`POST /bank-statement-imports`** (`{format, fileName, content}`) is
+  workspace-scoped, top-level — not nested under a contract, since a
+  single bank statement mixes transactions for every tenant at once.
+  `content` is already UTF-8 text by the time it reaches this endpoint:
+  the frontend decodes an ABO file's Windows-1250 bytes with
+  `TextDecoder('windows-1250')` (Fio's CSV export is plain UTF-8)
+  *before* sending, so this module never has to know about byte-level
+  encoding at all. `GET /bank-statement-imports` lists every import,
+  newest first; `GET /bank-statement-imports/:id/candidates` lists one
+  import's own staged rows — a missing/cross-workspace id 404s the same
+  way every other workspace-scoped lookup in this codebase does.
+- **The "Bankovní výpisy" page** (`BankStatementImportsPage.tsx`, added
+  to the sidebar's "Peníze" group next to "Platby") is the only frontend
+  surface for this slice: an upload dialog with a format picker and a
+  plain `<input type="file">` (this codebase's first file-upload UI —
+  there is no drag-and-drop, and no precedent for one), a list of past
+  imports with their parsed/staged/duplicate/skipped counts, and a
+  read-only candidates table for whichever import a "Zobrazit" click
+  selects. There is no editing, matching, or conversion affordance
+  anywhere on this page — that UI doesn't exist until PR 3.7.
+- Out of scope for this slice, do not build speculatively: automatic
+  matching, a match-confirmation UI, and direct bank APIs — all PR 3.7,
+  exactly as the roadmap always scoped it.
+
 ## Security deposits
 
 The immutable deposit ledger is the source of truth for actual money held;
@@ -1357,19 +1471,22 @@ implementation:
 - Authentication, property/rentable-unit management, people/rental
   contracts, recurring charges, monthly obligations, one-off adjustments,
   a utility meter registry, manual payment records, automatic payment
-  allocation and its manual reallocation/correction UI, and a contract's
-  read-only arrears/account-balance summary all exist (see "Properties
-  and units", "People and rental contracts", "Recurring charges",
-  "Monthly obligations", "One-off adjustments", "Payments", "Payment
-  schedule", "Payment allocation", "Payment allocation review and
-  correction", "Arrears and account balance", and "Utility meters"
-  above), but there is still no bank statement import/matching, no meter
-  readings/consumption, no settlement, and no document data/tables yet —
-  those land in later, focused PRs (`.agents/roadmap.md`'s Phase 3 PR 3.6
-  onward, Phase 5 PR 5.2 onward, and Phase 7/8). There is still no public
-  self-registration; `/register` remains a presentation-only placeholder,
-  and every user is created via the `provision_user` administrative
-  binary.
+  allocation and its manual reallocation/correction UI, a contract's
+  read-only arrears/account-balance summary, and bank statement import
+  staging (ABO/GPC and Fio CSV, parsed into staged candidates only) all
+  exist (see "Properties and units", "People and rental contracts",
+  "Recurring charges", "Monthly obligations", "One-off adjustments",
+  "Payments", "Payment schedule", "Payment allocation", "Payment
+  allocation review and correction", "Arrears and account balance",
+  "Utility meters", and "Bank statement import staging" above), but
+  there is still no
+  automatic matching of a staged candidate to a contract (PR 3.7), no
+  meter readings/consumption, no settlement, and no document data/tables
+  yet — those land in later, focused PRs (`.agents/roadmap.md`'s Phase 3
+  PR 3.7 onward, Phase 5 PR 5.2 onward, and Phase 7/8). There is still no
+  public self-registration; `/register` remains a presentation-only
+  placeholder, and every user is created via the `provision_user`
+  administrative binary.
 - No staging/production deployment configuration and no Caddy
   configuration in this repository; that belongs to a separate
   infrastructure repository. This includes serving the frontend's
